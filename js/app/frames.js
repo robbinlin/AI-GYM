@@ -165,7 +165,11 @@ async function playFrames(video, o, callback) {
       if (r.err) throw r.err;
       if (r.p) await r.p;
       const missed = Math.round((r.t - lastT) * fps) - 1;
-      if (index > 0 && missed > 0) stats.dropped += missed; // 暫停慢了一步，中間的格沒拿到
+      if (index > 0 && missed > 0) {
+        stats.dropped += missed; // 暫停慢了一步，中間的格沒拿到（或影片本身在這裡沒有畫面）
+        // 漏格了就再放慢一點，給暫停多一點時間（慢的手機）。最慢到 0.25 倍
+        if (video.playbackRate > 0.25) { video.playbackRate = Math.max(0.25, video.playbackRate * 0.6); stats.slowed = (stats.slowed || 0) + 1; }
+      }
       lastT = r.t; index++; stats.played++;
       o.onProgress?.(Math.min(1, (r.k + 1) / total), stats);
     }

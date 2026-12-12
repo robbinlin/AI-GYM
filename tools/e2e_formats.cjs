@@ -15,6 +15,8 @@ const fs = require('fs');
     page.on('pageerror', e => errs.push('pageerror: ' + e.message.slice(0, 200)));
     const row = { name: c.name, expect: c.expect };
     try {
+      // THROTTLE=4：把頁面主執行緒放慢 4 倍，粗略模擬慢的手機（影片解碼不受影響，所以對「來不及暫停」是比較嚴苛的情況）
+      if (process.env.THROTTLE) { const cdp = await page.context().newCDPSession(page); await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.THROTTLE) }); }
       await page.goto(base);
       await page.waitForFunction(() => window.__motionlab && window.__motionlab.state.poseReady !== undefined);
       for (const [k, v] of Object.entries(c.settings || {})) {
@@ -60,7 +62,7 @@ const fs = require('fs');
           await page.waitForTimeout(1200);
           const res = await page.evaluate(() => { const { res, raw } = window.__motionlab.state; return { reps: res.reps.map(r => ({ mv: r.mv, pv: r.pv, rom: r.rom })), problems: res.problems.map(p => p.id), frameStats: res.quality.frameStats, track: res.quality.track?.trackedPct, fps: res.quality.fps, ms: raw.timing.msPerFrame, frames: raw.frames.length, camMoving: res.quality.camera?.moving }; });
           row.outcome = res.reps.length ? 'reps' : 'noreps';
-          Object.assign(row, { reps: res.reps.length, problems: res.problems, frames: res.frames, dropped: res.frameStats?.dropped, frameMode: res.frameStats?.mode, played: res.frameStats?.played, seekMs: res.frameStats?.seeks ? Math.round(res.frameStats.seekMs / res.frameStats.seeks) : undefined, tracked: res.track, analysisFps: +res.fps.toFixed(2), msPerFrame: Math.round(res.ms) });
+          Object.assign(row, { reps: res.reps.length, problems: res.problems, frames: res.frames, dropped: res.frameStats?.dropped, frameMode: res.frameStats?.mode, played: res.frameStats?.played, slowed: res.frameStats?.slowed, seekMs: res.frameStats?.seeks ? Math.round(res.frameStats.seekMs / res.frameStats.seeks) : undefined, tracked: res.track, analysisFps: +res.fps.toFixed(2), msPerFrame: Math.round(res.ms) });
           if (truth) {
             row.truthReps = truth.reps.length;
             if (res.reps.length === truth.reps.length) {
