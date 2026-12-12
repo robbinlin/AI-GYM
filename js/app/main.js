@@ -6,6 +6,7 @@ import { wristCenter } from '../core/pose-metrics.js';
 import { lineChart, barChart, pathChart, scatterFit } from './charts.js';
 import { createPlayer } from './player.js';
 import { loadSettings, saveSettings, loadHistory, addHistory, removeHistory, isPersistent } from './store.js';
+import { modelStatus, saveUserModel, clearUserModel, OFFICIAL_MODEL_URL } from './model-store.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -74,7 +75,7 @@ $('#file-input').addEventListener('change', async (ev) => {
   $('#work-title').textContent = '準備中';
   $('#align-panel').hidden = true;
   setProgress(null);
-  setStatus('載入影片與姿勢模型…（第一次需要下載模型，約 10 MB）');
+  setStatus(state.poseReady === false ? '載入影片…（沒有姿勢模型，這次只分析槓鈴）' : '載入影片與姿勢模型…（第一次需要下載模型，約 10 MB）');
   workCanvas.width = 16; workCanvas.height = 9;
   try {
     const A = await loadAnalyze();
@@ -108,7 +109,9 @@ function enterAlign(settings) {
     else state.circle = { cx: prep.W / 2, cy: prep.H / 2, r: Math.min(prep.W, prep.H) * 0.12 };
     help = prep.poseSamples >= 3
       ? '沒有自動找到槓片。請把圓圈拖到槓片上，調整到和槓片外緣一樣大。圓圈對得越準，速度越準。'
-      : '畫面裡找不到完整的人體，只能追蹤槓片。請把圓圈拖到槓片上，調整到和槓片外緣一樣大。';
+      : prep.poseUnavailable
+        ? (prep.poseUnavailable === 'failed' ? '這個瀏覽器跑不動姿勢偵測（可能沒有 WebGL），這次只追蹤槓片。' : '這次沒有姿勢模型，只追蹤槓片（也不會自動找槓片）。') + '請用下方的滑桿選一格看得清楚槓片的畫面，把圓圈拖到槓片上，調整到和槓片外緣一樣大。'
+        : '畫面裡找不到完整的人體，只能追蹤槓片。請把圓圈拖到槓片上，調整到和槓片外緣一樣大。';
   }
   slider.value = state.sampleIndex;
   $('#align-help').textContent = help;
@@ -321,7 +324,8 @@ function renderResults({ videoUrl, settings }) {
   }
 
   // 回放
-  $('#player-sub').textContent = res.hasBar ? '槓片追蹤＋姿勢' : '只有姿勢（速度為估計值）';
+  $('#player-sub').textContent = res.hasBar ? (res.hasPose ? '槓片追蹤＋姿勢' : '只有槓片追蹤') : '只有姿勢（速度為估計值）';
+  for (const k of ['skeleton', 'angles']) { const lab = $(`#player [data-toggle="${k}"]`)?.closest('label'); if (lab) lab.hidden = !res.hasPose; }
   state.player = createPlayer($('#player'), { raw, res, videoUrl, onTime: onTime });
   const chips = $('#rep-chips'); chips.textContent = '';
   res.reps.forEach((r) => {
@@ -555,11 +559,46 @@ function renderInfo(raw, res, settings) {
   if (res.quality.track) { const m = res.quality.track.modes; add('槓片追蹤', `${fx(res.quality.track.trackedPct * 100, 0)}%（邊緣確認 ${m.rim || 0}、樣板確認 ${m.anchor || 0}、僅外觀 ${m.flow || 0}、追丟 ${m.lost || 0}）`); }
   add('比例尺', res.scaleSource === 'plate' ? `槓片直徑 ${fx(settings.plateM * 100, 1)} cm＝${fx(raw.bar.r * 2, 1)} 像素（1 像素 ≈ ${fx(res.mPerPx * 1000, 2)} mm）` : `由身高估計（1 像素 ≈ ${fx(res.mPerPx * 1000, 2)} mm）`);
   if (res.view) add('拍攝角度', `${res.view.side === 'L' ? '左' : '右'}側靠近鏡頭，估計偏離正側面 ${fx(res.view.yawDeg, 0)}°`);
-  if (raw.timing) add('運算', `${fx(raw.timing.msPerFrame, 0)} ms／格，${raw.timing.delegate}，模型 ${raw.timing.model}`);
+  if (raw.timing) add('運算', raw.timing.model === 'none' ? `${fx(raw.timing.msPerFrame, 0)} ms／格，未載入姿勢模型` : `${fx(raw.timing.msPerFrame, 0)} ms／格，${raw.timing.delegate}，模型 ${raw.timing.model === 'custom' ? '自行載入' : raw.timing.model}`);
 }
 
 let rz = 0;
 window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!state.res || views.result.hidden) return; for (const k of ['redrawVel', 'redrawPath', 'redrawAngles', 'redrawLvp']) state.charts[k]?.(); onTime(state.player?.time ?? 0); }, 200); });
+
+// ---------- 姿勢模型（沒有內建檔時，讓使用者自己載入一次） ----------
+const modelBox = $('#model-box');
+async function refreshModelBox(msg) {
+  const st = await modelStatus(readSettings().model);
+  state.poseReady = st.builtin || !!st.user;
+  modelBox.hidden = st.builtin;
+  if (st.builtin) return;
+  const mb = st.user ? (st.user.size / 1048576).toFixed(1) : null;
+  $('#model-state').textContent = st.user
+    ? `已載入姿勢模型（${st.user.name}，${mb} MB）。${st.user.persisted ? '已記在這台裝置上，下次不用再選。' : '這個環境無法保存檔案，重新開啟頁面後要再選一次。'}`
+    : '這個頁面沒有內建姿勢模型。槓鈴速度分析和示範可以直接使用；要看關節角度與姿勢診斷，請先載入模型檔（只需一次）。';
+  $('#model-steps').hidden = !!st.user;
+  $('#btn-model-clear').hidden = !st.user;
+  const m = $('#model-msg'); m.textContent = msg || ''; m.hidden = !msg;
+}
+$('#model-link').href = OFFICIAL_MODEL_URL;
+$('#model-url').textContent = OFFICIAL_MODEL_URL;
+$('#model-input').addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    await saveUserModel(file);
+    state.analyzeMod?.resetEngine();
+    await refreshModelBox('');
+  } catch (e) { await refreshModelBox(e?.message || '模型檔讀取失敗。'); }
+});
+$('#btn-model-clear').addEventListener('click', async () => {
+  await clearUserModel();
+  state.analyzeMod?.resetEngine();
+  await refreshModelBox('');
+});
+form.elements.model.addEventListener('change', () => { refreshModelBox(''); });
+refreshModelBox('');
 
 // 測試用入口
 window.__motionlab = { state };

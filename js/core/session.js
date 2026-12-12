@@ -43,7 +43,7 @@ export function computeResults(raw) {
     }
   }
   if (!hasBar) {
-    if (!hasPose) return { ok: false, error: frames.length ? '影片中找不到完整的人體，也沒有可用的槓片軌跡。請確認全身入鏡、光線充足，並從側面拍攝。' : '沒有可分析的影格。', problems };
+    if (!hasPose) return { ok: false, error: !frames.length ? '沒有可分析的影格。' : raw.poseUnavailable ? '這次沒有姿勢模型，也沒有可用的槓片軌跡，所以算不出結果。請重新對位槓片（圓圈要和槓片外緣重合），或先在首頁載入姿勢模型。' : '影片中找不到完整的人體，也沒有可用的槓片軌跡。請確認全身入鏡、光線充足，並從側面拍攝。', problems };
     mPerPx = mPerPxFromHeight(frames, s.heightM || 1.7);
     samples = shoulderProxySamples(frames, view);
     scaleSource = 'height';
@@ -123,6 +123,7 @@ export function computeResults(raw) {
       problems.push({ id: 'cropped', text: `有 ${(Math.max(hp, fp) * 100).toFixed(0)}% 的影格${what}超出畫面。超出畫面的部位是模型猜的，${scaleSource === 'height' ? '用身高換算的速度與行程會不準，' : ''}相關角度也不可靠。請把手機放遠一點，讓全身從頭到腳都在畫面裡。` });
     }
   }
+  if (raw.poseUnavailable) problems.push({ id: 'pose_unavailable', text: raw.poseUnavailable === 'missing' ? '這次沒有載入姿勢模型，所以只有槓鈴的速度與路徑，沒有關節角度、深度和姿勢診斷。要開啟姿勢分析，請回首頁依說明載入模型檔。' : '這個瀏覽器環境跑不動姿勢偵測（可能沒有 WebGL），所以只有槓鈴的速度與路徑，沒有關節角度、深度和姿勢診斷。換一個瀏覽器或裝置再試。' });
   if (!reps.length) problems.push({ id: 'no_reps', text: '沒有偵測到完整的一下。請確認影片包含完整的下降與起身，且槓鈴（或肩膀）上下移動至少 ' + ((MIN_ROM[exercise] ?? 0.1) * 100).toFixed(0) + ' 公分。' });
 
   return {

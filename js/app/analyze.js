@@ -18,10 +18,21 @@ let tsBase = 0;
 async function getEngine(model, onStatus) {
   if (engine && engineKey === model) return engine;
   if (engine) { try { engine.close(); } catch { /* 已關閉 */ } engine = null; }
-  engine = await createPoseEngine({ model, onStatus });
+  try { engine = await createPoseEngine({ model, onStatus }); }
+  catch (e) {
+    // 沒有模型，或這個環境跑不動姿勢偵測：改成只追蹤槓片，不讓整個分析失敗。
+    console.warn('pose engine unavailable', e);
+    engine = { delegate: '—', model: 'none', unavailable: e?.code === 'POSE_MODEL_MISSING' ? 'missing' : 'failed', detect: () => null, close() {} };
+  }
   engineKey = model;
   tsBase = 0;
   return engine;
+}
+
+/** 使用者換了模型檔之後呼叫：下次分析重新建立姿勢引擎。 */
+export function resetEngine() {
+  if (engine) { try { engine.close(); } catch { /* 已關閉 */ } }
+  engine = null; engineKey = '';
 }
 
 function toPx(res, W, H) {
@@ -92,9 +103,15 @@ export async function prepare(file, settings, onStatus = () => {}) {
     await tick();
   }
   tsBase += PREPASS_SAMPLES * 400 + 2000;
+  // 模型載入了，但每一格偵測都出錯（常見原因：這個瀏覽器沒有 WebGL）：當成跑不動，改成只追蹤槓片，並明講原因。
+  if (eng.stats && eng.stats.calls >= 3 && eng.stats.errors === eng.stats.calls) {
+    console.warn('pose detection fails on every frame; falling back to bar only');
+    try { eng.close(); } catch { /* 已關閉 */ }
+    engine = { delegate: '—', model: 'none', unavailable: 'failed', detect: () => null, close() {} };
+  }
   const withPose = samples.filter(s => s.lm);
   const bodyH = withPose.length ? bodyHeightPx(withPose) : NaN;
-  const prep = { file, url, video, W, H, fps, fpsMeasured: fpsEst != null, duration, samples, bodyH, hi: kHi > 1.05 ? { W: hiW, H: hiH, k: hiW / W, grays: hiGrays } : null, exercise: settings.exercise, side: withPose.length ? analyzeView(withPose)?.side : null, auto: null, poseSamples: withPose.length, engineInfo: { delegate: eng.delegate, model: eng.model } };
+  const prep = { file, url, video, W, H, fps, fpsMeasured: fpsEst != null, duration, samples, bodyH, hi: kHi > 1.05 ? { W: hiW, H: hiH, k: hiW / W, grays: hiGrays } : null, exercise: settings.exercise, side: withPose.length ? analyzeView(withPose)?.side : null, auto: null, poseSamples: withPose.length, poseUnavailable: engine.unavailable || null, engineInfo: { delegate: engine.delegate, model: engine.model } };
   if (withPose.length >= 3 && settings.exercise !== 'none') {
     onStatus('尋找槓片…');
     await tick();
@@ -169,6 +186,7 @@ export async function run(prep, init, settings, hooks = {}) {
     frames, cam: monitor ? cam : null, frameStats, bar: init ? { r: init.r, scaleR: init.ellipse?.b ?? init.r, ellipse: init.ellipse ?? null, samples, init } : null,
     settings: { exercise: settings.exercise, plateM: settings.plateM, loadKg: settings.loadKg, heightM: settings.heightM },
     timing: { msPerFrame: (performance.now() - t0) / Math.max(1, frames.length), delegate: eng.delegate, model: eng.model },
+    poseUnavailable: eng.unavailable || null,
   };
 }
 

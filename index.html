@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>動析 Motion Lab｜深蹲速度與姿勢分析</title>
 <meta name="claude:search" content="用手機拍攝的深蹲影片，在瀏覽器內同時分析槓鈴速度（VBT）與人體姿勢：每一下的平均與峰值速度、速度流失、槓鈴路徑、膝髖角度、深度、診斷建議、3D 人形、負荷速度曲線與 1RM 推估。影片不離開裝置。">
 <meta name="description" content="手機拍攝、瀏覽器內分析：槓鈴速度＋人體姿勢。">
@@ -33,6 +33,22 @@
         <button type="button" class="btn" id="btn-demo">先看示範（模擬資料）</button>
       </div>
       <p class="err" id="home-error" role="alert" hidden></p>
+    </div>
+
+    <div class="card model-box" id="model-box" hidden>
+      <h2>姿勢模型</h2>
+      <p id="model-state" role="status"></p>
+      <ol id="model-steps">
+        <li><a id="model-link" href="#" target="_blank" rel="noopener">下載官方模型檔</a>（pose_landmarker_full.task，約 9 MB）。連結打不開的話，請把下面的網址複製到瀏覽器：<br><code id="model-url" class="url"></code></li>
+        <li>回到這裡，按「選取模型檔」，選剛才下載的檔案。</li>
+      </ol>
+      <div class="actions">
+        <label class="btn small" for="model-input">選取模型檔</label>
+        <input type="file" id="model-input" class="visually-hidden">
+        <button type="button" class="btn ghost small" id="btn-model-clear" hidden>移除模型</button>
+      </div>
+      <p class="err" id="model-msg" role="alert" hidden></p>
+      <p class="fine">模型檔只存在這台裝置的瀏覽器裡，不會上傳。</p>
     </div>
 
     <form class="card" id="settings" autocomplete="off">
