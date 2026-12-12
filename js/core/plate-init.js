@@ -1,6 +1,6 @@
 // 槓片初始化：從預掃抽樣的幾格畫面自動找槓片，或把手動圓圈貼齊邊緣。純函式（不碰 DOM）。
 // prep 需要：{ W, H, bodyH, samples: [{ t, lm, gray }], hi?, exercise?, side? }
-import { detectPlates, measureEllipse } from './plate.js';
+import { rimPolarity, detectPlates, measureEllipse } from './plate.js';
 import { makeTemplate, matchTemplate } from './ncc.js';
 import { wristCenter, analyzeView, SIDE_INDEX } from './pose-metrics.js';
 import { median } from './signal.js';
@@ -175,4 +175,57 @@ export function snapManual(prep, sampleIndex, circle) {
   const ell = plateEllipse(prep, sampleIndex, circle);
   if (ell) return { cx: ell.cx, cy: ell.cy, r: (ell.a + ell.b) / 2, rings: [(ell.a + ell.b) / 2], snapped: true, coverage: ell.coverage, ellipse: ell };
   return { cx: circle.cx, cy: circle.cy, r: circle.r, rings: [circle.r], snapped: false, coverage: 0, ellipse: null };
+}
+
+/** 在點擊位置附近，找一格「畫面和這一格差最多」的抽樣畫面當對照（槓鈴在動，背景不動）。差太少回傳 -1。 */
+function motionRef(hi, sampleIndex, p, reach) {
+  const g = hi.grays[sampleIndex], W = hi.W, H = hi.H;
+  const x0 = Math.max(0, Math.round(p.x - reach)), x1 = Math.min(W - 1, Math.round(p.x + reach));
+  const y0 = Math.max(0, Math.round(p.y - reach)), y1 = Math.min(H - 1, Math.round(p.y + reach));
+  let best = -1, bestD = 0;
+  for (let j = 0; j < hi.grays.length; j++) {
+    if (j === sampleIndex) continue;
+    const q = hi.grays[j];
+    let d = 0, n = 0;
+    for (let y = y0; y <= y1; y += 3) for (let x = x0; x <= x1; x += 3) { d += Math.abs(g[y * W + x] - q[y * W + x]); n++; }
+    d /= Math.max(1, n);
+    if (d > bestD) { bestD = d; best = j; }
+  }
+  return bestD >= 6 ? best : -1;
+}
+
+/**
+ * 使用者在槓片上點一下（不用先把圓圈拖到大約的位置）：在附近找一顆「包含這個點」的圓。
+ * pt 是分析解析度的座標，點在槓片中心附近最可靠。回傳和 snapManual 相同的格式；找不到回傳 null。
+ * 選圓的依據：邊緣完整度 × 邊緣內外明暗一致（整片的東西才會一致）× 點擊位置離圓心多近。
+ */
+export function findAtTap(prep, sampleIndex, pt, opts = {}) {
+  const hi = prep.hi ?? { W: prep.W, H: prep.H, k: 1, grays: prep.samples.map(s => s.gray) };
+  const k = hi.k, g = hi.grays[sampleIndex];
+  const p = { x: pt.x * k, y: pt.y * k };
+  const m = Math.min(hi.W, hi.H);
+  const refIdx = opts.useMotion === false ? -1 : motionRef(hi, sampleIndex, p, m * 0.2);
+  const pool = [];
+  // 大小未知：分兩個尺度找（偵測會把影像縮到外徑上限約 44 px，小槓片要用小的上限才看得清楚）
+  for (const [rMin, rMax] of [[m * 0.035, m * 0.12], [m * 0.09, m * 0.3]]) {
+    const cands = detectPlates(g, hi.W, hi.H, { hint: p, hintReach: rMax * 1.05, hintSigma: rMax * 0.7, rMin, rMax, minCover: 0.5, fill: 0.4, maxCandidates: 8, peakCount: 30, ref: refIdx >= 0 ? hi.grays[refIdx] : undefined });
+    for (const c of cands) {
+      const d = Math.hypot(c.cx - p.x, c.cy - p.y) / c.r;
+      if (d > 0.95) continue; // 點擊位置必須在圓裡面
+      const pol = rimPolarity(g, hi.W, hi.H, c.cx, c.cy, c.r);
+      if (pol.n < 27) continue; // 有四分之一以上超出畫面的不要
+      const score = c.coverage * (0.25 + pol.polarity) * Math.exp(-(d * d) / (2 * 0.5 * 0.5));
+      pool.push({ ...c, score, pol: pol.polarity, d });
+    }
+  }
+  if (!pool.length) return null;
+  pool.sort((a, b) => b.score - a.score);
+  if (opts.debug) console.log(pool.slice(0, 5).map(c => `(${(c.cx / k).toFixed(0)},${(c.cy / k).toFixed(0)}) r${(c.r / k).toFixed(0)} cov${c.coverage.toFixed(2)} pol${c.pol.toFixed(2)} d${c.d.toFixed(2)} s${c.score.toFixed(3)}`).join(' | '));
+  const best = pool[0];
+  const rough = { cx: best.cx / k, cy: best.cy / k, r: best.r / k };
+  const snapped = snapManual(prep, sampleIndex, rough);
+  if (snapped.snapped) return snapped;
+  const out = { ...rough, rings: best.rings.map(r => r / k), snapped: true, coverage: best.coverage };
+  out.ellipse = plateEllipse(prep, sampleIndex, out);
+  return out;
 }

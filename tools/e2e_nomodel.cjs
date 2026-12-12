@@ -28,7 +28,16 @@ const fs = require('fs'), os = require('os'), path = require('path');
   const prep1 = await page.evaluate(() => { const s = window.__motionlab.state; return { un: s.prep.poseUnavailable, pose: s.prep.poseSamples, help: document.querySelector('#align-help').textContent, poseBtn: document.querySelector('#btn-poseonly').hidden }; });
   check('對位：標示沒有姿勢模型', prep1.un === 'missing' && prep1.pose === 0 && /沒有姿勢模型/.test(prep1.help), JSON.stringify(prep1).slice(0, 120));
   check('對位：隱藏「只分析姿勢」', prep1.poseBtn === true);
-  await page.evaluate(([cx, cy, r, si]) => { const s = window.__motionlab.state; const el = document.querySelector('#align-sample'); el.value = si; el.dispatchEvent(new Event('input')); s.circle = { cx, cy, r }; }, [cx, cy, r, si]);
+  // 用真的滑鼠在槓片中心附近點一下（偏離中心 0.2r），讓程式自己找圓
+  await page.evaluate((si) => { const el = document.querySelector('#align-sample'); el.value = si; el.dispatchEvent(new Event('input')); }, si);
+  const box = await page.locator('#work-canvas').boundingBox();
+  const kk = box.width / await page.evaluate(() => window.__motionlab.state.prep.W);
+  await page.mouse.click(box.x + (cx + 0.2 * r) * kk, box.y + (cy - 0.1 * r) * kk);
+  await page.waitForTimeout(600);
+  const tap = await page.evaluate(() => { const c = window.__motionlab.state.circle; return { cx: c.cx, cy: c.cy, r: c.r, tapped: !!c.tapped, state: document.querySelector('#align-state').textContent }; });
+  check('點一下槓片就找到外緣', tap.tapped && Math.hypot(tap.cx - cx, tap.cy - cy) < 0.1 * r && Math.abs(tap.r / r - 1) < 0.06, `(${tap.cx.toFixed(1)},${tap.cy.toFixed(1)}) r=${tap.r.toFixed(1)}`);
+  check('找到後請使用者確認', /請確認/.test(tap.state), tap.state.slice(0, 24));
+  await page.screenshot({ path: out + '_tap.png', fullPage: true });
   await page.click('#btn-start');
   const done = await Promise.race([
     page.waitForSelector('#view-result:not([hidden])', { timeout: 600000 }).then(() => 'ok'),

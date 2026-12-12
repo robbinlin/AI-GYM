@@ -65,7 +65,7 @@ node tools/serve.mjs 8765 .   # 開本機伺服器
 ## 測試
 
 ```sh
-npm test              # 單元測試（32 項，約 40 秒）
+npm test              # 單元測試（35 項，約 45 秒）
 npm run test:synth    # 合成影片真值測試（16 種拍攝條件，數分鐘），結果寫到 tests/synth_report.json
 npm run test:kin      # 只測切分與速度計算，對不同幀率、平滑視窗、雜訊做掃描
 node tools/e2e.cjs <影片> <輸出前綴> [auto|pose|manual:cx,cy,r,格] [寬] [高] ['{"loadKg":100}']

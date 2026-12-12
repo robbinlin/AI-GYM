@@ -400,3 +400,48 @@ test('鏡頭移動：整段結果會扣掉鏡頭位移，並在資料品質裡�
   const blind = computeResults({ ...moved, cam: null });
   assert.ok(!blind.problems.some(p => p.id === 'camera_moving'));
 });
+
+// ---------- 點一下找槓片 ----------
+import { findAtTap } from '../../js/core/plate-init.js';
+import { squeezeFrame } from '../synth.mjs';
+
+function tapPrep(squeezeQ = 1) {
+  const traj = makeTrajectory({ reps: SYN.reps, driftX: 0.02 });
+  const all = [...synthFrames({ ...SYN, traj })];
+  const step = Math.max(1, Math.floor(all.length / 12));
+  const picked = all.filter((_, i) => i % step === 0).slice(0, 12);
+  const samples = picked.map(fr => ({ gray: squeezeQ === 1 ? fr.gray : squeezeFrame(fr.gray, fr.w, fr.h, fr.truth.cx, fr.truth.cy, squeezeQ), truth: fr.truth }));
+  return { W: SYN.w, H: SYN.h, samples };
+}
+
+test('點一下找槓片：點在中心附近（偏離 0.3 個半徑以內）都找到真正的外緣，不用先知道大小', () => {
+  const prep = tapPrep();
+  const T = prep.samples[0].truth;
+  const taps = [[0, 0]];
+  for (let a = 0; a < 8; a++) taps.push([0.3 * Math.cos(a * Math.PI / 4), 0.3 * Math.sin(a * Math.PI / 4)]);
+  for (const [dx, dy] of taps) {
+    const c = findAtTap(prep, 0, { x: T.cx + dx * SYN.rPx, y: T.cy + dy * SYN.rPx });
+    assert.ok(c, `點在 (${dx.toFixed(2)}, ${dy.toFixed(2)}) 應該找到`);
+    assert.ok(Math.hypot(c.cx - T.cx, c.cy - T.cy) < 2.5, `圓心誤差 ${Math.hypot(c.cx - T.cx, c.cy - T.cy).toFixed(2)} px`);
+    assert.ok(Math.abs(c.r / SYN.rPx - 1) < 0.04, `半徑 ${c.r.toFixed(1)}（真值 ${SYN.rPx}）`);
+    assert.equal(c.ellipse, null, '正圓不應該回報橢圓');
+  }
+});
+
+test('點一下找槓片：斜拍（槓片寬是高的 85%）時回報橢圓，垂直半徑誤差 < 4%', () => {
+  const prep = tapPrep(0.85);
+  const T = prep.samples[0].truth;
+  const c = findAtTap(prep, 0, { x: T.cx + 0.15 * SYN.rPx, y: T.cy - 0.1 * SYN.rPx });
+  assert.ok(c, '應該找到');
+  assert.ok(c.ellipse, '應該回報橢圓');
+  assert.ok(Math.abs(c.ellipse.b / SYN.rPx - 1) < 0.04, `垂直半徑 ${c.ellipse.b.toFixed(1)}（真值 ${SYN.rPx}）`);
+  assert.ok(Math.abs(c.ellipse.q - 0.85) < 0.05, `寬高比 ${c.ellipse.q.toFixed(3)}`);
+});
+
+test('點一下找槓片：點在離槓片很遠的空白處，不會把圓圈吸到槓片上', () => {
+  const prep = tapPrep();
+  const T = prep.samples[0].truth;
+  const far = { x: T.cx > SYN.w / 2 ? T.cx - SYN.rPx * 3.2 : T.cx + SYN.rPx * 3.2, y: T.cy };
+  const c = findAtTap(prep, 0, far);
+  if (c) assert.ok(Math.hypot(c.cx - T.cx, c.cy - T.cy) > SYN.rPx, '回傳的圓不應該是那顆槓片');
+});

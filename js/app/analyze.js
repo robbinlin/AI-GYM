@@ -4,7 +4,7 @@ import { createPoseEngine } from './pose-engine.js';
 import { rgbaToGray } from '../core/plate.js';
 import { createPlateTracker } from '../core/ncc.js';
 import { createCameraMonitor } from '../core/camera.js';
-import { autoPlate, anchorOf, snapManual as snapCore, plateEllipseRobust as ellipseCore } from '../core/plate-init.js';
+import { autoPlate, anchorOf, snapManual as snapCore, plateEllipseRobust as ellipseCore, findAtTap as tapCore } from '../core/plate-init.js';
 import { bodyHeightPx, analyzeView } from '../core/pose-metrics.js';
 
 const MAX_SIDE = 960;       // 分析用的畫面長邊
@@ -197,4 +197,6 @@ export function disposePrep(prep) {
 }
 
 export function snapManual(prep, sampleIndex, circle) { return snapCore(prep, sampleIndex, circle); }
+/** 使用者在槓片上點一下：找出包含這個點的圓。找不到回傳 null。 */
+export function findAtTap(prep, sampleIndex, pt) { try { return tapCore(prep, sampleIndex, pt); } catch (e) { console.warn('tap find failed', e); return null; } }
 export function plateEllipse(prep, sampleIndex, circle) { return ellipseCore(prep, sampleIndex, circle); }

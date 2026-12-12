@@ -1,5 +1,6 @@
 // 端對端測試：上傳影片 → 對位 → 分析 → 結果。
-// 用法：node tools/e2e.cjs <影片路徑> <輸出前綴> [mode=auto|pose|manual:cx,cy,r,sample] [寬] [高] [設定JSON]
+// 用法：node tools/e2e.cjs <影片路徑> <輸出前綴> [mode=auto|pose|manual:cx,cy,r,sample|tap:x,y,sample] [寬] [高] [設定JSON]
+// tap：用真的滑鼠在畫面上的 (x,y)（分析解析度座標）點一下，讓程式自己找圓。
 const { chromium } = require('playwright');
 (async () => {
   const [file, out, mode = 'auto', w = '400', hgt = '860', settingsJson = '{}'] = process.argv.slice(2);
@@ -28,6 +29,16 @@ const { chromium } = require('playwright');
     const box = await page.locator('#work-canvas').boundingBox();
     const k = box.width / info.W;
     await page.mouse.move(box.x + (cx + r) * k, box.y + cy * k); await page.mouse.down(); await page.mouse.move(box.x + (cx + r + 4) * k, box.y + cy * k); await page.mouse.move(box.x + (cx + r) * k, box.y + cy * k); await page.mouse.up();
+  }
+  if (mode.startsWith('tap:')) {
+    const [tx, ty, si] = mode.slice(4).split(',').map(Number);
+    await page.evaluate((si) => { const el = document.querySelector('#align-sample'); el.value = si; el.dispatchEvent(new Event('input')); }, si);
+    const box = await page.locator('#work-canvas').boundingBox();
+    const k = box.width / info.W;
+    await page.mouse.click(box.x + tx * k, box.y + ty * k);
+    await page.waitForTimeout(600);
+    const c = await page.evaluate(() => { const c = window.__motionlab.state.circle; return { cx: +c.cx.toFixed(1), cy: +c.cy.toFixed(1), r: +c.r.toFixed(1), tapped: !!c.tapped, snapped: c.snapped, ellipse: c.ellipse ? { a: +c.ellipse.a.toFixed(1), b: +c.ellipse.b.toFixed(1) } : null, state: document.querySelector('#align-state').textContent.slice(0, 30) }; });
+    console.log('tap', JSON.stringify(c));
   }
   await page.screenshot({ path: out + '_align.png', fullPage: true });
   const t1 = Date.now();

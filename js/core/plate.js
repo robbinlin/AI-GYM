@@ -599,3 +599,37 @@ function findOneWay(a, b, opts) {
   }
   return best ? { ...best, candidates: cands } : { plate: null, score: 0, candidates: cands };
 }
+
+/**
+ * 邊緣內外的明暗是否一致。真的槓片是一整片：外緣內側幾乎整圈都比外側暗（或都比較亮）。
+ * 背景裡湊巧排成圓弧的邊緣（人、架子、牆）則是有的地方內暗、有的地方內亮。
+ * 回傳 { polarity: 0–1（1 = 整圈一致）, sign: 內側比較暗是 -1, n: 有效的方向數 }。
+ * 取樣位置離邊緣遠一點（0.7–0.8r 與 1.15–1.25r），槓片被斜拍成橢圓（寬高比 ≥ 0.8）時仍然有效。
+ */
+export function rimPolarity(gray, w, h, cx, cy, r, opts = {}) {
+  const n = opts.sectors ?? 36, thr = opts.minDiff ?? 8;
+  let pos = 0, neg = 0, valid = 0;
+  const mean = (a, f0, f1) => {
+    let s = 0, c = 0;
+    for (let q = 0; q < 3; q++) {
+      const rr = r * (f0 + (f1 - f0) * q / 2);
+      for (let da = -1; da <= 1; da++) {
+        const ang = a + da * (Math.PI / n) * 0.5;
+        const x = Math.round(cx + rr * Math.cos(ang)), y = Math.round(cy + rr * Math.sin(ang));
+        if (x < 0 || y < 0 || x >= w || y >= h) return NaN;
+        s += gray[y * w + x]; c++;
+      }
+    }
+    return s / c;
+  };
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * TAU;
+    const inner = mean(a, 0.7, 0.8), outer = mean(a, 1.15, 1.25);
+    if (Number.isNaN(inner) || Number.isNaN(outer)) continue;
+    valid++;
+    const d = inner - outer;
+    if (d > thr) pos++; else if (d < -thr) neg++;
+  }
+  if (valid < n * 0.5) return { polarity: 0, sign: 0, n: valid };
+  return { polarity: Math.max(pos, neg) / valid, sign: neg >= pos ? -1 : 1, n: valid };
+}

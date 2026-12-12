@@ -101,17 +101,17 @@ function enterAlign(settings) {
   if (prep.auto) {
     state.sampleIndex = prep.auto.sampleIndex;
     state.circle = { cx: prep.auto.cx, cy: prep.auto.cy, r: prep.auto.r, rings: prep.auto.rings, auto: true, ellipse: prep.auto.ellipse ?? null };
-    help = `青色圓圈是自動偵測的建議位置（${prep.auto.sampled} 格抽樣畫面中有 ${prep.auto.support} 格一致）。請確認它和槓片外緣重合再開始；不對的話，直接拖曳圓圈調整。`;
+    help = `青色圓圈是自動偵測的建議位置（${prep.auto.sampled} 格抽樣畫面中有 ${prep.auto.support} 格一致）。請確認它和槓片外緣重合再開始；不對的話，點一下槓片的中心重新找，或直接拖曳圓圈調整。`;
   } else {
     state.sampleIndex = 0;
     const s0 = prep.samples.find(s => s.lm) || null;
     if (s0) { state.sampleIndex = prep.samples.indexOf(s0); const w = wristCenter(s0.lm); state.circle = { cx: w.x, cy: w.y, r: Math.max(18, prep.bodyH * 0.19) }; }
     else state.circle = { cx: prep.W / 2, cy: prep.H / 2, r: Math.min(prep.W, prep.H) * 0.12 };
     help = prep.poseSamples >= 3
-      ? '沒有自動找到槓片。請把圓圈拖到槓片上，調整到和槓片外緣一樣大。圓圈對得越準，速度越準。'
+      ? '沒有自動找到槓片。請點一下槓片的中心，程式會試著找出它的外緣；也可以直接把圓圈拖到槓片上，調整到和外緣一樣大。圓圈對得越準，速度越準。'
       : prep.poseUnavailable
-        ? (prep.poseUnavailable === 'failed' ? '這個瀏覽器跑不動姿勢偵測（可能沒有 WebGL），這次只追蹤槓片。' : '這次沒有姿勢模型，只追蹤槓片（也不會自動找槓片）。') + '請用下方的滑桿選一格看得清楚槓片的畫面，把圓圈拖到槓片上，調整到和槓片外緣一樣大。'
-        : '畫面裡找不到完整的人體，只能追蹤槓片。請把圓圈拖到槓片上，調整到和槓片外緣一樣大。';
+        ? (prep.poseUnavailable === 'failed' ? '這個瀏覽器跑不動姿勢偵測（可能沒有 WebGL），這次只追蹤槓片。' : '這次沒有姿勢模型，只追蹤槓片（也不會自動找槓片）。') + '請用下方的滑桿選一格看得清楚槓片的畫面，點一下槓片的中心，程式會試著找出它的外緣；也可以直接拖曳圓圈，調整到和槓片外緣一樣大。'
+        : '畫面裡找不到完整的人體，只能追蹤槓片。請點一下槓片的中心，或把圓圈拖到槓片上，調整到和槓片外緣一樣大。';
   }
   slider.value = state.sampleIndex;
   $('#align-help').textContent = help;
@@ -154,9 +154,10 @@ function drawAlign(recenter = false) {
   const st = $('#align-state');
   const ellNote = el ? `槓片在畫面上是橢圓（寬是高的 ${(el.q * 100).toFixed(0)}%），表示鏡頭沒有在正側面。已改用垂直直徑當比例尺來換算上下方向的距離；前後方向的偏移量和關節角度仍會失真。` : '';
   if (c.auto) { st.className = 'flag warn'; st.textContent = '自動偵測的建議位置，請目視確認。' + ellNote; }
+  else if (c.snapped === true && c.tapped) { st.className = 'flag warn'; st.textContent = '在你點的位置找到這個圓，請確認它和槓片外緣重合；不對的話再點一次槓片中心，或直接拖曳調整。' + ellNote; }
   else if (c.snapped === true) { st.className = el ? 'flag warn' : 'flag good'; st.textContent = el ? '已貼齊槓片邊緣。' + ellNote : '已貼齊圓形邊緣'; }
   else if (c.snapped === false) { st.className = 'flag warn'; st.textContent = '這個位置找不到清楚的圓形邊緣。請確認圓圈和槓片外緣重合；大小不準，速度就不準。'; }
-  else { st.className = 'flag'; st.textContent = '拖曳圓圈到槓片上'; }
+  else { st.className = 'flag'; st.textContent = '點一下槓片中心，或拖曳圓圈到槓片上'; }
   $('#align-note').textContent = `分析會從這一格（${s.t.toFixed(2)} 秒）開始。${el ? `槓片垂直半徑 ${el.b.toFixed(0)}` : `圓圈半徑 ${c.r.toFixed(0)}`} 像素${(el ? el.b : c.r) < 24 ? '，偏小，建議站近一點拍' : ''}。橘色圓點可以拖曳改變大小。`;
 }
 
@@ -170,8 +171,19 @@ function trySnap() {
   drawAlign(true);
 }
 
+/** 手指點一下（沒有拖曳）：在點的位置找圓。找到就直接套用，找不到就照原本的方式貼齊。 */
+function tapFind(pt) {
+  const prep = state.prep;
+  if (!prep || !state.analyzeMod) return false;
+  const r = state.analyzeMod.findAtTap(prep, state.sampleIndex, pt);
+  if (!r) return false;
+  state.circle = { cx: r.cx, cy: r.cy, r: r.r, rings: r.rings, snapped: true, tapped: true, auto: false, ellipse: r.ellipse ?? null };
+  drawAlign(true);
+  return true;
+}
+
 (function alignPointer() {
-  let mode = null, last = null;
+  let mode = null, last = null, down = null, dragged = false;
   // 回傳影像座標；k = 每個螢幕像素等於幾個影像像素（拉近時變小，手指的容許範圍也跟著變小）
   const pos = (e) => { const r = workCanvas.getBoundingClientRect(); const v = state.view ?? { x0: 0, y0: 0, k: 1 }; const k = workCanvas.width / r.width / v.k; return { x: (e.clientX - r.left) * k + v.x0, y: (e.clientY - r.top) * k + v.y0, k }; };
   workCanvas.addEventListener('pointerdown', (e) => {
@@ -183,17 +195,20 @@ function trySnap() {
     if (dHandle < 22 * p.k || Math.abs(d - c.r) < 10 * p.k) mode = 'resize';
     else if (d < c.r) mode = 'move';
     else { mode = 'move'; c.cx = p.x; c.cy = p.y; }
-    c.auto = false; c.rings = null; c.snapped = null; c.ellipse = null;
-    last = p; workCanvas.setPointerCapture(e.pointerId); drawAlign(); e.preventDefault();
+    c.auto = false; c.rings = null; c.snapped = null; c.ellipse = null; c.tapped = false;
+    last = p; down = { x: e.clientX, y: e.clientY, p }; dragged = false;
+    workCanvas.setPointerCapture(e.pointerId); drawAlign(); e.preventDefault();
   });
   workCanvas.addEventListener('pointermove', (e) => {
     if (!mode) return;
+    if (!dragged && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6) return; // 手指的小抖動不算拖曳
+    dragged = true;
     const p = pos(e), c = state.circle;
     if (mode === 'move') { c.cx += p.x - last.x; c.cy += p.y - last.y; }
     else c.r = Math.max(10, Math.hypot(p.x - c.cx, p.y - c.cy));
     last = p; drawAlign();
   });
-  const end = () => { if (mode) { mode = null; trySnap(); } };
+  const end = () => { if (!mode) return; const wasTap = mode === 'move' && !dragged && down; mode = null; if (!(wasTap && tapFind(down.p))) trySnap(); };
   workCanvas.addEventListener('pointerup', end); workCanvas.addEventListener('pointercancel', end);
   $$('#align-panel [data-r]').forEach(b => b.addEventListener('click', () => { const c = state.circle; c.r = Math.max(10, c.r + Number(b.dataset.r) / (state.zoom ? 2 : 1)); c.auto = false; c.rings = null; c.snapped = null; c.ellipse = null; drawAlign(); }));
   $('#btn-zoom').addEventListener('click', (e) => { state.zoom = !state.zoom; e.currentTarget.setAttribute('aria-pressed', String(state.zoom)); e.currentTarget.textContent = state.zoom ? '回到全畫面' : '拉近畫面'; state.view = null; drawAlign(true); });
