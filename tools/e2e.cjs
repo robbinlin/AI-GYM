@@ -9,7 +9,7 @@ const { chromium } = require('playwright');
   const errs = [];
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error' && !/XNNPACK|GL version|gl_context|OpenGL error checking/.test(m.text())) errs.push('console: ' + m.text()); });
-  await page.goto('http://localhost:8765/index.html');
+  await page.goto(process.env.URL || 'http://localhost:8765/index.html'); // URL=…?frames=play 可以強制取格方式
   const settings = JSON.parse(settingsJson);
   for (const [k, v] of Object.entries(settings)) {
     const sel = `#settings [name="${k}"]`;
@@ -54,7 +54,7 @@ const { chromium } = require('playwright');
   await page.waitForTimeout(2500);
   const res = await page.evaluate(() => {
     const { res, raw } = window.__motionlab.state;
-    return { frames: raw.frames.length, msPerFrame: raw.timing.msPerFrame, r: raw.bar?.r, scaleR: raw.bar?.scaleR, ellipse: raw.bar?.ellipse ? { q: +raw.bar.ellipse.q.toFixed(3), yaw: +raw.bar.ellipse.yawDeg.toFixed(0) } : null, camera: res.quality.camera, frameStats: res.quality.frameStats, hasBar: res.hasBar, hasPose: res.hasPose, scale: res.scaleSource, track: res.quality.track, view: res.view, fps: res.quality.fps,
+    return { frames: raw.frames.length, frameMode: raw.frameStats?.mode, played: raw.frameStats?.played, dropped: raw.frameStats?.dropped, msPerFrame: raw.timing.msPerFrame, r: raw.bar?.r, scaleR: raw.bar?.scaleR, ellipse: raw.bar?.ellipse ? { q: +raw.bar.ellipse.q.toFixed(3), yaw: +raw.bar.ellipse.yawDeg.toFixed(0) } : null, camera: res.quality.camera, frameStats: res.quality.frameStats, hasBar: res.hasBar, hasPose: res.hasPose, scale: res.scaleSource, track: res.quality.track, view: res.view, fps: res.quality.fps,
       reps: res.reps.map((r, i) => ({ i: r.index, t: [+r.tStart.toFixed(2), +r.tEnd.toFixed(2)], mv: +r.mv.toFixed(3), pv: +r.pv.toFixed(3), rom: +(r.rom * 100).toFixed(1), xr: +(r.xRange * 100).toFixed(1), thigh: res.poseReps?.[i] ? +res.poseReps[i].thighAtBottom.toFixed(0) : null, trunk: res.poseReps?.[i] ? +res.poseReps[i].trunkAtBottom.toFixed(0) : null })),
       main: res.diag.main.map(d => d.title), notes: res.diag.notes.map(d => d.title), good: res.diag.good.map(d => d.title), warnings: res.diag.warnings.map(d => d.title), problems: res.problems.map(p => p.id), viewer: !!window.__motionlab.state.viewer };
   });

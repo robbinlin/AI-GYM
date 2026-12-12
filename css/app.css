@@ -247,3 +247,4 @@ td .unit { color: var(--muted); font-size: 11px; }
 .model-box ol { margin: 10px 0 0; padding-left: 1.3em; display: grid; gap: 6px; }
 .model-box a { color: var(--cyan); }
 .model-box .url { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
+#summary-text { white-space: pre-wrap; font: 400 13.5px/1.6 var(--font-body, inherit); }

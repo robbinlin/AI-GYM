@@ -1,5 +1,5 @@
 // 主控制：首頁 → 對位 → 分析 → 結果。
-import { computeResults, repsToCsv } from '../core/session.js';
+import { computeResults, repsToCsv, summaryText } from '../core/session.js';
 import { makeDemoRaw, DEMO_HISTORY } from '../core/demo.js';
 import { fitLoadVelocity, V1RM_DEFAULT } from '../core/lvp.js';
 import { wristCenter } from '../core/pose-metrics.js';
@@ -56,6 +56,7 @@ function homeError(msg) { const e = $('#home-error'); e.textContent = msg || '';
 const workCanvas = $('#work-canvas');
 const wctx = workCanvas.getContext('2d');
 function setStatus(t) { $('#work-status').textContent = t; }
+function fmtEta(sec) { const s = Math.ceil(sec); return s < 90 ? `${s} 秒` : `${Math.round(s / 60)} 分鐘`; }
 function setProgress(p) { const bar = $('#work-progress'); bar.hidden = p == null; if (p != null) bar.firstElementChild.style.width = (Math.max(0, Math.min(1, p)) * 100).toFixed(1) + '%'; }
 
 async function loadAnalyze() {
@@ -245,11 +246,13 @@ async function startRun(withBar) {
     const raw = await A.run(prep, init, settings, {
       signal: state.abort.signal,
       onStatus: setStatus,
-      onProgress: (p) => {
+      onProgress: (p, st) => {
         setProgress(p);
         const el = (performance.now() - t0) / 1000;
         const eta = p > 0.03 ? el / p * (1 - p) : NaN;
-        setStatus(`逐格分析中… ${(p * 100).toFixed(0)}%${Number.isFinite(eta) ? `，大約還要 ${Math.ceil(eta)} 秒` : ''}`);
+        // 每跳一格都很久：多半是剪輯或轉檔過、關鍵格間隔很長的影片。先告訴使用者原因，不要讓人以為當掉了。
+        const slow = st && !st.played && st.seeks >= 20 && st.seekMs / st.seeks > 180;
+        setStatus(`逐格分析中… ${(p * 100).toFixed(0)}%${Number.isFinite(eta) ? `，大約還要 ${fmtEta(eta)}` : ''}${slow ? '。這支影片讀取比較慢（常見於剪輯或轉檔過的影片），用手機拍的原始檔會快很多' : ''}`);
       },
       onFrame: (f) => {
         if (f.index % 2) return;
@@ -375,6 +378,17 @@ function renderResults({ videoUrl, settings }) {
       if (e?.code === 'declined') return;
       showText('沒有存成檔案，請複製下面的文字貼到試算表。');
     }
+  };
+  // 文字摘要：先試著直接複製；不行就把文字顯示出來讓使用者自己複製
+  const sumText = summaryText(res, { loadKg: settings.loadKg });
+  const sumBox = $('#summary-text'), sumMsg = $('#summary-msg');
+  sumBox.value = sumText; sumBox.hidden = true; sumMsg.hidden = true;
+  $('#btn-summary').onclick = async () => {
+    sumBox.hidden = false; sumMsg.hidden = false;
+    let copied = false;
+    try { await navigator.clipboard.writeText(sumText); copied = true; } catch { /* 這個環境不能直接複製 */ }
+    sumMsg.textContent = copied ? '已複製，可以直接貼到通訊軟體。' : '這個環境不能直接複製，請長按下面的文字全選後複製。';
+    if (!copied) { sumBox.focus(); sumBox.select(); }
   };
   $('#btn-csv-show').onclick = () => { const t = $('#csv-text'); t.hidden = !t.hidden; if (!t.hidden) { t.focus(); t.select(); } };
 

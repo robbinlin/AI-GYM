@@ -105,7 +105,8 @@ export function computeResults(raw) {
       ? `鏡頭在拍攝過程中有移動（${size}）。已用背景的位移做補償，但補償只是近似，位移與速度請保守看待。下次請把手機固定在腳架上，或靠著東西放好。`
       : `鏡頭在拍攝過程中有移動（${size}），而且背景量不出一致的位移，無法補償：槓鈴的位移和速度裡混著鏡頭的移動，不可靠。請把手機固定後重拍。` });
   }
-  if (raw.frameStats && raw.frameStats.dropped > Math.max(3, raw.frameStats.frames * 0.05)) problems.push({ id: 'frames_dropped', text: `有 ${raw.frameStats.dropped} 格畫面瀏覽器沒有及時更新，已略過（共 ${raw.frameStats.frames} 格）。略過的地方用前後內插，快速動作的峰值速度可能略有誤差。` });
+  if (raw.frameStats && raw.frameStats.dropped > Math.max(3, raw.frameStats.frames * 0.05)) problems.push({ id: 'frames_dropped', text: `有 ${raw.frameStats.dropped} 格畫面沒有拿到，已略過（共 ${raw.frameStats.frames} 格）。常見原因：瀏覽器來不及更新畫面，或影片本身的幀率不固定、那些時間點沒有新畫面。略過的地方用前後內插，快速動作的峰值速度可能略有誤差。` });
+  if (raw.frameStats?.truncated) problems.push({ id: 'video_truncated', text: `影片在第 ${Math.max(0, raw.frameStats.readUntil ?? 0).toFixed(1)} 秒之後讀不到畫面（檔案可能不完整或已損壞），只分析了前面的部分。請重新匯出或重新傳一次原始影片。` });
   if (hasBar && raw.bar.init && raw.bar.init.verified === false) problems.push({ id: 'scale_unverified', text: '開始分析時，圓圈位置沒有對上清楚的圓形邊緣，比例尺可能不準。位移與速度的絕對數值請保守看待；每一下之間的相對比較（例如速度流失）不受影響。' });
   // 身體有沒有超出畫面：頭或腳被切掉時，模型給的是猜測位置，用身高換算的比例尺和角度都會受影響
   if (hasPose && raw.width && raw.height) {
@@ -146,4 +147,46 @@ export function repsToCsv(res, meta = {}) {
     `# view_yaw_deg,${f(res.view?.yawDeg, 0)}`, `# note,${res.scaleSource === 'plate' ? 'velocity from plate tracking' : 'velocity estimated from shoulder position and body height'}`,
   ];
   return [...info, head.join(','), ...rows].join('\n') + '\n';
+}
+
+const EX_LABEL = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
+
+/**
+ * 給人看的文字摘要（貼到通訊軟體用）。只放數字和已經列為主要問題的診斷，
+ * 並一定帶上資料品質的提醒，避免數字被單獨轉傳後看起來比實際可靠。
+ */
+export function summaryText(res, meta = {}) {
+  if (!res || !res.ok) return '';
+  const f = (v, d = 2) => { if (!Number.isFinite(v)) return '–'; const t = v.toFixed(d); return Number(t) === 0 ? t.replace('-', '') : t; };
+  const lines = [];
+  const s = res.summary;
+  const load = Number(meta.loadKg) > 0 ? ` ${Number(meta.loadKg)} kg` : '';
+  lines.push(`${EX_LABEL[res.exercise] ?? '槓鈴動作'}${load} × ${res.reps.length} 下`);
+  if (s && res.reps.length) {
+    const last = res.reps[res.reps.length - 1];
+    lines.push(`最快 ${f(s.best)} m/s（第 ${s.bestRep} 下）｜最後一下 ${f(last.mv)} m/s｜速度流失 ${f(Math.max(0, s.lossFromBestPct), 0)}%`);
+    lines.push(`每下平均速度：${res.reps.map(r => f(r.mv)).join(' / ')} m/s`);
+    lines.push(`每下峰值速度：${res.reps.map(r => f(r.pv)).join(' / ')} m/s`);
+    lines.push(`平均行程 ${f(s.meanRom * 100, 0)} cm`);
+  }
+  if (res.hasPose && res.poseReps?.length) {
+    const th = res.poseReps.map(p => p.thighAtBottom).filter(Number.isFinite);
+    if (th.length) lines.push(`最低點大腿角：${th.map(v => f(v, 0)).join(' / ')}°（0° = 髖膝同高，負值更低）`);
+  }
+  const main = res.diag?.main ?? [];
+  if (main.length) lines.push('主要問題：' + main.map(d => d.title + (d.reps?.length ? `（第 ${d.reps.join('、')} 下）` : '')).join('；'));
+  const notes = [];
+  if (res.scaleSource !== 'plate') notes.push('速度是用身高估計的，不是量槓片');
+  const ids = new Set((res.problems ?? []).map(p => p.id));
+  if (ids.has('plate_ellipse')) notes.push('鏡頭不在正側面');
+  if (ids.has('camera_moving')) notes.push('鏡頭有移動');
+  if (ids.has('fps_low')) notes.push('幀率偏低，峰值速度可能低估');
+  if (ids.has('scale_unverified')) notes.push('比例尺未確認');
+  if (ids.has('track_weak') || ids.has('track_lost')) notes.push('槓片追蹤品質不佳');
+  if (ids.has('frames_dropped')) notes.push('有畫面被略過');
+  if (ids.has('video_truncated')) notes.push('影片後段讀不到，只分析了前面');
+  if (ids.has('pose_unavailable')) notes.push('沒有姿勢資料');
+  if (notes.length) lines.push('資料品質提醒：' + notes.join('、'));
+  lines.push('（手機影片分析的原型，準確度尚未以實驗室設備驗證）');
+  return lines.join('\n');
 }

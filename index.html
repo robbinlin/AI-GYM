@@ -230,7 +230,10 @@
       <div class="actions">
         <button type="button" class="btn" id="btn-csv">下載 CSV</button>
         <button type="button" class="btn" id="btn-csv-show">顯示 CSV 文字</button>
+        <button type="button" class="btn" id="btn-summary">複製文字摘要</button>
       </div>
+      <p id="summary-msg" class="fine" role="status" hidden></p>
+      <textarea id="summary-text" rows="7" readonly hidden aria-label="文字摘要"></textarea>
       <p id="csv-msg" class="fine" hidden></p>
         <textarea id="csv-text" class="mono" rows="8" readonly hidden aria-label="CSV 內容"></textarea>
     </div>

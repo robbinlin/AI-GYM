@@ -26,7 +26,7 @@
 | 回放 | 影片上疊骨架、槓片、軌跡、角度；點圖表或數據列會跳到那一下 |
 | 3D 人形 | 發光的 3D 骨架，可和最快的一下在同一個動作階段並排比較 |
 | 負荷–速度曲線 | 存下不同重量的最快速度，推估 1RM（需兩種以上重量） |
-| 匯出 | 每一下的數據存成 CSV |
+| 匯出 | 每一下的數據存成 CSV；一鍵複製文字摘要（貼到通訊軟體用，會帶上資料品質提醒） |
 | 拍攝品質檢查 | 拍攝角度、鏡頭有沒有移動、身體有沒有超出畫面、幀率、槓片大小、追蹤品質；有問題會明講，單純的手持晃動會自動補償 |
 | 只分析姿勢 | 沒有槓鈴或槓片被遮住時，用肩膀位置和身高估計速度（明確標示為估計值） |
 
@@ -65,13 +65,16 @@ node tools/serve.mjs 8765 .   # 開本機伺服器
 ## 測試
 
 ```sh
-npm test              # 單元測試（35 項，約 45 秒）
+npm test              # 單元測試（38 項，約 1 分鐘）
 npm run test:synth    # 合成影片真值測試（16 種拍攝條件，數分鐘），結果寫到 tests/synth_report.json
 npm run test:kin      # 只測切分與速度計算，對不同幀率、平滑視窗、雜訊做掃描
 node tools/e2e.cjs <影片> <輸出前綴> [auto|pose|manual:cx,cy,r,格] [寬] [高] ['{"loadKg":100}']
                       # 端對端：用無頭瀏覽器上傳影片、對位、分析、截圖（需要 Playwright，伺服器要先開著）
 node tools/e2e_nomodel.cjs <網址> <只有槓片的影片> "cx,cy,r,格" <有人的影片> <模型檔> <輸出前綴>
-                      # 端對端：頁面沒有內建姿勢模型時的流程（20 項檢查）
+                      # 端對端：頁面沒有內建姿勢模型時的流程（22 項檢查）
+sh tools/make_format_clips.sh <資料夾> && node tools/e2e_formats.cjs <資料夾>/cases.json [網址]
+                      # 影片格式耐受：18 種格式的合成影片（60 fps、直式、低畫質、幀率不固定、慢動作、4K、
+                      # 長影片、損壞的檔案…）逐一跑完整流程並和真值比。需要 ffmpeg，約 20 分鐘
 ```
 
 ## 程式結構
@@ -92,7 +95,7 @@ js/core/              純演算法，不碰 DOM，Node 與瀏覽器共用
   session.js          把上面串起來：原始資料 → 結果；CSV 匯出
   demo.js             示範用的模擬資料
 js/app/               瀏覽器端
-  frames.js           從 <video> 逐格取畫面
+  frames.js           從 <video> 逐格取畫面（逐格跳轉；讀取慢的影片自動改成順序播放）
   pose-engine.js      MediaPipe Pose Landmarker（GPU，失敗時退回 CPU）
   analyze.js          前置抽樣、逐格分析
   charts.js           SVG 圖表（長條、折線、軌跡、散佈＋回歸線）
@@ -117,6 +120,8 @@ vendor/               第三方元件（見 vendor/README.md）
 | [`docs/VALIDATION_PROTOCOL.md`](docs/VALIDATION_PROTOCOL.md) | 效度與信度研究的設計草案 |
 | [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) | 這一版實際量到的數字，以及沒有測到的部分 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 已知限制與接下來的工作 |
+| [`docs/PHONE_TEST.md`](docs/PHONE_TEST.md) | 實機測試清單：把還沒在真手機上驗證的地方，排成 10 分鐘走完的流程 |
+| [`docs/DEPLOY.md`](docs/DEPLOY.md) | 怎麼把完整版（含姿勢模型）放到自己的靜態網站 |
 
 ## 重要限制（完整清單見 ROADMAP）
 

@@ -445,3 +445,41 @@ test('點一下找槓片：點在離槓片很遠的空白處，不會把圓圈�
   const c = findAtTap(prep, 0, far);
   if (c) assert.ok(Math.hypot(c.cx - T.cx, c.cy - T.cy) > SYN.rPx, '回傳的圓不應該是那顆槓片');
 });
+
+// ---------- 文字摘要 ----------
+import { summaryText } from '../../js/core/session.js';
+
+test('文字摘要：有下數、每下速度、主要問題，而且一定帶上「尚未驗證」的提醒', () => {
+  const res = computeResults(makeDemoRaw(), { exercise: 'squat', plateM: 0.45, heightM: 1.75, loadKg: 100 });
+  const txt = summaryText(res, { loadKg: 100 });
+  const lines = txt.split('\n');
+  assert.match(lines[0], /^背蹲舉 100 kg × 5 下$/);
+  assert.ok(lines.some(l => l.startsWith('每下平均速度：') && l.split(' / ').length === 5), '要列出 5 下的平均速度');
+  assert.ok(lines.some(l => l.startsWith('主要問題：') && l.includes('臀部先抬起')), '要列出主要問題');
+  assert.match(lines[lines.length - 1], /尚未以實驗室設備驗證/);
+  assert.equal(summaryText({ ok: false }), '');
+});
+
+test('文字摘要：資料品質有問題時會寫出來，不會只給數字', () => {
+  const raw = makeDemoRaw();
+  raw.poseUnavailable = 'missing';
+  raw.frames = raw.frames.map(f => ({ ...f, lm: null, world: null }));
+  const res = computeResults(raw, { exercise: 'squat', plateM: 0.45, heightM: 1.75 });
+  assert.equal(res.ok, true);
+  assert.equal(res.hasPose, false);
+  assert.ok(res.problems.some(p => p.id === 'pose_unavailable'));
+  const txt = summaryText(res, {});
+  assert.match(txt, /資料品質提醒：.*沒有姿勢資料/);
+  assert.ok(!/最低點大腿角/.test(txt), '沒有姿勢時不應該出現角度');
+});
+
+test('影片後段讀不到時：結果會標示讀到第幾秒，文字摘要也會帶上', () => {
+  const raw = makeDemoRaw();
+  raw.frameStats = { frames: raw.frames.length, dropped: 0, truncated: true, readUntil: 12.34 };
+  const res = computeResults(raw, { exercise: 'squat', plateM: 0.45, heightM: 1.75 });
+  assert.equal(res.ok, true);
+  const p = res.problems.find(q => q.id === 'video_truncated');
+  assert.ok(p, '要有 video_truncated');
+  assert.match(p.text, /第 12\.3 秒之後讀不到/);
+  assert.match(summaryText(res, {}), /資料品質提醒：.*影片後段讀不到/);
+});

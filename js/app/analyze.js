@@ -10,6 +10,7 @@ import { bodyHeightPx, analyzeView } from '../core/pose-metrics.js';
 const MAX_SIDE = 960;       // 分析用的畫面長邊
 const HI_SIDE = 1280;       // 找槓片用的畫面長邊
 const PREPASS_SAMPLES = 12;
+const MSG_BROKEN = '這支影片大部分的畫面讀不出來，檔案可能不完整或已損壞（例如傳輸中斷）。請從手機重新匯出或重新傳一次原始影片。';
 const MAX_ANALYSIS_FPS = 60;
 
 let engine = null, engineKey = '';
@@ -83,9 +84,17 @@ export async function prepare(file, settings, onStatus = () => {}) {
   const duration = video.duration;
   const samples = [];
   onStatus('抽樣檢查畫面…');
+  let deadSamples = 0;
   for (let i = 0; i < PREPASS_SAMPLES; i++) {
     const want = Math.min(duration - 0.05, (i / (PREPASS_SAMPLES - 1)) * Math.max(0, duration - 0.12));
     const sk = await seekFrame(video, Math.max(0, want), { frameDur: 1 / fps, settle: 400 });
+    if (sk.timedOut) deadSamples++;
+    // 抽樣的位置大多讀不到：檔案不完整或損壞。現在就說清楚，不要讓使用者等完一整輪才看到「沒有抓到動作」
+    if (deadSamples >= 4 && deadSamples >= (i + 1) * 0.6) {
+      URL.revokeObjectURL(url);
+      throw new Error(MSG_BROKEN);
+    }
+    if (sk.timedOut) { onStatus(`抽樣檢查畫面… ${i + 1}/${PREPASS_SAMPLES}`); continue; } // 這個位置讀不到：畫面是舊的，不能拿來對位或找槓片
     ctx.drawImage(video, 0, 0, W, H);
     const tMs = tsBase + 1 + i * 400;
     let det = null;
@@ -103,6 +112,12 @@ export async function prepare(file, settings, onStatus = () => {}) {
     await tick();
   }
   tsBase += PREPASS_SAMPLES * 400 + 2000;
+  if (samples.length < 3) { URL.revokeObjectURL(url); throw new Error(MSG_BROKEN); }
+  if (deadSamples) {
+    // 讀過壞掉的位置後，影片元素常常整個卡住。重新載入一次，分析時讀到壞的地方會自己停下來。
+    try { video.removeAttribute('src'); video.load(); } catch { /* 忽略 */ }
+    try { video = await loadVideo(url); } catch (e) { URL.revokeObjectURL(url); throw e; }
+  }
   // 模型載入了，但每一格偵測都出錯（常見原因：這個瀏覽器沒有 WebGL）：當成跑不動，改成只追蹤槓片，並明講原因。
   if (eng.stats && eng.stats.calls >= 3 && eng.stats.errors === eng.stats.calls) {
     console.warn('pose detection fails on every frame; falling back to bar only');
