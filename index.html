@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>動析 Motion Lab｜深蹲速度與姿勢分析</title>
+<meta name="claude:search" content="用手機拍攝的深蹲影片，在瀏覽器內同時分析槓鈴速度（VBT）與人體姿勢：每一下的平均與峰值速度、速度流失、槓鈴路徑、膝髖角度、深度、診斷建議、3D 人形、負荷速度曲線與 1RM 推估。影片不離開裝置。">
+<meta name="description" content="手機拍攝、瀏覽器內分析：槓鈴速度＋人體姿勢。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="name">動析 <b>MOTION LAB</b></span>
+    <span class="tag">原型</span>
+  </div>
+  <button type="button" class="btn ghost small" id="btn-home" hidden>分析另一支影片</button>
+</header>
+
+<main>
+  <!-- 首頁 -->
+  <section id="view-home" class="view">
+    <div class="hero">
+      <h1>用手機拍一段深蹲，<wbr>同時看<em>槓鈴速度</em>和<em>身體姿勢</em></h1>
+      <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。</p>
+      <div class="actions">
+        <label class="btn primary" for="file-input">選擇或拍攝影片</label>
+        <input type="file" id="file-input" accept="video/*" class="visually-hidden">
+        <button type="button" class="btn" id="btn-demo">先看示範（模擬資料）</button>
+      </div>
+      <p class="err" id="home-error" role="alert" hidden></p>
+    </div>
+
+    <form class="card" id="settings" autocomplete="off">
+      <h2>這一組的設定</h2>
+      <div class="fields">
+        <label class="field"><span>動作</span>
+          <select name="exercise">
+            <option value="squat">背蹲舉（速度＋姿勢診斷）</option>
+            <option value="bench">臥推（只有速度）</option>
+            <option value="deadlift">硬舉（只有速度）</option>
+            <option value="other">其他槓鈴動作（只有速度）</option>
+          </select>
+        </label>
+        <label class="field"><span>這組重量（kg，可不填）</span>
+          <input name="loadKg" type="number" inputmode="decimal" min="0" max="500" step="0.5" placeholder="例如 100">
+        </label>
+        <label class="field"><span>槓片直徑（cm）</span>
+          <input name="plateCm" type="number" inputmode="decimal" min="10" max="60" step="0.1" value="45">
+          <small>標準大槓片是 45 cm。用小槓片時請改成實際直徑，速度是用它換算的。</small>
+        </label>
+        <label class="field"><span>身高（cm）</span>
+          <input name="heightCm" type="number" inputmode="decimal" min="120" max="220" step="1" value="170">
+          <small>只在沒有追蹤槓片時用來估計比例。</small>
+        </label>
+        <label class="field"><span>影片速度</span>
+          <select name="slow">
+            <option value="1">正常速度</option>
+            <option value="2">慢動作 2 倍</option>
+            <option value="4">慢動作 4 倍</option>
+            <option value="8">慢動作 8 倍</option>
+          </select>
+          <small>用手機「慢動作」模式拍的影片請選對倍率，否則速度會被低估。</small>
+        </label>
+        <label class="field"><span>姿勢模型</span>
+          <select name="model">
+            <option value="lite">快速（舊手機）</option>
+            <option value="full" selected>標準</option>
+            <option value="heavy">精準（較慢）</option>
+          </select>
+        </label>
+      </div>
+    </form>
+
+    <details class="card guide">
+      <summary><h2>怎麼拍，結果才準</h2></summary>
+      <ol>
+        <li><b>正側面。</b>鏡頭對著身體側面，和槓鈴垂直，看得到整片槓片。</li>
+        <li><b>手機固定不動。</b>放在腳架或靠在東西上，高度大約在髖部。</li>
+        <li><b>全身和槓片都要入鏡。</b>距離 3–5 公尺，從頭到腳、從最高點到最低點都不能被切掉。</li>
+        <li><b>60 fps 更好。</b>30 fps 可以用，但快速動作的峰值速度會略為低估。</li>
+        <li><b>背景單純、光線充足。</b>槓片後面如果有其他槓片或圓形物體，自動對位比較容易失敗，可以手動對位。</li>
+      </ol>
+    </details>
+
+    <div class="card plain">
+      <h2>這個原型能做什麼</h2>
+      <ul class="feature-list">
+        <li><b>槓鈴速度（VBT）</b>：每一下的平均速度、峰值速度、行程、速度流失、槓鈴路徑。</li>
+        <li><b>人體姿勢</b>：膝、髖、軀幹角度，深蹲深度，起身時胸與髖是否同步。</li>
+        <li><b>把兩者連起來</b>：槓鈴相對足中的前後位置，以及問題發生在哪幾下。</li>
+        <li><b>負荷–速度曲線</b>：存下不同重量的紀錄，推估 1RM。</li>
+      </ul>
+      <p class="fine">準確度尚未以實驗室設備驗證。合成影片測試的誤差與已知限制，列在結果頁最下方。</p>
+    </div>
+  </section>
+
+  <!-- 對位與分析中 -->
+  <section id="view-work" class="view" hidden>
+    <div class="card">
+      <h2 id="work-title">準備中</h2>
+      <p id="work-status" class="status" role="status" aria-live="polite">載入影片…</p>
+      <div class="progress" id="work-progress" hidden><i></i></div>
+      <div class="stage" id="work-stage"><canvas id="work-canvas"></canvas></div>
+      <div id="align-panel" hidden>
+        <p id="align-help" class="help"></p>
+        <div class="align-tools">
+          <div class="nudge" role="group" aria-label="調整圓圈大小">
+            <button type="button" class="btn small" data-r="-2" aria-label="縮小圓圈">－ 縮小</button>
+            <button type="button" class="btn small" data-r="2" aria-label="放大圓圈">＋ 放大</button>
+          </div>
+          <button type="button" class="btn small toggle" id="btn-zoom" aria-pressed="false">拉近畫面</button>
+          <label class="field inline"><span>換一格畫面</span>
+            <input type="range" id="align-sample" min="0" max="11" step="1" value="0">
+          </label>
+        </div>
+        <p class="align-state"><span id="align-state" class="flag"></span></p>
+        <p class="fine" id="align-note"></p>
+        <div class="actions">
+          <button type="button" class="btn primary" id="btn-start">用這個位置開始分析</button>
+          <button type="button" class="btn" id="btn-poseonly">沒有槓鈴，只分析姿勢</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn ghost" id="btn-cancel">取消</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 結果 -->
+  <section id="view-result" class="view" hidden>
+    <div id="result-notices"></div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="card" id="card-player">
+      <div class="card-head"><h2>回放</h2><span class="sub" id="player-sub"></span></div>
+      <div id="player">
+        <div class="stage" data-stage><canvas data-overlay></canvas></div>
+        <div class="transport">
+          <button type="button" class="btn small primary" data-play>播放</button>
+          <input type="range" data-seek aria-label="時間軸">
+          <span class="mono clock" data-clock></span>
+        </div>
+        <div class="transport wrap">
+          <label class="field inline"><span>速度</span>
+            <select data-speed><option value="1">1×</option><option value="0.5" selected>0.5×</option><option value="0.25">0.25×</option></select>
+          </label>
+          <label class="check"><input type="checkbox" data-toggle="skeleton" checked> 骨架</label>
+          <label class="check"><input type="checkbox" data-toggle="path" checked> 軌跡</label>
+          <label class="check"><input type="checkbox" data-toggle="angles" checked> 角度</label>
+        </div>
+        <div class="chips" id="rep-chips" role="group" aria-label="跳到某一下"></div>
+      </div>
+    </div>
+
+    <div class="card" id="card-diag">
+      <div class="card-head"><h2>診斷</h2><span class="sub" id="diag-sub"></span></div>
+      <div id="diag"></div>
+    </div>
+
+    <div class="card" id="card-velocity">
+      <div class="card-head"><h2>每一下的平均速度</h2><span class="sub">m/s</span></div>
+      <div id="chart-reps"></div>
+      <p class="fine" id="reps-note"></p>
+      <h3>速度–時間</h3>
+      <div id="chart-vel"></div>
+      <p class="fine">往上為正。有底色的區段是每一下的起身階段。點一下圖表可以跳到那個時間。</p>
+    </div>
+
+    <div class="card" id="card-3d">
+      <div class="card-head"><h2>3D 人形</h2><span class="sub">拖曳旋轉</span></div>
+      <div id="viewer3d" class="viewer3d"></div>
+      <div class="transport wrap">
+        <div class="seg" role="group" aria-label="視角">
+          <button type="button" class="btn small" data-view="default">斜角</button>
+          <button type="button" class="btn small" data-view="side">側面</button>
+          <button type="button" class="btn small" data-view="front">正面</button>
+          <button type="button" class="btn small" data-view="top">俯視</button>
+        </div>
+        <label class="check" id="ghost-toggle"><input type="checkbox" id="ghost-check" checked> 對照最快的一下</label>
+      </div>
+      <p class="fine" id="viewer-note">珊瑚色是目前的姿勢；青色是「最快的那一下」在同一個階段的姿勢，用來對照差異。3D 深度由單一鏡頭推估，用來看動作形狀，不適合量角度。</p>
+    </div>
+
+    <div class="card" id="card-path">
+      <div class="card-head"><h2>槓鈴路徑</h2><span class="sub">側面，等比例</span></div>
+      <div id="chart-path"></div>
+      <p class="fine" id="path-note"></p>
+    </div>
+
+    <div class="card" id="card-angles">
+      <div class="card-head"><h2>關節角度</h2><span class="sub">度</span></div>
+      <div id="chart-angles"></div>
+      <p class="fine">膝、髖：站直約 180°，數字越小彎得越多。軀幹：偏離鉛直線的前傾角度。由側面 2D 影像計算。</p>
+    </div>
+
+    <div class="card" id="card-table">
+      <div class="card-head"><h2>每一下的數據</h2></div>
+      <div class="table-wrap"><table id="rep-table"></table></div>
+    </div>
+
+    <div class="card" id="card-lvp">
+      <div class="card-head"><h2>負荷–速度曲線</h2><span class="sub">推估 1RM</span></div>
+      <div id="lvp-body"></div>
+    </div>
+
+    <div class="card" id="card-export">
+      <div class="card-head"><h2>匯出</h2></div>
+      <div class="actions">
+        <button type="button" class="btn" id="btn-csv">下載 CSV</button>
+        <button type="button" class="btn" id="btn-csv-show">顯示 CSV 文字</button>
+      </div>
+      <p id="csv-msg" class="fine" hidden></p>
+        <textarea id="csv-text" class="mono" rows="8" readonly hidden aria-label="CSV 內容"></textarea>
+    </div>
+
+    <details class="card" id="card-info">
+      <summary><h2>分析資訊與準確度說明</h2></summary>
+      <dl class="kv" id="info-kv"></dl>
+      <div class="prose">
+        <h3>數字是怎麼算的</h3>
+        <ul>
+          <li><b>比例尺</b>：用槓片直徑換算像素與公尺。槓片直徑填錯 1%，速度就差 1%。</li>
+          <li><b>平均速度</b>：起身階段的行程 ÷ 時間。起身的起點與終點，是速度離開與回到零附近的時刻。</li>
+          <li><b>峰值速度</b>：起身階段的最大瞬時速度（位置經 Savitzky–Golay 平滑後微分）。</li>
+          <li><b>關節角度</b>：靠近鏡頭那一側的肩、髖、膝、踝，在畫面上的 2D 夾角。</li>
+        </ul>
+        <h3>目前的準確度</h3>
+        <p>還沒有和線性位置傳感器或動作捕捉系統做過比較。用電腦合成的影片（已知真值、正側面）測試時，每一下平均速度的最大誤差在 30 fps 以上約 4%、24 fps 約 8%；這只代表演算法本身，不代表真實拍攝條件。拍攝角度偏離正側面、槓片被遮住、手機晃動都會增加誤差。</p>
+        <p>診斷的門檻是暫定值，尚未以實驗資料校正。請把結果當成參考，不要當成醫療或專業教練建議。</p>
+      </div>
+    </details>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>動析 Motion Lab 原型（暫名）· 影片不離開裝置 · 姿勢偵測使用 MediaPipe Pose Landmarker</p>
+</footer>
+
+<script type="module" src="js/app/main.js"></script>
+</body>
+</html>

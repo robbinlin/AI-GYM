@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>pose dump</title>
+<canvas id="c"></canvas>
+<script type="module">
+import { loadVideo, estimateFps, forEachFrame } from '../js/app/frames.js';
+import { createPoseEngine } from '../js/app/pose-engine.js';
+window.dumpPose = async (url, { model = 'full', maxSide = 960, fpsOverride = null, delegate = 'GPU' } = {}) => {
+  const video = await loadVideo(url);
+  const est = await estimateFps(video);
+  const fps = fpsOverride ?? est ?? 30;
+  const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
+  const c = document.getElementById('c');
+  c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const engine = await createPoseEngine({ model, delegate });
+  const frames = [];
+  const t0 = performance.now();
+  await forEachFrame(video, { fps }, async ({ t }) => {
+    ctx.drawImage(video, 0, 0, c.width, c.height);
+    const r = engine.detect(c, t * 1000);
+    frames.push({ t, lm: r ? r.lm.map(p => [+(p.x * c.width).toFixed(2), +(p.y * c.height).toFixed(2), +p.z.toFixed(4), +p.v.toFixed(3)]) : null, world: r?.world ? r.world.map(p => [+p.x.toFixed(4), +p.y.toFixed(4), +p.z.toFixed(4)]) : null });
+  });
+  const ms = performance.now() - t0;
+  engine.close();
+  return { url, fpsEstimated: est, fps, width: c.width, height: c.height, videoWidth: video.videoWidth, videoHeight: video.videoHeight, duration: video.duration, delegate: engine.delegate, model, msPerFrame: ms / Math.max(1, frames.length), frames };
+};
+window.ready = true;
+</script>

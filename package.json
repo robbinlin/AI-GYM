@@ -1,0 +1,13 @@
+{
+  "name": "motionlab",
+  "private": true,
+  "type": "module",
+  "description": "手機拍攝的重量訓練影片分析：槓鈴速度（VBT）＋人體姿勢，全部在瀏覽器內運算",
+  "scripts": {
+    "start": "node tools/serve.mjs 8765 .",
+    "fetch-vendor": "sh tools/fetch_vendor.sh",
+    "test": "node --test tests/unit/core.test.mjs",
+    "test:synth": "sh tests/run_synth_all.sh",
+    "test:kin": "node tests/kin_check.mjs"
+  }
+}

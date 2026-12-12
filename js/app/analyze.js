@@ -1,0 +1,182 @@
+// 影片分析流程：預掃（估幀率、抽樣找人、試著自動找槓片）→ 逐格分析（姿勢＋槓片追蹤）。
+import { loadVideo, estimateFps, forEachFrame, seekFrame } from './frames.js';
+import { createPoseEngine } from './pose-engine.js';
+import { rgbaToGray } from '../core/plate.js';
+import { createPlateTracker } from '../core/ncc.js';
+import { createCameraMonitor } from '../core/camera.js';
+import { autoPlate, anchorOf, snapManual as snapCore, plateEllipseRobust as ellipseCore } from '../core/plate-init.js';
+import { bodyHeightPx, analyzeView } from '../core/pose-metrics.js';
+
+const MAX_SIDE = 960;       // 分析用的畫面長邊
+const HI_SIDE = 1280;       // 找槓片用的畫面長邊
+const PREPASS_SAMPLES = 12;
+const MAX_ANALYSIS_FPS = 60;
+
+let engine = null, engineKey = '';
+let tsBase = 0;
+
+async function getEngine(model, onStatus) {
+  if (engine && engineKey === model) return engine;
+  if (engine) { try { engine.close(); } catch { /* 已關閉 */ } engine = null; }
+  engine = await createPoseEngine({ model, onStatus });
+  engineKey = model;
+  tsBase = 0;
+  return engine;
+}
+
+function toPx(res, W, H) {
+  if (!res) return { lm: null, world: null };
+  return {
+    lm: res.lm.map(p => [p.x * W, p.y * H, p.z, p.v]),
+    world: res.world ? res.world.map(p => [p.x, p.y, p.z]) : null,
+  };
+}
+
+/** 姿勢是否像一個完整的人：主要關節可見度夠高。 */
+function poseUsable(lm) {
+  if (!lm) return false;
+  const need = [11, 12, 23, 24, 25, 26];
+  let s = 0; for (const i of need) s += lm[i][3];
+  return s / need.length >= 0.45;
+}
+
+/**
+ * 預掃。回傳 prep：{ video, url, W, H, fps, duration, samples:[{ t, lm, gray, canvas }], bodyH, auto, engineInfo }
+ * auto：自動找到的槓片 { cx, cy, r, rings, sampleIndex, confident } 或 null。
+ */
+export async function prepare(file, settings, onStatus = () => {}) {
+  const url = URL.createObjectURL(file);
+  let video;
+  try { video = await loadVideo(url); } catch (e) { URL.revokeObjectURL(url); throw e; }
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh || !Number.isFinite(video.duration) || video.duration <= 0) {
+    URL.revokeObjectURL(url);
+    throw new Error('讀不到影片的畫面或長度。請改用 MP4（H.264）格式的影片。');
+  }
+  const k = Math.min(1, MAX_SIDE / Math.max(vw, vh));
+  const W = Math.round(vw * k / 2) * 2, H = Math.round(vh * k / 2) * 2;
+  onStatus('量測影片幀率…');
+  const fpsEst = await estimateFps(video);
+  const fps = fpsEst ?? 30;
+  const eng = await getEngine(settings.model || 'full', onStatus);
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  // 找槓片用較高解析度的畫面（圓形邊緣比較清楚）
+  const kHi = Math.min(Math.max(vw, vh), HI_SIDE) / Math.max(W, H);
+  const hiW = Math.round(W * kHi), hiH = Math.round(H * kHi);
+  const hiCanvas = document.createElement('canvas');
+  hiCanvas.width = hiW; hiCanvas.height = hiH;
+  const hiCtx = hiCanvas.getContext('2d', { willReadFrequently: true });
+  const hiGrays = [];
+  const duration = video.duration;
+  const samples = [];
+  onStatus('抽樣檢查畫面…');
+  for (let i = 0; i < PREPASS_SAMPLES; i++) {
+    const want = Math.min(duration - 0.05, (i / (PREPASS_SAMPLES - 1)) * Math.max(0, duration - 0.12));
+    const sk = await seekFrame(video, Math.max(0, want), { frameDur: 1 / fps, settle: 400 });
+    ctx.drawImage(video, 0, 0, W, H);
+    const tMs = tsBase + 1 + i * 400;
+    let det = null;
+    try { det = eng.detect(canvas, tMs); } catch { det = null; }
+    const { lm } = toPx(det, W, H);
+    const img = ctx.getImageData(0, 0, W, H);
+    const gray = rgbaToGray(img.data);
+    if (kHi > 1.05) { hiCtx.drawImage(video, 0, 0, hiW, hiH); hiGrays.push(rgbaToGray(hiCtx.getImageData(0, 0, hiW, hiH).data)); }
+    else hiGrays.push(gray);
+    const snap = document.createElement('canvas');
+    snap.width = W; snap.height = H;
+    snap.getContext('2d').drawImage(canvas, 0, 0);
+    samples.push({ t: sk.sure ? sk.t : video.currentTime, lm: poseUsable(lm) ? lm : null, gray, canvas: snap });
+    onStatus(`抽樣檢查畫面… ${i + 1}/${PREPASS_SAMPLES}`);
+    await tick();
+  }
+  tsBase += PREPASS_SAMPLES * 400 + 2000;
+  const withPose = samples.filter(s => s.lm);
+  const bodyH = withPose.length ? bodyHeightPx(withPose) : NaN;
+  const prep = { file, url, video, W, H, fps, fpsMeasured: fpsEst != null, duration, samples, bodyH, hi: kHi > 1.05 ? { W: hiW, H: hiH, k: hiW / W, grays: hiGrays } : null, exercise: settings.exercise, side: withPose.length ? analyzeView(withPose)?.side : null, auto: null, poseSamples: withPose.length, engineInfo: { delegate: eng.delegate, model: eng.model } };
+  if (withPose.length >= 3 && settings.exercise !== 'none') {
+    onStatus('尋找槓片…');
+    await tick();
+    try { prep.auto = autoPlate(prep); } catch (e) { console.warn('auto plate failed', e); prep.auto = null; }
+  }
+  return prep;
+}
+
+function tick() { return new Promise(r => setTimeout(r, 0)); }
+
+/**
+ * 逐格分析。
+ * init：槓片 { cx, cy, r, rings, sampleIndex } 或 null（只分析姿勢）。
+ * 回傳 raw（給 computeResults）。
+ */
+export async function run(prep, init, settings, hooks = {}) {
+  const { video, W, H } = prep;
+  const slow = settings.slow || 1;
+  const eng = await getEngine(settings.model || 'full', hooks.onStatus);
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const fileFps = prep.fps;
+  const step = Math.max(1, Math.ceil((fileFps * slow) / MAX_ANALYSIS_FPS - 1e-6));
+  const stepFps = fileFps / step;
+  const start = init ? prep.samples[init.sampleIndex].t : 0;
+  let tracker = null;
+  if (init) tracker = createPlateTracker(prep.samples[init.sampleIndex].gray, W, H, init);
+  const frames = [], samples = [], cam = [];
+  // 鏡頭有沒有在動：挑幾塊人和槓鈴不會經過的背景，逐格量它們的位移
+  let monitor = null;
+  try {
+    const s0 = prep.samples[init ? init.sampleIndex : 0];
+    const exclude = [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const sp of prep.samples) if (sp.lm) for (const q of sp.lm) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
+    if (Number.isFinite(x0)) { const m = (y1 - y0) * 0.12; exclude.push({ x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m }); }
+    if (init) { const rr = (init.ellipse ? Math.max(init.ellipse.a, init.ellipse.b) : init.r) * 1.4; exclude.push({ x0: init.cx - rr, y0: Number.isFinite(y0) ? Math.min(y0, init.cy - rr) : 0, x1: init.cx + rr, y1: Number.isFinite(y1) ? Math.max(y1, init.cy + rr) : H }); }
+    monitor = createCameraMonitor(s0.gray, W, H, { exclude });
+    if (monitor.patches.length < 2) monitor = null;
+  } catch (e) { console.warn('camera monitor failed', e); monitor = null; }
+  const anchor = anchorOf(prep);
+  let prevWrist = init && prep.samples[init.sampleIndex].lm ? anchor(prep.samples[init.sampleIndex].lm) : null;
+  const t0 = performance.now();
+  const base = tsBase + 1;
+  const frameStats = await forEachFrame(video, { fps: stepFps, start, signal: hooks.signal, onProgress: hooks.onProgress }, async (fr) => {
+    ctx.drawImage(video, 0, 0, W, H);
+    let det = null;
+    try { det = eng.detect(canvas, base + fr.t * 1000); } catch { det = null; }
+    const p = toPx(det, W, H);
+    const usable = poseUsable(p.lm);
+    const t = fr.t / slow;
+    frames.push({ t, tv: fr.t, lm: usable ? p.lm : null, world: usable ? p.world : null });
+    let bar = null;
+    const gray = tracker || monitor ? rgbaToGray(ctx.getImageData(0, 0, W, H).data) : null;
+    if (monitor) { const c = monitor.update(gray, W, H); cam.push(c ? { t, dx: c.dx, dy: c.dy, n: c.n, spread: c.spread } : { t, dx: NaN, dy: NaN }); }
+    if (tracker) {
+      let hint = null;
+      const wc = usable ? anchor(p.lm) : null;
+      if (wc && prevWrist) hint = { x: wc.x - prevWrist.x, y: wc.y - prevWrist.y };
+      if (wc) prevWrist = wc;
+      const r = tracker.track(gray, W, H, hint, wc);
+      bar = { t, x: r.cx, y: r.cy, conf: r.conf, found: r.found, mode: r.mode };
+      samples.push(bar);
+    }
+    hooks.onFrame?.({ canvas, t, tv: fr.t, lm: usable ? p.lm : null, bar, r: init?.r, index: fr.index, total: fr.total });
+  });
+  tsBase = base + video.duration * 1000 + 2000;
+  return {
+    source: 'video', width: W, height: H, fps: stepFps * slow, slow,
+    // scaleR：換算比例尺用的半徑。鏡頭偏斜、槓片成橢圓時用垂直半徑（垂直位移被壓縮的比例和它一樣）
+    frames, cam: monitor ? cam : null, frameStats, bar: init ? { r: init.r, scaleR: init.ellipse?.b ?? init.r, ellipse: init.ellipse ?? null, samples, init } : null,
+    settings: { exercise: settings.exercise, plateM: settings.plateM, loadKg: settings.loadKg, heightM: settings.heightM },
+    timing: { msPerFrame: (performance.now() - t0) / Math.max(1, frames.length), delegate: eng.delegate, model: eng.model },
+  };
+}
+
+export function disposePrep(prep) {
+  if (!prep) return;
+  try { prep.video.pause(); prep.video.removeAttribute('src'); prep.video.load(); } catch { /* 無妨 */ }
+  URL.revokeObjectURL(prep.url);
+}
+
+export function snapManual(prep, sampleIndex, circle) { return snapCore(prep, sampleIndex, circle); }
+export function plateEllipse(prep, sampleIndex, circle) { return ellipseCore(prep, sampleIndex, circle); }
