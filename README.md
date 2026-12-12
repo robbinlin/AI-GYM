@@ -95,7 +95,7 @@ js/core/              純演算法，不碰 DOM，Node 與瀏覽器共用
   session.js          把上面串起來：原始資料 → 結果；CSV 匯出
   demo.js             示範用的模擬資料
 js/app/               瀏覽器端
-  frames.js           從 <video> 逐格取畫面（逐格跳轉；讀取慢的影片自動改成順序播放）
+  frames.js           從 <video> 逐格取畫面（順序播放、每格暫停；播不動時退回逐格跳轉）
   pose-engine.js      MediaPipe Pose Landmarker（GPU，失敗時退回 CPU）
   analyze.js          前置抽樣、逐格分析
   charts.js           SVG 圖表（長條、折線、軌跡、散佈＋回歸線）

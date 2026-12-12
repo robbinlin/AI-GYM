@@ -1,10 +1,9 @@
 // 從 <video> 逐格取出影像。用 seek 取格，結果可重現；時間戳取自瀏覽器回報的實際呈現時間。
 
 const hasRVFC = typeof HTMLVideoElement !== 'undefined' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
-// 取格方式：網址加 ?frames=seek 或 ?frames=play 可以強制（測試用），預設 auto
-const FRAME_MODE = (() => { try { const m = new URLSearchParams(location.search).get('frames'); return ['seek', 'play', 'auto'].includes(m) ? m : 'auto'; } catch { return 'auto'; } })();
+// 取格方式：預設順序播放（播不動時自動退回逐格 seek）。網址加 ?frames=seek 可以強制逐格 seek（比較、除錯用）
+const FRAME_MODE = (() => { try { const m = new URLSearchParams(location.search).get('frames'); return m === 'seek' ? 'seek' : 'play'; } catch { return 'play'; } })();
 const DEAD_SEEKS = 5; // 連續這麼多格 seek 完全沒回應（每格等 1.5 秒），就當成後面讀不到
-const SLOW_SEEK_MS = 150, SLOW_SEEK_AFTER = 12; // 前 12 格平均每格超過 150 毫秒，就當成「讀取慢的影片」
 
 const MSG_DECODE = '這支影片無法在此瀏覽器解碼。請改用 MP4（H.264）格式，或用手機內建相機重新錄製（iPhone 可在「設定 › 相機 › 格式」選「最相容」）。';
 
@@ -181,7 +180,8 @@ async function playFrames(video, o, callback) {
  * 逐格走訪影片。callback(frame) 會收到 { index, t, video }，可直接把 video 畫到 canvas。
  * callback 一進去就要同步把畫面畫下來（第一行就 drawImage），之後才能 await：順序播放模式靠這點保證畫面和時間對得上。
  * opts: { fps, start, end, signal, onProgress, mode }
- * mode：'seek' 一律逐格 seek；'play' 一律順序播放；'auto'（預設）先逐格 seek，量到每格都很慢才改用順序播放。
+ * mode：'play'（預設）第一格用 seek 定位，之後順序播放、每格暫停；播不動（自動播放被擋等）就退回逐格 seek。'seek'：一律逐格 seek。
+ * 兩種方式在合成影片上量到的速度誤差相同；順序播放不受關鍵格間隔影響、拿得到最後一格、遇到時間不均勻的影片不會漏格。
  */
 export async function forEachFrame(video, opts, callback) {
   const fps = opts.fps ?? 30;
@@ -194,9 +194,8 @@ export async function forEachFrame(video, opts, callback) {
   let lastT = -1, index = 0, sureSeen = 0, deadSeeks = 0, canPlay = hasRVFC && mode !== 'seek';
   for (let k = 0; k < total; k++) {
     if (opts.signal?.aborted) throw new DOMException('已取消', 'AbortError');
-    const slowSeek = stats.seeks >= SLOW_SEEK_AFTER && stats.seekMs / stats.seeks > SLOW_SEEK_MS;
-    if (canPlay && index > 0 && (mode === 'play' || slowSeek)) {
-      stats.mode = stats.seeks > 1 ? 'seek+play' : 'play';
+    if (canPlay && index > 0) {
+      stats.mode = 'play';
       const r = await playFrames(video, { fps, end, start, total, stats, lastT, index, signal: opts.signal, onProgress: opts.onProgress }, callback);
       lastT = r.lastT; index = r.index;
       if (!r.stalled) break;
