@@ -483,3 +483,20 @@ test('影片後段讀不到時：結果會標示讀到第幾秒，文字摘要�
   assert.match(p.text, /第 12\.3 秒之後讀不到/);
   assert.match(summaryText(res, {}), /資料品質提醒：.*影片後段讀不到/);
 });
+
+// ---------- 檔案種類 ----------
+import { sniffContainer, loadFailureMessage } from '../../js/core/filetype.js';
+
+test('檔案開頭判斷容器：MP4／MOV、WebM、AVI 認得出來，文字檔認不出來', () => {
+  const bytes = (...a) => Uint8Array.from(a.flatMap(x => typeof x === 'string' ? [...x].map(c => c.charCodeAt(0)) : [x]));
+  assert.equal(sniffContainer(bytes(0, 0, 0, 0x20, 'ftypisom', 0, 0, 2, 0)), 'mp4');
+  assert.equal(sniffContainer(bytes(0, 0, 0, 0x14, 'ftypqt  ', 0, 0, 0, 0)), 'mp4');
+  assert.equal(sniffContainer(bytes(0, 0, 0, 8, 'wide', 0, 0, 0, 0, 'mdat')), 'mp4');
+  assert.equal(sniffContainer(bytes(0x1a, 0x45, 0xdf, 0xa3, 1, 0, 0, 0, 0, 0, 0, 0x1f)), 'webm');
+  assert.equal(sniffContainer(bytes('RIFF', 1, 2, 3, 4, 'AVI LIST')), 'avi');
+  assert.equal(sniffContainer(bytes('this is not a video')), 'unknown');
+  assert.equal(sniffContainer(new Uint8Array(4)), 'unknown');
+  assert.match(loadFailureMessage('unknown'), /不是影片/);
+  assert.match(loadFailureMessage('avi'), /AVI/);
+  assert.equal(loadFailureMessage('mp4'), null, 'MP4 解不出來時沿用「無法解碼」的說明');
+});

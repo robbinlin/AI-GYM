@@ -65,7 +65,7 @@ node tools/serve.mjs 8765 .   # 開本機伺服器
 ## 測試
 
 ```sh
-npm test              # 單元測試（38 項，約 1 分鐘）
+npm test              # 單元測試（39 項，約 1 分鐘）
 npm run test:synth    # 合成影片真值測試（16 種拍攝條件，數分鐘），結果寫到 tests/synth_report.json
 npm run test:kin      # 只測切分與速度計算，對不同幀率、平滑視窗、雜訊做掃描
 node tools/e2e.cjs <影片> <輸出前綴> [auto|pose|manual:cx,cy,r,格] [寬] [高] ['{"loadKg":100}']
@@ -73,7 +73,7 @@ node tools/e2e.cjs <影片> <輸出前綴> [auto|pose|manual:cx,cy,r,格] [寬] 
 node tools/e2e_nomodel.cjs <網址> <只有槓片的影片> "cx,cy,r,格" <有人的影片> <模型檔> <輸出前綴>
                       # 端對端：頁面沒有內建姿勢模型時的流程（22 項檢查）
 sh tools/make_format_clips.sh <資料夾> && node tools/e2e_formats.cjs <資料夾>/cases.json [網址]
-                      # 影片格式耐受：18 種格式的合成影片（60 fps、直式、低畫質、幀率不固定、慢動作、4K、
+                      # 影片格式耐受：19 種格式的合成影片（60 fps、直式、低畫質、幀率不固定、慢動作、4K、
                       # 長影片、損壞的檔案…）逐一跑完整流程並和真值比。需要 ffmpeg，約 20 分鐘
 ```
 
@@ -92,7 +92,8 @@ js/core/              純演算法，不碰 DOM，Node 與瀏覽器共用
   pose-metrics.js     拍攝角度判斷、關節角度序列、每一下的姿勢指標
   diagnose.js         診斷規則與門檻（THRESHOLDS）
   lvp.js              負荷–速度曲線與 1RM 推估
-  session.js          把上面串起來：原始資料 → 結果；CSV 匯出
+  session.js          把上面串起來：原始資料 → 結果；CSV 與文字摘要匯出
+  filetype.js         從檔案開頭判斷影片容器（讀不出來時用來說明原因）
   demo.js             示範用的模擬資料
 js/app/               瀏覽器端
   frames.js           從 <video> 逐格取畫面（順序播放、每格暫停；播不動時退回逐格跳轉）

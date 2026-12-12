@@ -34,6 +34,7 @@ head -c 200000 base30.mp4 > truncated.mp4                      # 只剩開頭一
 SZ=$(wc -c < base30.mp4); head -c $((SZ * 60 / 100)) base30.mp4 > trunc60.mp4   # 後 40% 不見
 node -e 'const fs=require("fs");const t=JSON.parse(fs.readFileSync("base30.json"));t.reps=t.reps.slice(0,3);fs.writeFileSync("trunc60.json",JSON.stringify(t))'
 printf 'this is not a video' > notvideo.mp4
+$F -i base30.mp4 -t 3 -c:v mpeg4 -q:v 5 old.avi                 # 瀏覽器不支援的舊容器格式
 $F -i base30.mp4 -t 1.2 -c copy tiny.mp4                        # 很短、沒有完整一下
 node -e '
 const D=process.argv[1], c=(name,file,expect,extra={})=>({name,file:D+"/"+file,...(extra.noTruth?{}:{truth:D+"/"+(extra.truth||file.replace(/\.\w+$/,".json"))}),expect,...(extra.settings?{settings:extra.settings}:{})});
@@ -55,6 +56,7 @@ const cases=[
  c("檔案只剩開頭","truncated.mp4","error",{noTruth:true}),
  c("檔案後 40% 不見","trunc60.mp4","reps"),
  c("不是影片","notvideo.mp4","error",{noTruth:true}),
+ c("AVI（舊格式）","old.avi","error",{noTruth:true}),
  c("只有 1.2 秒、沒有完整一下","tiny.mp4","noreps",{truth:"base30.json"}),
 ];
 require("fs").writeFileSync(D+"/cases.json",JSON.stringify(cases,null,1));

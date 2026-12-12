@@ -1,5 +1,6 @@
 // 影片分析流程：預掃（估幀率、抽樣找人、試著自動找槓片）→ 逐格分析（姿勢＋槓片追蹤）。
 import { loadVideo, estimateFps, forEachFrame, seekFrame } from './frames.js';
+import { sniffContainer, loadFailureMessage } from '../core/filetype.js';
 import { createPoseEngine } from './pose-engine.js';
 import { rgbaToGray } from '../core/plate.js';
 import { createPlateTracker } from '../core/ncc.js';
@@ -59,7 +60,13 @@ function poseUsable(lm) {
 export async function prepare(file, settings, onStatus = () => {}) {
   const url = URL.createObjectURL(file);
   let video;
-  try { video = await loadVideo(url); } catch (e) { URL.revokeObjectURL(url); throw e; }
+  try { video = await loadVideo(url); } catch (e) {
+    URL.revokeObjectURL(url);
+    // 讀不出來時看一下檔案開頭：根本不是影片、或是瀏覽器不支援的舊格式，說明要不一樣
+    let msg = null;
+    try { msg = loadFailureMessage(sniffContainer(new Uint8Array(await file.slice(0, 16).arrayBuffer()))); } catch { msg = null; }
+    throw msg ? new Error(msg) : e;
+  }
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh || !Number.isFinite(video.duration) || video.duration <= 0) {
     URL.revokeObjectURL(url);
