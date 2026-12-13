@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node tools/serve.mjs 8765 .",
     "fetch-vendor": "sh tools/fetch_vendor.sh",
-    "test": "node --test tests/unit/core.test.mjs",
+    "test": "node --test tests/unit/",
     "test:synth": "sh tests/run_synth_all.sh",
     "test:kin": "node tests/kin_check.mjs"
   }
