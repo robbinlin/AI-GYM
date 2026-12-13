@@ -4,3 +4,4 @@ vendor/models/*.task
 # 測試用的暫存檔
 tests/.synth_part_*.json
 node_modules/
+_site/

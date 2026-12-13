@@ -1,0 +1,54 @@
+# 把網站發布到 GitHub Pages。
+# 推送到 main 時自動執行；也可以在 Actions 頁面手動按「Run workflow」。
+# 大型檔案（MediaPipe 的 wasm 與姿勢模型）不在版本庫裡，這裡在建置時下載。
+name: 發布到 GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 單元測試
+        run: npm test
+      - name: 取回先前下載的大型檔案
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/mediapipe/wasm/*.wasm
+            vendor/models/*.task
+          key: vendor-${{ hashFiles('tools/fetch_vendor.sh') }}
+      - name: 下載 wasm 與姿勢模型
+        run: sh tools/fetch_vendor.sh
+      - name: 產生網站檔案
+        run: sh tools/build_dist.sh _site --with-all-models
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

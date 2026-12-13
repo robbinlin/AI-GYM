@@ -121,7 +121,7 @@ vendor/               第三方元件（見 vendor/README.md）
 | [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) | 這一版實際量到的數字，以及沒有測到的部分 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | 已知限制與接下來的工作 |
 | [`docs/PHONE_TEST.md`](docs/PHONE_TEST.md) | 實機測試清單：把還沒在真手機上驗證的地方，排成 10 分鐘走完的流程 |
-| [`docs/DEPLOY.md`](docs/DEPLOY.md) | 怎麼把完整版（含姿勢模型）放到自己的靜態網站 |
+| [`docs/DEPLOY.md`](docs/DEPLOY.md) | 怎麼發布完整版（含姿勢模型）：GitHub Pages 的開啟步驟，以及其他靜態主機的做法 |
 
 ## 重要限制（完整清單見 ROADMAP）
 

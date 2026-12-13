@@ -2,7 +2,24 @@
 
 目前發布的 artifact 版本有兩個平台造成的限制：不能內建姿勢模型（使用者要自己載入一次），也不能開相機。把同一套檔案放到自己的靜態網站就沒有這兩個限制，程式不用改。
 
-**這份文件只說明怎麼做。要不要公開、放在哪裡，還沒有決定，也還沒有執行。**
+**目前的做法：用 GitHub Pages 發布。** 發布流程已經放在 `.github/workflows/pages.yml`，見下面「用 GitHub Pages 發布」。其他主機的做法也留在這份文件裡。
+
+## 用 GitHub Pages 發布
+
+第一次要在 GitHub 網站上開啟一次（這個開關只有儲存庫擁有者能按）：
+
+1. 打開儲存庫的 **Settings → Pages**。
+2. 「Build and deployment」的 **Source** 選 **GitHub Actions**。
+3. 到 **Actions** 頁面，選「發布到 GitHub Pages」，按 **Run workflow**（或等下一次推送到 `main`）。
+4. 跑完後網址是 `https://<帳號>.github.io/<儲存庫名稱>/`，在 Settings → Pages 也看得到。
+
+之後每次推送到 `main` 都會自動重新發布。流程會先跑單元測試，測試沒過就不會發布；接著下載 wasm 與三個姿勢模型，組成網站（約 64 MB）。
+
+要注意：
+
+- **網站是公開的**。知道網址的人都能使用，和儲存庫是不是私人的無關。
+- **私人儲存庫要付費方案才能開 Pages**。免費帳號在 Settings → Pages 會看到要求升級或把儲存庫改成公開的提示；改成公開代表原始碼也公開。
+- 要停止發布：Settings → Pages 裡取消發布（Unpublish site），並把 Source 關掉或停用這個流程。
 
 ## 需要什麼
 
@@ -10,11 +27,11 @@
 - 空間約 35 MB（程式 0.3 MB、MediaPipe 的 wasm 約 20 MB、快速與標準兩個模型共約 15 MB）。再加「精準」模型要多 31 MB。
 - 伺服器要能正確回應 `.wasm`（`application/wasm`）和 `.task`（任何二進位類型都可以）。一般靜態主機都符合。
 
-## 步驟
+## 放到其他主機的步驟
 
 ```sh
 sh tools/fetch_vendor.sh                       # 第一次才需要：下載 wasm 與模型
-sh tools/build_dist.sh ../dist --with-models   # 產生要上傳的資料夾
+sh tools/build_dist.sh ../dist --with-models   # 產生要上傳的資料夾（--with-all-models 會再加「精準」模型）
 node tools/serve.mjs 8080 ../dist              # 本機先看一次：http://localhost:8080/
 ```
 
