@@ -5,6 +5,7 @@ import { rotY, heading, wrapDeg, jointAngle, dist } from '../../js/sports/tennis
 import { buildSeries, J } from '../../js/sports/tennis/series.js';
 import { makeTennisRaw, demoTennisRaw, GOOD, BAD } from '../../js/sports/tennis/demo.js';
 import { analyzeTennis, tennisCsv } from '../../js/sports/tennis/session.js';
+import { wristSpeed, MIN_SPEED } from '../../js/sports/tennis/strokes.js';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} 得到 ${a}，預期 ${b} ±${tol}`);
 const fh = (o = {}) => ({ kind: 'forehand', ...o });
@@ -132,7 +133,8 @@ test('沒有人或沒有揮拍：回報原因，不會當掉', () => {
 
 test('手動修正：可以改拍型、指定慣用手、微調擊球格', () => {
   const raw = makeTennisRaw({ strokes: [fh(), fh()] });
-  const r = analyzeTennis(raw, { types: { 1: 'backhand2' }, shift: { 0: 2 }, hand: 'R' });
+  const r0 = analyzeTennis(raw, { hand: 'R' });
+  const r = analyzeTennis(raw, { types: { [r0.strokes[1].key]: 'backhand2' }, shift: { [r0.strokes[0].key]: 2 }, hand: 'R' });
   assert.equal(r.strokes[1].type, 'backhand2'); assert.equal(r.strokes[1].typeAuto, 'forehand');
   assert.equal(r.strokes[1].metrics.offImpact, null);
   assert.equal(r.strokes[0].c, r.strokes[0].cAuto + 2);
@@ -147,4 +149,37 @@ test('示範資料與 CSV：5 拍、有主要問題、CSV 每拍一列', () => {
   const csv = tennisCsv(r).split('\r\n');
   assert.equal(csv.length, 6);
   assert.ok(csv[0].includes('引拍轉肩'));
+});
+
+test('手動修正：可以移除多出來的拍子、在指定的格補一拍', () => {
+  const raw = makeTennisRaw({ strokes: [fh(), fh(), fh()] });
+  const r0 = analyzeTennis(raw, { hand: 'R' });
+  assert.equal(r0.strokes.length, 3);
+  const k1 = r0.strokes[1].key;
+  const r1 = analyzeTennis(raw, { hand: 'R', skip: [k1], types: { [r0.strokes[2].key]: 'backhand1' } });
+  assert.equal(r1.strokes.length, 2);
+  assert.deepEqual(r1.strokes.map(s => s.key), [r0.strokes[0].key, r0.strokes[2].key]);
+  assert.equal(r1.strokes[1].type, 'backhand1', '移除中間一拍後，後面那拍的手動拍型還在');
+  const r2 = analyzeTennis(raw, { hand: 'R', skip: [k1], add: [k1 + 1] });
+  assert.equal(r2.strokes.length, 3);
+  assert.equal(r2.strokes[1].manual, true); assert.equal(r2.strokes[1].c, k1 + 1);
+  const r3 = analyzeTennis(raw, { hand: 'R', add: [k1 + 3] });
+  assert.equal(r3.strokes.length, 3, '離現有的拍子太近的不重複加');
+  const r4 = analyzeTennis(raw, { hand: 'R', skip: r0.strokes.map(s => s.key) });
+  assert.equal(r4.ok, false);
+});
+
+test('找揮拍：手腕在一兩格內跳一下（偵測雜訊）不算一拍', () => {
+  const raw = makeTennisRaw({ strokes: [fh(), fh()], gap: 170 });
+  const base = analyzeTennis(raw, { hand: 'R' });
+  assert.equal(base.strokes.length, 2);
+  // 在兩拍中間、站著不動的地方，讓右手腕瞬間跳開 60 公分再跳回來
+  const c0 = Math.round((base.strokes[0].c + base.strokes[1].c) / 2);
+  const mid = Math.round(c0 * raw.fps / 30);
+  const frames = raw.frames.map((f, i) => (Math.abs(i - mid) <= 1 ? { ...f, world: f.world.map((p, j) => (j === 16 ? [p[0] + 0.6, p[1], p[2]] : p)) } : f));
+  const noisy = { ...raw, frames };
+  const S = buildSeries(noisy), sp = wristSpeed(S, J.rWr);
+  let peak = 0; for (let i = c0 - 8; i <= c0 + 8; i++) peak = Math.max(peak, sp[i]);
+  assert.ok(peak > MIN_SPEED, `這個跳動的速度（${peak.toFixed(1)} m/s）要超過門檻，測試才有意義`);
+  assert.equal(analyzeTennis(noisy, { hand: 'R' }).strokes.length, 2);
 });

@@ -20,7 +20,7 @@ const h = (tag, attrs = {}, ...kids) => {
 const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') : '–');
 const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
-const views = { home: $('#view-home'), work: $('#view-work'), result: $('#view-result') };
+const views = { home: $('#view-home'), work: $('#view-work'), result: $('#view-result'), tennis: $('#view-tennis') };
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false };
 
 function show(name) {
@@ -59,6 +59,30 @@ function setStatus(t) { $('#work-status').textContent = t; }
 function fmtEta(sec) { const s = Math.ceil(sec); return s < 90 ? `${s} 秒` : `${Math.round(s / 60)} 分鐘`; }
 function setProgress(p) { const bar = $('#work-progress'); bar.hidden = p == null; if (p != null) bar.firstElementChild.style.width = (Math.max(0, Math.min(1, p)) * 100).toFixed(1) + '%'; }
 
+// ---------- 運動切換（重量訓練／網球） ----------
+const SPORT_KEY = 'motionlab.sport';
+let tennis = null, tennisLoading = null;
+state.sport = 'lift';
+try { if (localStorage.getItem(SPORT_KEY) === 'tennis') state.sport = 'tennis'; } catch { /* 無法保存 */ }
+if (new URLSearchParams(location.search).get('sport') === 'tennis') state.sport = 'tennis';
+function applySport() {
+  for (const e of $$('[data-sport]')) e.hidden = e.dataset.sport !== state.sport;
+  for (const b of $$('[data-sport-btn]')) { const on = b.dataset.sportBtn === state.sport; b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', on); }
+  homeError('');
+}
+for (const b of $$('[data-sport-btn]')) b.addEventListener('click', () => { state.sport = b.dataset.sportBtn; try { localStorage.setItem(SPORT_KEY, state.sport); } catch { /* 無法保存 */ } applySport(); });
+async function loadTennis() {
+  if (tennis) return tennis;
+  tennisLoading ??= import('./tennis-main.js').then((m) => { tennis = m.createTennis({ show, setStatus, setProgress, homeError, workCanvas, fmtEta, getDownloads: () => hostDownloads }); state.tennis = tennis.state; return tennis; });
+  return tennisLoading;
+}
+(function restoreTennisSettings() {
+  const tf = $('#tennis-settings'), KEY = 'motionlab.tennis.settings';
+  try { const o = JSON.parse(localStorage.getItem(KEY) || '{}'); for (const [k, v] of Object.entries(o)) { const elx = tf.elements[k]; if (elx && v != null) elx.value = v; } } catch { /* 無法讀取 */ }
+  tf.addEventListener('change', () => { try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(new FormData(tf).entries()))); } catch { /* 無法保存 */ } });
+  tf.addEventListener('submit', e => e.preventDefault());
+})();
+
 async function loadAnalyze() {
   if (!state.analyzeMod) state.analyzeMod = await import('./analyze.js');
   return state.analyzeMod;
@@ -70,6 +94,10 @@ $('#file-input').addEventListener('change', async (ev) => {
   if (!file) return;
   homeError('');
   cleanup();
+  if (state.sport === 'tennis') {
+    try { (await loadTennis()).startFromFile(file); } catch (e) { console.error(e); show('home'); homeError('網球分析模組載入失敗，請重新整理頁面再試一次。'); }
+    return;
+  }
   state.demo = false;
   const settings = readSettings();
   show('work');
@@ -287,9 +315,13 @@ async function startRun(withBar) {
 }
 
 // ---------- 示範 ----------
-$('#btn-demo').addEventListener('click', () => {
+$('#btn-demo').addEventListener('click', async () => {
   homeError('');
   cleanup();
+  if (state.sport === 'tennis') {
+    try { (await loadTennis()).startDemo(); } catch (e) { console.error(e); show('home'); homeError('網球分析模組載入失敗，請重新整理頁面再試一次。'); }
+    return;
+  }
   state.demo = true;
   const raw = makeDemoRaw();
   const res = computeResults(raw);
@@ -298,6 +330,8 @@ $('#btn-demo').addEventListener('click', () => {
 });
 
 function cleanup() {
+  tennis?.cleanup();
+  $('#tn-confirm').hidden = true;
   state.player?.dispose(); state.player = null;
   state.viewer?.dispose(); state.viewer = null;
   if (state.prep && state.analyzeMod) state.analyzeMod.disposePrep(state.prep);
@@ -617,16 +651,17 @@ $('#model-input').addEventListener('change', async (ev) => {
   if (!file) return;
   try {
     await saveUserModel(file);
-    state.analyzeMod?.resetEngine();
+    state.analyzeMod?.resetEngine(); tennis?.resetEngine();
     await refreshModelBox('');
   } catch (e) { await refreshModelBox(e?.message || '模型檔讀取失敗。'); }
 });
 $('#btn-model-clear').addEventListener('click', async () => {
   await clearUserModel();
-  state.analyzeMod?.resetEngine();
+  state.analyzeMod?.resetEngine(); tennis?.resetEngine();
   await refreshModelBox('');
 });
 form.elements.model.addEventListener('change', () => { refreshModelBox(''); });
+applySport();
 refreshModelBox('');
 
 // 測試用入口

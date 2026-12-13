@@ -3,9 +3,9 @@ import { J, sides } from './series.js';
 import { sub, dist, mid, horiz, norm, dot, heading, wrapDeg, len } from './vec.js';
 
 export const TYPE_NAME = { forehand: '正拍', backhand1: '單手反拍', backhand2: '雙手反拍', serve: '發球／高壓', unknown: '未分類' };
-export const MIN_SPEED = 3;      // m/s，手腕相對骨盆的速度
+export const MIN_SPEED = 2.5;     // m/s，手腕相對骨盆的速度
 const PEAK_HALF = 10;            // 峰值要是前後 10 格內最大
-const MIN_GAP = 20;              // 兩拍至少相隔的格數
+const MIN_GAP = 32;              // 兩拍至少相隔的格數（約 1 秒）；更近的只留比較快的那一個，避免把引拍或收拍當成另一拍
 
 /** 每一格的手腕速度（m/s，中央差分）。 */
 export function wristSpeed(S, joint) {
@@ -93,12 +93,26 @@ export function findStrokes(S, opts = {}) {
     if (last && p.c - last.c < MIN_GAP) { if (p.peak > last.peak) kept[kept.length - 1] = p; }
     else kept.push(p);
   }
-  // 太靠近影片開頭或結尾的，前後動作不完整，不列入
-  const strokes = kept.filter(p => p.c >= 8 && p.c <= S.n - 5).map(p => {
+  // 太靠近影片開頭或結尾的，前後動作不完整，不列入；手幾乎沒移動、肩膀也沒轉的尖峰不是揮拍
+  const strokes = kept.filter(p => p.c >= 8 && p.c <= S.n - 5 && swingLike(S, p.c, hand)).map(p => {
     const auto = classify(S, p.c, hand);
     return { c: p.c, peak: p.peak, type: auto.type, auto };
   });
   return { hand, handAuto: !opts.hand, handGuess: handAuto, strokes, speedL, speedR };
+}
+
+/**
+ * 這個速度尖峰像不像揮拍。偵測偶爾會讓手腕在一兩格內跳一下，速度很高，但手其實沒有移動多少、肩膀也沒有轉。
+ * 兩個條件都不成立才排除，寧可多留（多出來的可以手動移除）。
+ */
+export function swingLike(S, c, hand) {
+  const at = (i) => S.world[Math.max(0, Math.min(S.n - 1, i))];
+  const wr = sides(hand).hit.wr;
+  const rel = (i) => { const p = at(i); return sub(p[wr], mid(p[J.lHip], p[J.rHip])); };
+  const disp = len(sub(rel(c + 6), rel(c - 6)));
+  let acc = 0, mn = 0, mx = 0;
+  for (let i = c - 12; i < c + 10; i++) { acc += wrapDeg(shoulderHeading(at(i + 1)) - shoulderHeading(at(i))); mn = Math.min(mn, acc); mx = Math.max(mx, acc); }
+  return disp >= 0.3 || mx - mn >= 25;
 }
 
 /** 這一拍的擊球方向（水平單位向量）：擊球前後持拍手腕的移動方向。 */

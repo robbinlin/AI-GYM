@@ -13,14 +13,15 @@ export const MODELS = {
 
 let fileset = null;
 
-export async function createPoseEngine({ model = 'full', delegate = 'GPU', onStatus } = {}) {
+/** mode：'VIDEO'（連續畫面，模型自己追蹤）或 'IMAGE'（每一格獨立偵測，給每格都重新裁切的流程用）。 */
+export async function createPoseEngine({ model = 'full', delegate = 'GPU', onStatus, mode = 'VIDEO' } = {}) {
   onStatus?.('載入姿勢模型…');
   const src = await resolveModelSource(model);
   if (!src) throw Object.assign(new Error('這個頁面沒有內建姿勢模型。'), { code: 'POSE_MODEL_MISSING' });
   fileset = fileset ?? await FilesetResolver.forVisionTasks(BASE + 'mediapipe/wasm');
   const make = (dg) => PoseLandmarker.createFromOptions(fileset, {
     baseOptions: src.path ? { modelAssetPath: src.path, delegate: dg } : { modelAssetBuffer: src.buffer, delegate: dg },
-    runningMode: 'VIDEO',
+    runningMode: mode,
     numPoses: 1,
     minPoseDetectionConfidence: 0.3,
     minPosePresenceConfidence: 0.3,
@@ -46,7 +47,7 @@ export async function createPoseEngine({ model = 'full', delegate = 'GPU', onSta
       lastTs = ts;
       stats.calls++;
       let r;
-      try { r = landmarker.detectForVideo(source, ts); }
+      try { r = mode === 'IMAGE' ? landmarker.detect(source) : landmarker.detectForVideo(source, ts); }
       catch (e) { stats.errors++; throw e; }
       if (!r.landmarks || !r.landmarks.length) return null;
       const lm = r.landmarks[0], wl = r.worldLandmarks?.[0];

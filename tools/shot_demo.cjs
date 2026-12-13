@@ -7,7 +7,7 @@ const { chromium } = require('playwright');
   const errs = [];
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errs.push('console: ' + m.text()); });
-  await page.goto('http://localhost:8765/index.html');
+  await page.goto(process.env.URL || 'http://localhost:8765/index.html');
   await page.waitForTimeout(800);
   await page.screenshot({ path: out + '_home.png', fullPage: true });
   await page.click('#btn-demo');
