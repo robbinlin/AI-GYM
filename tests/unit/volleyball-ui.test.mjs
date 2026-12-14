@@ -5,7 +5,7 @@ import { simulateMatch, simCalibClicks, simCamera, IDS_8_2, IDS_CORNERS, makeRng
 import { project } from '../../js/sports/volleyball/calib.js';
 import { landmarks, NET_HEIGHT, BALL_R } from '../../js/sports/volleyball/court.js';
 import { analyzeVolleyball } from '../../js/sports/volleyball/session.js';
-import { diagramPoints, DIAGRAM_LAYOUTS, CLICK_ORDER, nextLandmark, swapSides, assessCalibration, cameraSide, projectCourt, projectSegment, playAreaRoi, ballRadiusRange, remainingLandmarks } from '../../js/sports/volleyball/ui-calib.js';
+import { diagramPoints, DIAGRAM_LAYOUTS, CLICK_ORDER, nextLandmark, swapSides, assessCalibration, cameraSide, projectCourt, projectSegment, remainingLandmarks } from '../../js/sports/volleyball/ui-calib.js';
 import { buildReplay, applyEdit, createHistory, resultFingerprint, makeExport, parseImport, positionsCsv, eventsCsv, indexAt, describeEdit } from '../../js/sports/volleyball/ui-replay.js';
 
 const WH = { width: 1280, height: 720 };
@@ -78,25 +78,6 @@ test('projectCourt 與 project 一致；相機後方的線段被裁掉', () => {
   const seg = projectSegment(cam, [-30, 0, 0], [0, 0, 0]);
   assert.ok(seg && seg.every(p => Number.isFinite(p[0])));
   assert.equal(projectSegment(cam, [-30, 0, 0], [-25, 0, 0]), null);
-});
-
-test('roi 包住所有場上球員；球半徑範圍包住模擬的球', () => {
-  for (const camName of ['endline', 'side']) {
-    const cam = simCamera(camName);
-    const roi = playAreaRoi(cam, { ...WH });
-    assert.ok(roi[0] >= 0 && roi[1] >= 0 && roi[0] + roi[2] <= 1280 && roi[1] + roi[3] <= 720);
-    for (const l of landmarks()) {
-      const q = project(cam, l.p);
-      if (q[0] < 0 || q[0] > 1280 || q[1] < 0 || q[1] > 720) continue;
-      assert.ok(q[0] >= roi[0] && q[0] <= roi[0] + roi[2] && q[1] >= roi[1] && q[1] <= roi[1] + roi[3], `${camName} ${l.id} 在 roi 外`);
-    }
-    const rr = ballRadiusRange(cam);
-    const depth = (X) => cam.R[2][0] * X[0] + cam.R[2][1] * X[1] + cam.R[2][2] * X[2] + cam.t[2];
-    for (const X of [[-9, 0, 1], [9, 4.5, 3], [0, -4.5, 2.4], [-9, -4.5, 0.2]]) {
-      const r = cam.f * BALL_R / depth(X);
-      assert.ok(r >= rr.min && r <= rr.max, `${camName} r=${r} 不在 [${rr.min}, ${rr.max}]`);
-    }
-  }
 });
 
 test('remainingLandmarks：畫面外的點標為可略過', () => {

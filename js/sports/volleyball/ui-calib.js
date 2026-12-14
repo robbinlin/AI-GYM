@@ -134,45 +134,6 @@ export function projectCourt(cam, netHeight = NET_HEIGHT.men) {
   return out;
 }
 
-/**
- * 球員偵測範圍：球場外擴 margin 公尺的地面、加上人高（頭頂 2.4 m）與標誌桿頂，投影後的外接框，再外擴 4% 寬。
- * 有點在相機後方（看不到整個範圍）時回傳整個畫面。回傳 [x, y, w, h]（整數像素）。
- */
-export function playAreaRoi(cam, { width, height, netHeight = NET_HEIGHT.men, margin = 1.5, head = 2.4 } = {}) {
-  const L = HALF_LEN + margin, W = HALF_WID + margin;
-  const pts = [];
-  for (const x of [-L, 0, L]) for (const y of [-W, W]) for (const z of [0, head]) pts.push([x, y, z]);
-  pts.push([0, -HALF_WID, netHeight + 0.8], [0, HALF_WID, netHeight + 0.8]);
-  let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
-  for (const X of pts) {
-    const q = project(cam, X);
-    if (!q) return [0, 0, width, height];
-    u0 = Math.min(u0, q[0]); v0 = Math.min(v0, q[1]); u1 = Math.max(u1, q[0]); v1 = Math.max(v1, q[1]);
-  }
-  const pad = 0.04 * width;
-  const x0 = Math.max(0, Math.floor(u0 - pad)), y0 = Math.max(0, Math.floor(v0 - pad));
-  const x1 = Math.min(width, Math.ceil(u1 + pad)), y1 = Math.min(height, Math.ceil(v1 + pad));
-  if (!(x1 - x0 > 32 && y1 - y0 > 32)) return [0, 0, width, height];
-  return [x0, y0, x1 - x0, y1 - y0];
-}
-
-/**
- * 球在影像上的半徑範圍（px）：球場（外擴 margin）在 0–4 m 高度內，離相機最遠與最近處的球半徑，
- * 再各放寬（遠處 ×0.6、近處 ×1.6，涵蓋動態模糊與偵測誤差）。回傳 { min, max, near, far }。
- */
-export function ballRadiusRange(cam, { margin = 1.5 } = {}) {
-  const L = HALF_LEN + margin, W = HALF_WID + margin;
-  const depth = (X) => cam.R[2][0] * X[0] + cam.R[2][1] * X[1] + cam.R[2][2] * X[2] + cam.t[2];
-  let dmin = Infinity, dmax = 0;
-  for (const x of [-L, -L / 2, 0, L / 2, L]) for (const y of [-W, 0, W]) for (const z of [0, 4]) {
-    const d = depth([x, y, z]);
-    if (d > 0.5) { dmin = Math.min(dmin, d); dmax = Math.max(dmax, d); }
-  }
-  if (!Number.isFinite(dmin)) return null;
-  const near = cam.f * BALL_R / dmin, far = cam.f * BALL_R / dmax;
-  return { min: Math.round(far * 0.6 * 10) / 10, max: Math.round(near * 1.6 * 10) / 10, near, far };
-}
-
 /** 還沒放的地標各自在畫面裡嗎（有相機時）：[{ id, inImage, useful, why }]。 */
 export function remainingLandmarks(points, cam, { width, height, netHeight = NET_HEIGHT.men } = {}) {
   const have = new Set(points.map(p => p.id));

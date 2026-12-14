@@ -2,7 +2,8 @@
 // raw、校正點與 opts 都留在記憶體；之後的修正只重跑核心，不重跑影片。
 import { NET_HEIGHT } from '../sports/volleyball/court.js';
 import { simulateMatch, simCalibClicks, IDS_8_2, makeRng } from '../sports/volleyball/sim.js';
-import { playAreaRoi, ballRadiusRange, assessCalibration } from '../sports/volleyball/ui-calib.js';
+import { assessCalibration } from '../sports/volleyball/ui-calib.js';
+import { roiFromCalibration, ballRadiusRangeFromCalibration } from '../sports/volleyball/roi.js';
 import { parseImport } from '../sports/volleyball/ui-replay.js';
 import { loadVideo, seekFrame } from './frames.js';
 import { createCalibUI } from './volleyball-calib-ui.js';
@@ -147,8 +148,9 @@ export function createVolleyball(ctx) {
     if (st.practice) { finishPractice(); return; }
     stepTo('run');
     const W = st.video.videoWidth, H = st.video.videoHeight;
-    const roi = playAreaRoi(cam, { width: W, height: H, netHeight: st.netHeight });
-    const rr = ballRadiusRange(cam);
+    const roi = roiFromCalibration(cam, { width: W, height: H, netHeight: st.netHeight });
+    const rr = ballRadiusRangeFromCalibration(cam, { width: W, height: H });
+    st.lastObserveOpts = { roi, ballRadiusPx: rr };
     $('#vb-run-title').textContent = '分析中';
     $('#vb-run-sub').textContent = `${fmtTime(st.t0)}–${fmtTime(st.t1)}`;
     const status = $('#vb-run-status'), bar = $('#vb-run-progress i');
@@ -157,7 +159,7 @@ export function createVolleyball(ctx) {
     st.abort = new AbortController();
     try {
       const raw = await (await import('./volleyball-observe.js')).observeVideo(st.video, {
-        t0: st.t0, t1: st.t1, roi, ballRadiusPx: rr ? [rr.min, rr.max] : undefined, model: st.model, signal: st.abort.signal,
+        t0: st.t0, t1: st.t1, roi, ballRadiusPx: rr || undefined, model: st.model, signal: st.abort.signal,
         onProgress: (p) => {
           if (p.stage === 'frames') {
             bar.style.width = `${(p.fraction * 100).toFixed(1)}%`;

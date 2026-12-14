@@ -9,6 +9,7 @@ import { DIAGRAM_LAYOUTS, CLICK_ORDER, diagramPoints, nextLandmark, swapSides, a
 import { h, svg, fmtTime } from './volleyball-dom.js';
 
 const HIT_PX = 22;          // 點中既有的點：螢幕上 22 px 內
+const HIT_PX_PLACING = 8;   // 正在放新點時的判定範圍
 const LOUPE = 132, LOUPE_ZOOM = 4;
 const LINE_COLOR = { line: '#5FE3F0', net: '#FFC857', antenna: '#FF4D6D', post: '#DCE8EE' };
 
@@ -38,7 +39,7 @@ export function createCalibUI(host, opts) {
   const W = opts.width, H = opts.height, netHeight = opts.netHeight ?? NET_HEIGHT.men;
   const st = {
     points: (opts.points || []).map(p => ({ ...p })), layout: opts.layout || 'endline', active: null, img: opts.image,
-    k: 1, ox: 0, oy: 0, cw: 0, ch: 0, panMode: false, drag: null, pointers: new Map(), pinch: null, assess: null, lines: [], skip: [], raf: 0,
+    k: 0, ox: 0, oy: 0, cw: 0, ch: 0, panMode: false, drag: null, pointers: new Map(), pinch: null, assess: null, lines: [], skip: [], raf: 0,
   };
   st.active = nextLandmark(st.points, st.layout);
 
@@ -138,7 +139,8 @@ export function createCalibUI(host, opts) {
 
   // ---------- 畫面 ----------
   function fit() {
-    const r = stage.getBoundingClientRect();
+    // 畫布貼齊舞台的內框（不含邊框），座標換算以畫布實際大小為準
+    const r = canvas.getBoundingClientRect();
     if (!r.width) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     st.cw = r.width; st.ch = r.height;
@@ -247,7 +249,11 @@ export function createCalibUI(host, opts) {
     st.active = nextLandmark(st.points, st.layout, st.skip);
     refreshDiagram(); updateHelp(); draw();
   }
-  function selectLandmark(id) { st.active = id; refreshDiagram(); updateHelp(); draw(); }
+  function selectLandmark(id, { reveal = true } = {}) {
+    st.active = id; refreshDiagram(); updateHelp(); draw();
+    // 手機上示意圖在畫面下方：選了地標後把影像捲回可見，才能接著點位置
+    if (reveal) { const r = stage.getBoundingClientRect(); if (r.top < 0 || r.bottom > window.innerHeight) stage.scrollIntoView({ block: r.height > window.innerHeight ? 'start' : 'nearest' }); }
+  }
   function recompute({ quiet = false } = {}) {
     st.assess = assessCalibration(st.points, { width: W, height: H, netHeight });
     st.lines = st.assess.cam ? projectCourt(st.assess.cam, netHeight) : [];
@@ -290,7 +296,10 @@ export function createCalibUI(host, opts) {
   const local = (ev) => { const r = canvas.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
   function hitPoint(cx, cy) {
     let best = null;
-    for (const p of st.points) { const [x, y] = toCanvas(p.u, p.v), d = Math.hypot(x - cx, y - cy); if (d < HIT_PX && (!best || d < best.d)) best = { p, d }; }
+    // 正要放新的點時，只有幾乎點在既有點上才算「拖曳既有點」，避免遠處擠在一起的點被誤移
+    const placing = st.active && !st.points.some(p => p.id === st.active);
+    const R = placing ? HIT_PX_PLACING : HIT_PX;
+    for (const p of st.points) { const [x, y] = toCanvas(p.u, p.v), d = Math.hypot(x - cx, y - cy); if (d < R && (!best || d < best.d)) best = { p, d }; }
     return best?.p || null;
   }
   canvas.addEventListener('pointerdown', (ev) => {
