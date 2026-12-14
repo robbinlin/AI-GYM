@@ -196,12 +196,18 @@ export function estimatedCamera(truthCam, seed) {
 }
 
 /** 追蹤案例：30 秒、12 人、漏檢 10%、每格誤檢 0–2、偵測雜訊在影像上 σ = 2 px。occlusion 為額外條件（規格未要求）。 */
-export function caseTracking(seed, camera, { occlusion = false, duration = 30 } = {}) {
-  const { truth, raw } = simulateMatch({ seed, camera, duration, jumps: false, det: { occlusion } });
+export function caseTracking(seed, camera, { occlusion = false, duration = 30, det = {} } = {}) {
+  const { truth, raw } = simulateMatch({ seed, camera, duration, jumps: false, det: { occlusion, ...det } });
   const cam = estimatedCamera(truth.camera, seed);
   const { tracks } = trackPlayers(raw.frames, cam, {});
   const ev = evalTracking(tracks, truth.detFrames, { camera: truth.camera });
-  return { ...ev, crossings: countCrossings(truth.detFrames), nTracks: tracks.filter(t => t.visible).length };
+  const vis = tracks.filter(t => t.visible);
+  const meanOff = vis.filter(t => { const n = t.x.length, mx = t.x.reduce((a, b) => a + b, 0) / n, my = t.y.reduce((a, b) => a + b, 0) / n; return Math.abs(mx) > 11 || Math.abs(my) > 6.5; }).length;
+  // 同一側同時可見的最多條數
+  let maxSide = 0;
+  for (let t = 0; t < duration; t += 0.25) for (const sd of [-1, 1]) { const n = vis.filter(tr => tr.start <= t && tr.end >= t && Math.sign(tr.x[Math.min(tr.x.length - 1, Math.max(0, tr.t.findIndex(x => x >= t)))]) === sd).length; maxSide = Math.max(maxSide, n); }
+  const cover = vis.reduce((a, t) => a + (t.end - t.start), 0) / (12 * duration);
+  return { ...ev, crossings: countCrossings(truth.detFrames), nTracks: vis.length, meanOff, maxSide, cover };
 }
 
 /** 完整回合案例：rallies 個回合，估計相機，analyzeVolleyball 全流程。 */

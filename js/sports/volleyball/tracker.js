@@ -16,6 +16,15 @@ export const TRACK_DEFAULTS = {
   borderMisses: 2,
   hitWindow: 12,      // 最近幾次偵測裡，配到的次數少於 minHits 就結束追蹤（空推時撿到零星誤檢會漂走）
   minHits: 3,    // 最後一次量測在畫面邊緣、之後連續漏幾次就結束（走出畫面，不再空推，以免撿到誤檢漂走）
+  footRel: 0.03,      // 腳點誤差和框高成比例的部分（框高的比例）
+  dropNested: true,   // 丟掉同一人被切出的小框（框在大框裡、外觀相同）
+  candMisses: 1,      // 候選追蹤（尚未成立）容許的連續漏檢次數
+  closeGap: 10.0,      // 全域補空檔：同一側片段的最大時間空檔（秒）
+  closeSpeed: 6.0,    // 全域補空檔：空檔期間的平均移動速度上限（m/s）
+  closeMaxDist: 12.0,  // 全域補空檔：最大距離（m）
+  closeRatio: 1.0,    // 全域補空檔：最佳配對的代價要小於其他候選的這個倍數才接（1 = 不檢查歧義；0.5–0.7 在實拍上留下太多片段，模擬的 ID 交換沒有差別）
+  offCourtFrac: 0.5,  // 在場內時間少於這個比例 → 場外人員
+  minShow: 1.0,       // 總長短於這個秒數的片段不顯示
   relinkGap: 3.0,     // 斷掉的追蹤在幾秒內可以接回
   borderGap: 15,      // 走出畫面邊緣再回來，幾秒內可以接回
   borderPx: 40,       // 腳點離影像邊緣幾 px 內算「在邊緣」
@@ -108,7 +117,8 @@ export function measurementOf(cam, box, P = TRACK_DEFAULTS) {
   const g = imageToGround(cam, u, v, 0);
   if (!g) return null;
   const gs = groundSigmaOf(cam, g[0], g[1]);
-  const s2 = P.pxSigma * P.pxSigma, f2 = P.floor * P.floor;
+  // 腳點的像素誤差：固定部分＋和框高成比例的部分（框常切在腳上方或下方，實測中位數約 3–6% 框高）
+  const s2 = P.pxSigma * P.pxSigma + (P.footRel * box.h) ** 2, f2 = P.floor * P.floor;
   const W = cam.width || 1280, H = cam.height || 720, m = P.borderPx ?? 40;
   const border = u < m || u > W - m || v > H - m;
   return { z: g, R: [[gs.cov[0][0] * s2 + f2, gs.cov[0][1] * s2], [gs.cov[1][0] * s2, gs.cov[1][1] * s2 + f2]], box, border };
@@ -146,7 +156,7 @@ function runOnline(frames, cam, P) {
     const fr = frames[fi];
     if (!fr.persons) continue;
     const t = fr.t;
-    const meas = fr.persons.map(b => measurementOf(cam, b, P)).filter(Boolean);
+    const meas = (P.dropNested ? dropNested(fr.persons) : fr.persons).map(b => measurementOf(cam, b, P)).filter(Boolean);
     for (const tr of live) {
       const pr = predict(tr.s, tr.P, Math.max(1e-3, t - tr.t), P.q);
       tr.s = pr.s; tr.P = pr.P; tr.t = t;
@@ -189,7 +199,7 @@ function runOnline(frames, cam, P) {
     }
     const keep = [];
     for (const tr of live) {
-      if (!tr.confirmed && tr.misses >= 1) continue;          // 候選追蹤一漏就丟
+      if (!tr.confirmed && tr.misses > P.candMisses) continue;   // 候選追蹤漏太多次就丟（偵測會閃爍，容許少量漏檢）
       if (tr.confirmed && t - tr.lastHit > P.maxCoast) { done.push(tr); continue; }
       if (tr.confirmed && tr.win.length === P.hitWindow && tr.win.filter(Boolean).length < P.minHits) {
         // 配對率太低：最後一段多半是零星誤檢，砍到最後一次配對率正常的時刻
@@ -215,6 +225,46 @@ function runOnline(frames, cam, P) {
 }
 
 // 斷掉的追蹤（遮擋、漏檢）事後接回：前一段結尾外推到後一段開頭，在不確定度內且外觀相近就接上
+// 切框：一個框大半（≥ 80% 面積）落在另一個更大的框裡（偵測器把同一人切出上半身框）→ 丟掉小框
+function dropNested(persons) {
+  return persons.filter((a, i) => !persons.some((b, j) => {
+    if (i === j || b.w * b.h <= a.w * a.h) return false;
+    const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)), iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    // 上緣對齊、水平置中（同一人的上半身框）；遠處的人被近處的人框住時上緣通常不對齊，不丟
+    // 而且外觀相同（兩框都有顏色直方圖、相似度 ≥ 0.9）；沒有直方圖就不丟
+    return ix * iy >= 0.8 * a.w * a.h && a.h < 0.85 * b.h && a.hist && b.hist && histSim(a.hist, b.hist) >= 0.9;
+  }));
+}
+
+// 全域補空檔：同一側的片段，依「前一段結尾 → 後一段開頭」的代價由小到大接起來。
+// 門檻：不瞬移（距離 ≤ 1 m＋6 m/s×空檔，最多 12 m）、不過網、外觀相近（有直方圖時）、不和已接上的片段時間重疊。
+function gapClose(segs, P) {
+  const side = (s, i) => Math.sign(s.sm.x[i]);
+  const costOf = (a, b) => {
+    const n = a.sm.t.length - 1, gap = b.sm.t[0] - a.sm.t[n];
+    if (gap < -0.15 || gap > P.closeGap) return null;
+    if (Math.abs(a.sm.x[n]) > 0.8 && Math.abs(b.sm.x[0]) > 0.8 && side(a, n) !== side(b, 0)) return null;
+    const d = Math.hypot(b.sm.x[0] - a.sm.x[n], b.sm.y[0] - a.sm.y[n]);
+    const allow = Math.min(P.closeMaxDist, 1.0 + P.closeSpeed * Math.max(0, gap));
+    if (d > allow) return null;
+    let c = d / allow + 0.05 * Math.max(0, gap);
+    const ha = a.meas[a.meas.length - 1].hist, hb = b.meas[0].hist;
+    if (ha && hb) { const sim = histSim(ha, hb); if (sim < 0.7) return null; c += 2 * (1 - sim); }
+    return c;
+  };
+  for (;;) {
+    const pairs = [];
+    for (const a of segs) for (const b of segs) if (a !== b) { const c = costOf(a, b); if (c != null) pairs.push({ a, b, c }); }
+    pairs.sort((x, y) => x.c - y.c);
+    // 只接「沒有歧義」的：這一對的代價比 a 的其他後繼、b 的其他前驅都明顯小（< closeRatio 倍）
+    const pick = pairs.find(p => pairs.every(q => q === p || (q.a !== p.a && q.b !== p.b) || p.c < P.closeRatio * q.c));
+    if (!pick) break;
+    pick.a.meas = mergeMeas(pick.a.meas, pick.b.meas);
+    pick.a.sm = smoothMeasurements(pick.a.meas, P.q);
+    segs.splice(segs.indexOf(pick.b), 1);
+  }
+}
+
 function relink(list, P) {
   const segs = list.map(m => ({ meas: m.meas, sm: smoothMeasurements(m.meas, P.q) }));
   fuseDuplicates(segs, P);
@@ -269,6 +319,7 @@ function relink(list, P) {
     best.a.sm = smoothMeasurements(best.a.meas, P.q);
     segs.splice(segs.indexOf(best.b), 1);
   }
+  if (P.closeGap > 0) { gapClose(segs, P); fuseDuplicates(segs, P); }
   return segs.map(s => ({ meas: s.meas }));
 }
 
@@ -290,7 +341,11 @@ function fuseDuplicates(segs, P) {
       }
       ds.sort((x, y) => x - y);
       const med = ds[ds.length >> 1], frac = ds.filter(d => d < 1.2).length / ds.length;
-      if (med < 0.6 && frac >= 0.8 && (!best || med < best.med)) best = { a, b, med };
+      // 外觀也很像（直方圖相似度 ≥ 0.9）時放寬：腳點誤差和框高成比例，遠處同一人的兩條追蹤可能一直差 1 m 左右
+      const ha = a.meas[a.meas.length >> 1].hist, hb = b.meas[b.meas.length >> 1].hist;
+      const same = ha && hb && histSim(ha, hb) >= 0.9;
+      const ok = (med < 0.6 && frac >= 0.8) || (same && med < 1.0 && ds.filter(d => d < 1.6).length / ds.length >= 0.75);
+      if (ok && (!best || med < best.med)) best = { a, b, med };
     }
     if (best) {
       best.a.meas = mergeMeas(best.a.meas, best.b.meas);
@@ -347,7 +402,11 @@ function finalizeTrack(m, P) {
     total += dt;
   }
   const teamAuto = aTime >= total / 2 ? 'A' : 'B';
-  return { id: m.id, merged: m.merged, ...sm, n, maxGap: P.maxCoast + 0.25, start: sm.t[0], end: sm.t[n - 1], inCourtTime, total, teamAuto, team: teamAuto, offCourt: inCourtTime === 0, extra: false, hidden: false, name: '', meas: m.meas };
+  // 場外人員：在場內（含外擴）的時間不到一半（裁判、教練、檢球員；發球員只有發球前後幾秒在場外）
+  const offCourt = inCourtTime === 0 || inCourtTime < P.offCourtFrac * total;
+  // 太短的片段（接不上任何人）：不顯示，使用者可以 restore
+  const short = total < P.minShow;
+  return { id: m.id, merged: m.merged, ...sm, n, maxGap: P.maxCoast + 0.25, start: sm.t[0], end: sm.t[n - 1], inCourtTime, total, teamAuto, team: teamAuto, offCourt, short, extra: false, hidden: false, name: '', meas: m.meas };
 }
 
 // 每隊最多 6 人：依在場時間排序，逐一加入；加入後同隊同時存在超過 6 條的時間超過 overlapTol 的，標成 extra
@@ -359,7 +418,7 @@ function assignFlags(tracks, P, opts) {
     if (names[tr.id]) tr.name = names[tr.id];
   }
   for (const team of ['A', 'B']) {
-    const cand = tracks.filter(t => t.team === team && (!t.offCourt || restore.has(t.id))).sort((a, b) => b.inCourtTime - a.inCourtTime || a.id - b.id);
+    const cand = tracks.filter(t => t.team === team && ((!t.offCourt && !t.short) || restore.has(t.id))).sort((a, b) => b.inCourtTime - a.inCourtTime || a.id - b.id);
     const accepted = [];
     for (const tr of cand) {
       if (restore.has(tr.id)) { accepted.push(tr); continue; }
@@ -369,14 +428,26 @@ function assignFlags(tracks, P, opts) {
       ev.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
       let c = 0, over = 0, tPrev = ev.length ? ev[0][0] : 0;
       for (const [te, d] of ev) { if (c > P.perTeam) over += te - tPrev; c += d; tPrev = te; }
-      if (over > P.overlapTol) tr.extra = true; else accepted.push(tr);
+      if (over > P.overlapTol) { tr.extra = true; continue; }
+      // 短暫重疊（交接）：把這條在「同隊超過 6 條」時段裡的樣本剪掉，保證任何時刻同隊最多 6 條可見
+      if (over > 0) trimOver(tr, accepted, P.perTeam);
+      if (tr.t.length) accepted.push(tr); else tr.extra = true;
     }
   }
   for (const tr of tracks) {
     tr.hidden = hide.has(tr.id);
     tr.restored = restore.has(tr.id);
-    tr.visible = !tr.hidden && (tr.restored || (!tr.offCourt && !tr.extra));
+    tr.visible = !tr.hidden && (tr.restored || (!tr.offCourt && !tr.extra && !tr.short));
   }
+}
+
+function trimOver(tr, others, cap) {
+  const busy = (t) => others.filter(o => trackAt(o, t, 0.3)).length >= cap;
+  const keep = tr.t.map(t => !busy(t));
+  const n = tr.t.length;
+  for (const k of Object.keys(tr)) if (Array.isArray(tr[k]) && tr[k].length === n && k !== 'meas') tr[k] = tr[k].filter((_, i) => keep[i]);
+  tr.n = tr.t.length;
+  if (tr.n) { tr.start = tr.t[0]; tr.end = tr.t[tr.n - 1]; }
 }
 
 /** 追蹤在時刻 t 的位置（兩個平滑樣本之間線性內插）；超出追蹤時間範圍或落在長空檔裡（超過 pad 秒）回傳 null。 */
