@@ -4,6 +4,7 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import os from 'node:os';
 import { caseCalib, caseTracking, caseMatch, summarize } from './vb_eval.mjs';
+import { scoreReal, REAL_DUMPS } from './vb_real.mjs';
 
 const PASS_TYPES = ['set', 'reception', 'dig', 'receive'];
 const FAST_TYPES = ['serve', 'attack'];
@@ -14,6 +15,8 @@ if (!isMainThread) {
   if (kind === 'calib') out = caseCalib(seed, camera);
   else if (kind === 'track') { const r = caseTracking(seed, camera); out = pick(r); }
   else if (kind === 'trackOcc') { const r = caseTracking(seed, camera, { occlusion: true }); out = pick(r); }
+  else if (kind === 'trackReal') { const r = caseTracking(seed, camera, { occlusion: true, det: { realistic: true, fps: 10 } }); out = pick(r); }
+  else if (kind === 'real') { const { res, ...r } = scoreReal(workerData.name); out = r; }
   else {
     const r = caseMatch(seed, camera, { rallies });
     out = {
@@ -27,7 +30,7 @@ if (!isMainThread) {
   main();
 }
 
-function pick(r) { return { rmse: r.rmse, mota: r.mota, idsw: r.idsw, teamOk: r.teamOk, teamErrors: r.teamErrors, crossings: r.crossings, nTracks: r.nTracks }; }
+function pick(r) { return { rmse: r.rmse, mota: r.mota, idsw: r.idsw, teamOk: r.teamOk, teamErrors: r.teamErrors, crossings: r.crossings, nTracks: r.nTracks, maxSide: r.maxSide, meanOff: r.meanOff, cover: r.cover }; }
 
 async function main() {
   const arg = (name, d) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? Number(process.argv[i + 1]) : d; };
@@ -39,7 +42,9 @@ async function main() {
     jobs.push({ kind: 'track', seed, camera });
     jobs.push({ kind: 'trackOcc', seed, camera });
     jobs.push({ kind: 'calib', seed, camera });
+    jobs.push({ kind: 'trackReal', seed, camera });
   }
+  for (const name of REAL_DUMPS) jobs.push({ kind: 'real', name, camera: 'real', seed: 0 });
   const t0 = Date.now();
   const results = new Array(jobs.length);
   let next = 0, doneN = 0;
@@ -84,6 +89,11 @@ async function main() {
     const to = R('trackOcc', camera);
     x = to.map(t => t.mota); row('（額外）追蹤＋遮擋：MOTA', camera, '前面的人擋住時 50% 漏檢', '（規格未要求）', st(x, false), '', frac(x, v => v >= 0.90));
     x = to.map(t => t.idsw); row('（額外）追蹤＋遮擋：ID 交換', camera, '', '（規格未要求）', st(x), '次', frac(x, v => v <= 2));
+    const tq = R('trackReal', camera);
+    x = tq.map(t => t.nTracks); row('（審查 S2）擬真偵測器：可見追蹤數', camera, '閃爍、10 fps、切框／併框、腳點誤差∝框高', '≤ 16', st(x), '條', frac(x, v => v <= 16));
+    x = tq.map(t => t.maxSide); row('（審查 S2）擬真偵測器：每隊同時可見最多', camera, '', '≤ 6', st(x), '條', frac(x, v => v <= 6));
+    x = tq.map(t => t.meanOff); row('（審查 S2）擬真偵測器：平均位置在場外的可見追蹤', camera, '', '= 0', st(x), '條', frac(x, v => v === 0));
+    x = tq.map(t => t.mota); row('（參考）擬真偵測器：MOTA（1 m 門檻）', camera, '腳點偏差在遠處是數公尺', '—', st(x, false), '', '');
 
     const m = R('match', camera);
     const segs = m.flatMap(r => r.segs);
@@ -115,6 +125,25 @@ async function main() {
     x = m.map(r => r.ms / 1000); row('（參考）分析耗時', camera, `${rallies} 回合`, '—', st(x), 's', '');
   }
   printTable(rows);
+  // 實拍（tekma，CC BY 3.0；目視標註）：一個進行中的回合、23 個觸球（high+med 21 個）
+  const realRows = [];
+  for (const name of REAL_DUMPS) {
+    const r = jobs.map((j, i) => (j.kind === 'real' && j.name === name ? results[i] : null)).find(Boolean);
+    const add = (item, thr, v, ok) => realRows.push({ item, camera: name, cond: '', thr, mean: NaN, worst: v, unit: 'raw', pass: ok ? '是' : '否' });
+    add('回合數', '= 1', r.rallies, r.rallies === 1);
+    add('發球數', '= 0', r.serves, r.serves === 0);
+    add('觸球召回（high+med）', '≥ 17/21', `${r.recallHM}/${r.nHM}`, r.recallHM >= 17);
+    add('觸球召回（全部）', '—', `${r.recall}/${r.nTruth}`, true);
+    add('多出的事件', '≤ 4', r.extra, r.extra <= 4);
+    add('隊伍正確', '≥ 80%', `${r.sideOk}/${r.sideN}`, r.sideOk >= 0.8 * r.sideN);
+    add('位置不合理的事件', '= 0', r.implausible, r.implausible === 0);
+    add('可見追蹤', '≤ 16', r.visibleTracks, r.visibleTracks <= 16);
+    add('平均位置在場外的可見追蹤', '= 0', r.offCourtTracks, r.offCourtTracks === 0);
+    add('追蹤覆蓋（12 人）', '≥ 0.85', +r.coverage.toFixed(3), r.coverage >= 0.85);
+    add('球段數', '—', r.segments, true);
+  }
+  console.log('\n實拍片段（tests/fixtures/volleyball，目視標註；數值欄＝實測值）');
+  printTable(realRows);
   console.log(`\n種子 1–${nSeeds}，每個種子 ${rallies} 回合；總耗時 ${((Date.now() - t0) / 1000).toFixed(0)} s（${nWorkers} 個 worker）。`);
   console.log('「最差」：門檻是上限的取最大值，是下限的取最小值。「達標」：達到門檻的種子（或飛行段）數／總數。');
 }
@@ -131,6 +160,8 @@ function printTable(rows) {
   for (const b of body) console.log(line(b));
 }
 function fmtV(v, unit) {
+  if (typeof v === 'string') return v;
+  if (unit === 'raw') return String(v);
   if (!Number.isFinite(v)) return '—';
   if (unit === '') return `${(v * 100).toFixed(1)}%`;
   if (unit === '次' || unit === '條' || unit === '段' || unit === '個') return Number.isInteger(v) ? String(v) : v.toFixed(2);
