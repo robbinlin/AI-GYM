@@ -3,7 +3,7 @@
 // - 旁邊的示意圖畫出全部 12 個地標：先點圖上的地標（或由程式依序自動選下一個），再點它在畫面上的位置。
 //   示意圖的方向和畫面一致（下方＝靠近鏡頭），所以不需要分辨「左右」的名稱。
 // - 有 4 個地面點以後立刻校正，把整個球場模型（場線、進攻線、網頂、網柱、標誌桿）疊回畫面，並用白話說明準不準。
-import { NET_HEIGHT, HALF_LEN, HALF_WID } from '../sports/volleyball/court.js';
+import { NET_HEIGHT, HALF_LEN, HALF_WID, RELABELINGS } from '../sports/volleyball/court.js';
 import { project, calibrate } from '../sports/volleyball/calib.js';
 import { DIAGRAM_LAYOUTS, CLICK_ORDER, diagramPoints, nextLandmark, swapSides, assessCalibration, cameraSide, projectCourt, remainingLandmarks, countGround } from '../sports/volleyball/ui-calib.js';
 import { h, svg, fmtTime } from './volleyball-dom.js';
@@ -57,7 +57,7 @@ export function createCalibUI(host, opts) {
   const panBtn = h('button', { type: 'button', class: 'btn small toggle', 'aria-pressed': 'false', id: 'vb-calib-pan', onclick: () => { st.panMode = !st.panMode; panBtn.setAttribute('aria-pressed', String(st.panMode)); updateHelp(); } }, '拖曳移動畫面');
   const delBtn = h('button', { type: 'button', class: 'btn small', id: 'vb-calib-del', onclick: () => removePoint(st.active) }, '刪除這個點');
   const skipBtn = h('button', { type: 'button', class: 'btn small', id: 'vb-calib-skip', onclick: () => skipActive() }, '看不到，跳過');
-  const swapBtn = h('button', { type: 'button', class: 'btn small', id: 'vb-calib-swap', onclick: () => { st.points = swapSides(st.points); recompute(); } }, '左右對調');
+  const swapBtn = h('button', { type: 'button', class: 'btn small', id: 'vb-calib-swap', onclick: () => { st.points = swapSides(st.points); if (st.active && /[+-]$/.test(st.active)) st.active = swapSides([{ id: st.active }])[0].id; st.justSwapped = true; recompute(); } }, '左右對調');
   const clearBtn = h('button', { type: 'button', class: 'btn small ghost', id: 'vb-calib-clear', onclick: () => { if (st.points.length && !confirmClear()) return; st.points = []; st.skip = []; st.active = nextLandmark(st.points, st.layout); recompute(); } }, '全部清除');
   const tools = h('div', { class: 'transport wrap vb-calib-tools' }, zoomBtns, panBtn, delBtn, skipBtn, swapBtn, clearBtn);
   let frameRow = null, frameInput = null, frameClock = null;
@@ -258,6 +258,19 @@ export function createCalibUI(host, opts) {
   }
   function recompute({ quiet = false } = {}) {
     st.assess = assessCalibration(st.points, { width: W, height: H, netHeight });
+    // 自動對調的說明一直留著（使用者可能正在點下一個點），直到按「知道了」、手動對調、清除或校正變成不能用
+    if (st.justSwapped || !st.points.length || st.assess.level === 'bad') st.autoFix = null;
+    // 核心發現點標反而自動換標：把畫面上的點也換成改好的標記（示意圖、儲存與匯出都用改好的點），並說明
+    if (st.assess.fixedPoints) {
+      const name = st.assess.relabeled;
+      st.autoFix = st.justSwapped && name === 'mirrorY' ? '對調之後反而對不上（鏡頭會跑到地板下），已經自動改回原來的左右。' : st.assess.lines[0];
+      st.autoFixName = name;
+      st.points = st.assess.fixedPoints;
+      if (st.active && RELABELINGS[name]) st.active = RELABELINGS[name](st.active);
+      st.assess = assessCalibration(st.points, { width: W, height: H, netHeight });
+      st.assess.lines = st.assess.lines.filter(l => l !== st.autoFix);
+    }
+    st.justSwapped = false;
     st.lines = st.assess.cam ? projectCourt(st.assess.cam, netHeight) : [];
     refreshDiagram(); updateHelp(); renderVerdict(); draw();
     if (!quiet) opts.onChange?.(getState());
@@ -276,13 +289,15 @@ export function createCalibUI(host, opts) {
     delBtn.disabled = !a || !st.points.some(p => p.id === a);
     skipBtn.disabled = !a || st.points.some(p => p.id === a);
     swapBtn.disabled = st.points.length < 2;
-    swapBtn.classList.toggle('primary', !!st.assess?.mirrored);
+    swapBtn.classList.toggle('primary', st.assess?.level === 'bad');
     clearBtn.disabled = !st.points.length;
   }
   function renderVerdict() {
     const A = st.assess;
     const cls = { none: '', bad: 'bad', poor: 'warn', ok: 'good', good: 'good' }[A.level];
     const kids = [h('p', { class: 'vb-verdict-title' }, h('span', { class: `flag ${cls}` }, A.title))];
+    if (st.autoFix) kids.push(h('div', { class: 'vb-autofix', role: 'alert' }, h('p', { text: st.autoFix }),
+      h('button', { type: 'button', class: 'btn small ghost', id: 'vb-autofix-ok', onclick: () => { st.autoFix = null; renderVerdict(); } }, '知道了')));
     for (const l of A.lines) kids.push(h('p', { class: 'fine', text: l }));
     if (A.cam && A.level !== 'bad') kids.push(h('p', { class: 'fine', text: cameraSide(A.cam).text }));
     if (A.cam) {
@@ -395,7 +410,7 @@ export function createCalibUI(host, opts) {
     if (!st.points.some(p => p.id === st.active)) st.active = nextLandmark(st.points, st.layout, st.skip);
     buildDiagram(); refreshDiagram(); updateHelp(); draw();
   }
-  function getState() { return { points: st.points.map(p => ({ ...p })), assessment: st.assess, layout: st.layout }; }
+  function getState() { return { points: st.points.map(p => ({ ...p })), assessment: st.assess, layout: st.layout, autoFix: st.autoFix, relabeled: st.autoFix ? st.autoFixName : null }; }
 
   buildDiagram();
   recompute({ quiet: true });

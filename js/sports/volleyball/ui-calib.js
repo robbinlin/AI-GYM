@@ -1,6 +1,6 @@
 // 校正介面用的純函式（不碰 DOM）：示意圖上的地標位置與點選順序、校正結果的白話判定、左右對調、
 // 由校正推出球員偵測範圍（roi）與球的像素半徑範圍、把球場模型投影成影像上的線段。
-import { landmarks, courtLines, HALF_LEN, HALF_WID, BALL_R, NET_HEIGHT } from './court.js';
+import { landmarks, courtLines, HALF_LEN, HALF_WID, NET_HEIGHT, RELABELINGS } from './court.js';
 import { calibrate, project } from './calib.js';
 
 /**
@@ -44,10 +44,24 @@ export function swapSides(points) {
 
 export const countGround = (points) => points.filter(p => !p.id.startsWith('net')).length;
 
+/** 核心自動換標時，用白話說明做了什麼。 */
+export const RELABEL_TEXT = {
+  mirrorY: '你點的左右放反了，已經自動幫你左右對調。請看示意圖上已放的點，確認位置和畫面對得上。',
+  mirrorX: '兩隊的半場標反了（靠近鏡頭的是另一隊），已經自動幫你對調 A／B。請看示意圖上已放的點，確認位置和畫面對得上。',
+  rotate180: '左右和兩隊的半場都標反了，已經自動幫你對調。請看示意圖上已放的點，確認位置和畫面對得上。',
+};
+
+/** 把地標 id 依核心的換標（mirrorY／mirrorX／rotate180）改過。 */
+export function relabelPoints(points, name) {
+  const fn = RELABELINGS[name];
+  return fn ? points.map(p => ({ ...p, id: fn(p.id) })) : points.map(p => ({ ...p }));
+}
+
 /**
- * 校正並判定結果能不能用（白話）。回傳 { cam|null, level: 'none'|'bad'|'poor'|'ok'|'good', title, lines[], mirrored? }。
- * - bad：算不出來、相機在地板下、相機在球場裡、焦距不合理 → 不能用。
- * - mirrored：左右對調後明顯比較好（相機回到地板上、或誤差小很多）→ 建議按「左右對調」。
+ * 校正並判定結果能不能用（白話）。回傳 { cam|null, level: 'none'|'bad'|'poor'|'ok'|'good', title, lines[], relabeled?, fixedPoints? }。
+ * - 核心的 calibrate 會自己試對稱換標（點標反時）：換標後合理就採用，回傳 relabeled。這時 fixedPoints 是改好 id 的點，
+ *   介面應該換成這組點（之後再校正就不需要換標，匯出／匯入也得到同一個結果）。
+ * - bad：算不出來、相機在地板下（換標也救不回來）、相機在球場裡、視角不合理、誤差太大 → 不能用。
  */
 export function assessCalibration(points, { width, height, netHeight = NET_HEIGHT.men } = {}) {
   const nG = countGround(points);
@@ -55,25 +69,24 @@ export function assessCalibration(points, { width, height, netHeight = NET_HEIGH
   const cam = calibrate(points, { width, height, netHeight });
   const scale = width / 1280;
   const out = { cam: cam.ok ? cam : null, level: 'good', title: '', lines: [] };
+  if (cam.ok && cam.relabeled) { out.relabeled = cam.relabeled; out.fixedPoints = relabelPoints(points, cam.relabeled); out.lines.push(RELABEL_TEXT[cam.relabeled] || '點的標記可能反了，已經自動改正。'); }
   const problems = [];
-  if (!cam.ok) problems.push(cam.reason === 'degenerate' ? '這些點幾乎在同一條線上，算不出相機。請補上不在同一條線上的點（例如對面的角）。' : '算不出相機。');
-  else {
+  if (!cam.ok) {
+    problems.push(cam.reason === 'degenerate' ? '這些點幾乎在同一條線上，算不出相機。請補上不在同一條線上的點（例如對面的角）。'
+      : cam.reason === 'camera_below_floor' ? `算出來的鏡頭在地板下方（${cam.C?.[2]?.toFixed(1) ?? '?'} m），自動左右／兩隊對調也救不回來。` : '算不出相機。');
+  } else {
     if (!(cam.C[2] > 0.3)) problems.push(`算出來的鏡頭在地板${cam.C[2] < 0 ? '下方' : '高度'}（${cam.C[2].toFixed(1)} m），這不可能。`);
     if (Math.abs(cam.C[0]) < HALF_LEN - 0.5 && Math.abs(cam.C[1]) < HALF_WID - 0.5) problems.push('算出來的鏡頭在球場裡面，不太可能。');
     const hfov = 2 * Math.atan(width / 2 / cam.f) * 180 / Math.PI;
     if (!(hfov > 15 && hfov < 125)) problems.push(`算出來的視角是 ${hfov.toFixed(0)}°，不合理。`);
     if (cam.rmsPx > 15 * scale) problems.push(`點和球場模型差了平均 ${cam.rmsPx.toFixed(1)} px，太大了。`);
   }
-  // 對調後是否明顯較好
-  const alt = calibrate(swapSides(points), { width, height, netHeight });
-  const plausible = (c) => c && c.ok && c.C[2] > 0.3;
-  const better = plausible(alt) && (!plausible(cam) || alt.rmsPx < 0.5 * cam.rmsPx - 0.5 * scale);
-  if (better) out.mirrored = { rmsPx: alt.rmsPx };
   if (problems.length) {
     out.level = 'bad';
     out.title = '這個校正不能用';
     out.lines = problems;
-    out.lines.push(better ? `把左右對調後誤差是 ${alt.rmsPx.toFixed(1)} px，看起來是點的左右放反了：按「左右對調」試試。` : '最常見的原因是左右放反了（照示意圖的位置點，不要照名稱），或把進攻線和中線點錯。');
+    out.lines.push('最常見的原因是某幾個點放錯位置（照示意圖的位置點，不要照名稱），或把進攻線和中線點錯。也可以試試「左右對調」。');
+    delete out.relabeled; delete out.fixedPoints;
     return out;
   }
   const rel = cam.rmsPx / scale;
@@ -89,7 +102,6 @@ export function assessCalibration(points, { width, height, netHeight = NET_HEIGH
   }
   out.lines.push(`點和球場模型平均差 ${cam.rmsPx.toFixed(1)} px（${nG} 個地面點${cam.nNet ? `、${cam.nNet} 個網頂點` : ''}）。`);
   if (out.level === 'poor') out.lines.push('可能是某個點點錯，或是超廣角（0.5×）鏡頭造成的變形。看疊上去的線哪裡沒對齊，把附近的點拖到正確位置。');
-  if (better) out.lines.push(`把左右對調後誤差是 ${alt.rmsPx.toFixed(1)} px，比現在小很多，可能是左右放反了。`);
   if (cam.focalFallback && nG < 6) out.lines.push('點比較少，鏡頭的視角是推估的。多點幾個地面點會更準。');
   if (!cam.nNet) out.lines.push('還沒有點網頂（標誌桿與網子上緣的交點）。補上後球的高度會比較準。');
   return out;
