@@ -125,17 +125,18 @@ async function main() {
     x = m.map(r => r.ms / 1000); row('（參考）分析耗時', camera, `${rallies} 回合`, '—', st(x), 's', '');
   }
   printTable(rows);
-  // 實拍（tekma，CC BY 3.0；目視標註）：一個進行中的回合、23 個觸球（high+med 21 個）
+  // 實拍（tekma，CC BY 3.0；目視標註第 2 版）：開頭 B 隊發球、之後同一個回合到影片結束；23 個觸球（high+med 21 個），19.9–24.6 s 看不清楚、不計分
   const realRows = [];
   for (const name of REAL_DUMPS) {
     const r = jobs.map((j, i) => (j.kind === 'real' && j.name === name ? results[i] : null)).find(Boolean);
     const add = (item, thr, v, ok) => realRows.push({ item, camera: name, cond: '', thr, mean: NaN, worst: v, unit: 'raw', pass: ok ? '是' : '否' });
     add('回合數', '= 1', r.rallies, r.rallies === 1);
-    add('發球數', '= 0', r.serves, r.serves === 0);
+    add('發球數（1.5 s，B 隊）', '= 1 且隊伍正確', r.serves, r.serves === 1 && r.serveOk);
     add('觸球召回（high+med）', '≥ 17/21', `${r.recallHM}/${r.nHM}`, r.recallHM >= 17);
     add('觸球召回（全部）', '—', `${r.recall}/${r.nTruth}`, true);
     add('多出的事件', '≤ 4', r.extra, r.extra <= 4);
     add('隊伍正確', '≥ 80%', `${r.sideOk}/${r.sideN}`, r.sideOk >= 0.8 * r.sideN);
+    add('事件類型正確', '—', `${r.typeOk}/${r.typeN}`, true);
     add('位置不合理的事件', '= 0', r.implausible, r.implausible === 0);
     add('可見追蹤', '≤ 16', r.visibleTracks, r.visibleTracks <= 16);
     add('平均位置在場外的可見追蹤', '= 0', r.offCourtTracks, r.offCourtTracks === 0);

@@ -8,14 +8,14 @@ import { readFileSync } from 'node:fs';
 import { solve, inverse, hungarian, lm, rodrigues, orthonormalize, det3 } from '../../js/sports/volleyball/linalg.js';
 import { landmarks, inCourt, DRAG_K, G, NET_HEIGHT } from '../../js/sports/volleyball/court.js';
 import { propagate, trajectory, shoot, untilHeight } from '../../js/sports/volleyball/physics.js';
-import { cameraFromPose, project, imageToGround, groundSigmaOf, calibrate, homographyDLT } from '../../js/sports/volleyball/calib.js';
+import { cameraFromPose, project, imageToGround, groundSigmaOf, calibrate, homographyDLT, withGroundSigma } from '../../js/sports/volleyball/calib.js';
 import { simulateMatch, simCamera, simCalibClicks, makeRng, countCrossings, CAMERAS, IDS_8_2 } from '../../js/sports/volleyball/sim.js';
 import { trackPlayers, measurementOf, playersAt, trackAt } from '../../js/sports/volleyball/tracker.js';
 import { solveBall, fitSegment, linearBallistic, CONF_RULES, staticCandidates } from '../../js/sports/volleyball/ball.js';
-import { buildEvents } from '../../js/sports/volleyball/events.js';
+import { buildEvents, reachCandidates } from '../../js/sports/volleyball/events.js';
 import { analyzeVolleyball, sanitizeFrames } from '../../js/sports/volleyball/session.js';
 import { RELABELINGS } from '../../js/sports/volleyball/court.js';
-import { scoreReal, REAL_DUMPS } from '../vb_real.mjs';
+import { scoreReal, REAL_DUMPS, scoreDev, DEV_CLIPS } from '../vb_real.mjs';
 import { caseCalib, caseTracking, caseMatch, estimatedCamera, evalTracking, summarize } from '../vb_eval.mjs';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} 得到 ${a}，預期 ${b} ±${tol}`);
@@ -401,6 +401,19 @@ for (const camera of CAMS) {
   });
 }
 
+// 信心校準的反例（審查第 2 輪 P5）：端線種子 5 有一段近處、幾乎垂直的拋球（10 個觀測），局部共變異數給位置 σ 0.07 m，
+// 實際 3D 誤差 3.1 m、初速誤差 34%：沿視線方向的 χ² 幾乎是平的。加了深度剖面檢查（移 0.5 m 的 Δχ² < 9 就不給 high）後，
+// 這一段的 Δχ² = 0.2 → low；其他 high 段最小 Δχ² 17.8（種子 1、3、5 量的）。
+test('信心校準（端線種子 5）：high 段都在保證內、深度剖面平的段不會是 high', () => {
+  const r = caseMatch(5, 'endline', { rallies: 20 });
+  const hi = r.ball.segs.filter(s => s.conf === 'high' && s.trueFrac >= 0.8);
+  assert.ok(hi.length >= 20, `high ${hi.length} 段`);
+  const bad = hi.filter(s => s.v0Err >= 0.10 || s.rmse3d >= 0.35);
+  assert.equal(bad.length, 0, `high 但誤差超標：${JSON.stringify(bad.map(s => [s.type, s.nObs, s.v0Err.toFixed(3), s.rmse3d.toFixed(3)]))}`);
+  const segs = r.res.ball.segments;
+  assert.ok(segs.filter(s => s.confidence === 'high').every(s => s.depthDchi2 >= CONF_RULES.profileHigh));
+});
+
 // 驗收：阻力模型。同一組觀測（每個輸出的段）分別用含阻力與不含阻力重擬合，比較起點球速誤差。
 // 用中位數比較：不含阻力的擬合在少數段會發散（端線最差到 10⁵ 倍），平均值沒有意義。實測（中位數／p90）見 vb_report。
 for (const camera of CAMS) {
@@ -642,16 +655,18 @@ test('追蹤：補空檔把片段接起來（片段變少），而且不因此�
   assert.ok(crossing(onAll) <= crossing(offAll), `跨網追蹤：補 ${crossing(onAll)}、不補 ${crossing(offAll)}`);
 });
 
-// 實拍回歸（審查 S1／S2）：tekma 片段，一個進行中的回合、沒有發球、球沒落地（衍生資料與授權見 tests/fixtures/volleyball/README.md）。
-// 實測（兩份偵測結果）：回合 1、發球 0、位置不合理 0、可見追蹤 17、場外 0、覆蓋 0.89、多出事件 1；
+// 實拍回歸：tekma 片段，B 隊在 1.5 s 發球、之後是同一個回合到影片結束、球沒落地（衍生資料與授權見 tests/fixtures/volleyball/README.md）。
+// 標註第 2 版（tekma_truth.json）：逐格看全畫面重做。第 1 版只看球的特寫，把開頭的發球標成「回合進行中」、好幾個觸球的隊伍標反，
+// 前兩輪依第 1 版算的「隊伍正確 5–7/14」「發球數 = 0」都不可信，已作廢。
+// 實測（兩份偵測結果，標註第 2 版）：回合 1、發球 1（B，正確）、位置不合理 0、可見追蹤 17、場外 0、覆蓋 0.89、多出事件 1；
+// 觸球召回（high+med）17/21 與 16/21、隊伍正確 16/19 與 15/18、類型正確 15/19 與 12/18。
 // 可見追蹤 17 而不是 16：補空檔拒絕會造成明顯跨網的配對（拿掉這條規則是 15 條，但其中幾條追蹤跨網，身分是錯的）。
-// 觸球召回（high+med）14/21 與 13/21、隊伍正確 5/14 與 4/13。
 const realCache = new Map();
 const real = (n) => { if (!realCache.has(n)) realCache.set(n, scoreReal(n)); return realCache.get(n); };
 for (const n of REAL_DUMPS) {
-  test(`實拍回歸（${n}）：一個回合、沒有發球、事件位置合理、追蹤不破碎`, () => {
+  test(`實拍回歸（${n}）：一個回合、開頭的 B 隊發球有找到而且只有這一個發球、事件位置合理、追蹤不破碎`, () => {
     const r = real(n);
-    assert.equal(r.rallies, 1); assert.equal(r.serves, 0);
+    assert.equal(r.rallies, 1); assert.equal(r.serves, 1); assert.ok(r.serveOk, '發球的時間或隊伍不對');
     assert.equal(r.implausible, 0);
     // 回歸下限（現況）：可見追蹤 ≤ 18（實測 17）；目標 ≤ 16 見下面的 TODO
     assert.ok(r.visibleTracks <= 18, `可見追蹤 ${r.visibleTracks}`);
@@ -659,13 +674,119 @@ for (const n of REAL_DUMPS) {
     assert.ok(r.coverage >= 0.85, `覆蓋 ${r.coverage}`);
     assert.ok(r.extra <= 4, `多出事件 ${r.extra}`);
     assert.ok(r.res.ball.staticCandidates > 0 || r.res.quality.staticCandidates > 0, '核心的靜止點過濾仍在作用（(1192,336) 附近的漂移點）');
-    // 回歸下限（現況，不是目標）：召回 high+med ≥ 13/21
-    assert.ok(r.recallHM >= 13, `召回 ${r.recallHM}/${r.nHM}`);
+    // 回歸下限（現況，不是目標）：召回 high+med ≥ 15/21、隊伍正確 ≥ 80%、類型正確 ≥ 60%
+    assert.ok(r.recallHM >= 15, `召回 ${r.recallHM}/${r.nHM}`);
+    assert.ok(r.sideOk >= 0.8 * r.sideN, `隊伍 ${r.sideOk}/${r.sideN}`);
+    assert.ok(r.typeOk >= 0.6 * r.typeN, `類型 ${r.typeOk}/${r.typeN}`);
   });
-  test(`實拍目標（${n}）：觸球召回 high+med ≥ 17/21、隊伍正確 ≥ 80%、可見追蹤 ≤ 16`, { todo: '未達標：召回 13–14/21、隊伍 4–5/13–14、可見追蹤 17；見報告' }, () => {
+  test(`實拍目標（${n}）：觸球召回 high+med ≥ 17/21、隊伍正確 ≥ 80%、可見追蹤 ≤ 16`, { todo: '未達標：可見追蹤 17；第二份偵測結果的召回 16/21；見報告' }, () => {
     const r = real(n);
     assert.ok(r.visibleTracks <= 16, `可見追蹤 ${r.visibleTracks}`);
     assert.ok(r.recallHM >= 17, `召回 ${r.recallHM}/${r.nHM}`);
     assert.ok(r.sideOk >= 0.8 * r.sideN, `隊伍 ${r.sideOk}/${r.sideN}`);
   });
 }
+
+// ---------------------------------------------------------------- 審查第 2 輪
+
+test('可觸及候選：視線經過球員可觸及範圍才是候選；擬合深度只在可信時（下限小）有作用', () => {
+  const cam = withGroundSigma(cameraFromPose({ position: [-16, 0, 3], lookAt: [0, 0, 1] }));
+  const pl = [{ id: 1, team: 'A', x: -4, y: 1 }, { id: 2, team: 'B', x: 4, y: -2 }];
+  const uv = project(cam, [-4, 1.3, 2.5]);
+  const cs = reachCandidates(cam, uv, pl);
+  assert.equal(cs[0].id, 1);
+  assert.ok(cs[0].miss < 0.4 && Math.abs(cs[0].z - 2.5) < 0.3, JSON.stringify(cs[0]));
+  assert.ok(!cs.some(c => c.id === 2), '視線離 B 球員 3 m：不是候選');
+  // 側向偏 2 m：沒有候選
+  assert.equal(reachCandidates(cam, project(cam, [-4, 3.3, 2.5]), pl).length, 0);
+  // 太高（視線在他那裡 5 m 高）：不是候選
+  assert.equal(reachCandidates(cam, project(cam, [-4, 1, 5.5]), pl).filter(c => c.id === 1).length, 0);
+  // 擬合深度：擬合點在 9 m 外，下限 0.3 m（深度可信）→ 分數幾乎是 0；下限 5 m（深度不可信）→ 幾乎不受影響
+  const far = { p: [5, 1.3, 2.5], sigmaP: [0.1, 0.1, 0.1] };
+  const tight = reachCandidates(cam, uv, pl, {}, { ...far, floor: 0.3 }).find(c => c.id === 1);
+  const loose = reachCandidates(cam, uv, pl, {}, { ...far, floor: 5 }).find(c => c.id === 1);
+  assert.ok(!tight || tight.score < 0.01, `深度可信時應排除：${tight && tight.score}`);
+  assert.ok(loose && loose.score > 0.1 && loose.score > 0.1 * cs[0].score, `深度不可信時應保留：${loose && loose.score}`);
+});
+
+// 短片段（同一場比賽，各從發球前 2–5 s 開始；沒有 _v2 的是舊版觀測層的偵測結果，_v2 是最終版觀測層）：
+// 發球要找到、隊伍要對，不能多出發球前拿球的「回合」，得分方要對。這些片段在調整規則時用過，不是盲測。
+// 標註第 2 版：serve.t 是擊球的時刻（第 1 版標的是拋球）。
+// 實測：8 份裡 7 份找到發球（時間差 ≤ 0.04 s）且隊伍正確；有接發球的 6 份裡找到 4 份（r2_v2、r3_v2 沒找到）；8 份的得分方都正確。
+// 已知沒過的一份（tekma_r3_v2）：發球那段飛行的球完全沒被偵測到，核心看不到發球，把回合標成「進行中」，見下面的 TODO。
+const SERVE_UNSEEN = new Set(['tekma_r3_v2']);
+for (const n of DEV_CLIPS) {
+  test(`實拍短片段（${n}）：${SERVE_UNSEEN.has(n) ? '只有一個回合、沒有假發球、得分方正確' : '找到發球（±0.35 s）而且隊伍正確、只有一個回合、沒有多的發球、得分方正確'}`, () => {
+    const r = scoreDev(n);
+    console.log(`# ${n}：${r.events.join(' ')}`);
+    assert.equal(r.rallies, 1, `回合數 ${r.rallies}（發球前拿球、拍球不是回合）`);
+    if (SERVE_UNSEEN.has(n)) assert.equal(r.serves, 0);
+    else {
+      assert.ok(r.serveFound, `沒找到發球：${r.events.join(' ')}`);
+      assert.ok(r.serveTeamOk, '發球隊伍錯');
+      assert.equal(r.serves, 1);
+    }
+    if (r.winnerTruth) assert.equal(r.winner, r.winnerTruth, '得分方');
+    if (r.extra != null) assert.equal(r.extra, 0, `多出的事件：${r.events.join(' ')}`);
+  });
+}
+test('實拍短片段目標：發球那段飛行沒被偵測到時（tekma_r3_v2）仍然找到發球', { todo: '未達標：沒有球的觀測就沒有發球事件；要靠觀測層補偵測或使用者手動補點' }, () => {
+  const r = scoreDev('tekma_r3_v2');
+  assert.ok(r.serveFound && r.serveTeamOk, r.events.join(' '));
+});
+test('實拍短片段目標：有接發球的 6 份都找到接發球', { todo: '未達標：tekma_r2_v2、tekma_r3_v2 沒找到（那裡沒有球段，或時間差超過 0.4 s）' }, () => {
+  for (const n of DEV_CLIPS) { const r = scoreDev(n); if (r.hasReception) assert.ok(r.receiveFound && r.receiveTeamOk, `${n}：${r.events.join(' ')}`); }
+});
+
+test('發球（模擬，種子 1）：真值發球以正確隊伍標成發球的比例 ≥ 90%，假發球 ≤ 1', () => {
+  // 實測（種子 1–2）：端線 19/20、18/20（假 0、2），側面 20/20、19/20（假 0、0）
+  for (const camera of CAMS) {
+    const r = match(camera);
+    const ts = r.truth.contacts.filter(c => c.type === 'serve');
+    const hit = ts.filter(s => r.res.events.some(e => e.type === 'serve' && Math.abs(e.t - s.t) < 0.2 && e.team === s.team)).length;
+    const fake = r.res.events.filter(e => e.type === 'serve' && !ts.some(s => Math.abs(e.t - s.t) < 0.2)).length;
+    assert.ok(hit >= 0.9 * ts.length, `${camera} 發球 ${hit}/${ts.length}`);
+    assert.ok(fake <= 1, `${camera} 假發球 ${fake}`);
+  }
+});
+
+test('物理上不可能的值輸出 null（不夾值）：觸球高度 < 0 或 > 3.9 m → height null、信心 low；標誌桿內過網低於網頂 → clearance null', () => {
+  const cases = [...REAL_DUMPS.map(n => real(n).res), ...CAMS.map(c => match(c).res)];
+  let nNullH = 0, nNullC = 0;
+  for (const res of cases) {
+    for (const e of res.events) {
+      if (e.height == null) { nNullH++; assert.equal(e.confidence, 'low'); assert.equal(e.implausible, true); }
+      else assert.ok(e.height >= 0 && e.height <= 3.9, `高度 ${e.height}`);
+    }
+    for (const c of res.ball.crossings) {
+      if (c.clearance == null) { nNullC++; assert.ok(c.implausible); }
+      else if (!c.outsideAntenna) assert.ok(c.clearance >= 0, `過網高度 ${c.clearance}`);
+    }
+    for (const x of res.stats.ball.netCrossings) if (x.clearance == null) assert.equal(x.confidence, 'low');
+    for (const p of res.stats.players) for (const h of p.contactHeights) assert.ok(Number.isFinite(h) && h >= 0);
+  }
+  // 這些資料裡確實有不合理的值（實拍 26.90 s 的觸球高度 −0.17 m、模擬端線的過網），測試才有意義
+  assert.ok(nNullH >= 1 && nNullC >= 1, `null 高度 ${nNullH}、null 過網 ${nNullC}`);
+});
+
+test('typeAuto：沒有修正時 type 一律等於 typeAuto；改類型只改那一個事件的 type', () => {
+  for (const res of [...REAL_DUMPS.map(n => real(n).res), ...CAMS.map(c => match(c).res)]) {
+    assert.ok(res.events.every(e => e.type === e.typeAuto), res.events.filter(e => e.type !== e.typeAuto).map(e => `${e.t}:${e.type}/${e.typeAuto}`).join(' '));
+  }
+  const r = match('side');
+  const ev = r.res.events.find(e => e.type === 'set');
+  const res2 = analyzeVolleyball(r.raw, r.cam, { labels: { [ev.key]: 'attack' } });
+  const diff = res2.events.filter(e => e.type !== e.typeAuto);
+  assert.equal(diff.length, 1); assert.equal(diff[0].key, ev.key); assert.equal(diff[0].typeAuto, 'set');
+});
+
+test('實拍：每隊任何時刻最多 6 條可見追蹤', () => {
+  for (const n of REAL_DUMPS) {
+    const res = real(n).res;
+    const t0 = Math.min(...res.tracks.map(t => t.start)), t1 = Math.max(...res.tracks.map(t => t.end));
+    for (let t = t0; t <= t1; t += 0.05) for (const team of ['A', 'B']) {
+      const k = res.tracks.filter(tr => tr.visible && tr.team === team && trackAt(tr, t, 0)).length;
+      assert.ok(k <= 6, `${n} ${team} 在 ${t.toFixed(2)} s 有 ${k} 條`);
+    }
+  }
+});

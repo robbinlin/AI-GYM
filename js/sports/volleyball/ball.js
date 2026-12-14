@@ -19,7 +19,13 @@ export const BALL_DEFAULTS = {
   priorHLong: 1.5,       // 長段起點的水平先驗（m）：資料通常已經把深度定住，先驗只在深度很不準時起作用
   reachSigma: 0.05,      // 觸球點高度必須在 0–REACH_MAX（越界的懲罰，m）
   bridgeGap: 1.6,        // 球飛出畫面（上緣或兩側）又回來：間隔在這個秒數內就試著當成同一條彈道
+  bridgeBack: 3,         // 接回時往回找幾段（中間夾的段在球飛出畫面的時段裡，不是球）
   bodyReject: true,
+  endContacts: true,     // 鏈的終點在球員手邊（之後球不見了）記成 kind 'end' 的觸球
+  endGap: 0.4,           // ……之後這麼多秒內沒有新的飛行開始（s）
+  endMinAir: 0.25,       // ……外推到落地還要這麼久以上（s；不然是落地）
+  endFrameMargin: 0.03,  // ……最後看到的位置離畫面邊緣至少這個比例（不然是飛出畫面）
+  endClipMargin: 0.4,    // ……離影片結束至少這麼久（s）
   junctionInit: true,    // 聯合精修前，用較長鄰段的接點位置重設短段的初值      // 丟掉黏在人框上一起移動的低信心段
   kRange: [0.6, 1.5],    // 阻力係數的不確定範圍（倍數）：球速的不確定度要包含阻力模型誤差
   manualWeight: 3,       // 使用者點的球位置，雜訊是自動候選點的 1/3
@@ -444,7 +450,27 @@ function segmentUncertainty(seg, cov, cam, extraRel = 0) {
   return { sigmaPos: Math.hypot(sigmaPos, extraRel * 10), sigmaDepth, relSpeed: Math.hypot(relSpeed, extraRel), relSpeedData: relSpeed, speed0: s0 };
 }
 
-export const CONF_RULES = { highRel: 0.04, highPos: 0.10, highObs: 10, medRel: 0.10, medPos: 0.30, chi2Max: 2.5, dragRelMax: 0.10 };
+export const CONF_RULES = { highRel: 0.04, highPos: 0.10, highObs: 10, medRel: 0.10, medPos: 0.30, chi2Max: 2.5, dragRelMax: 0.10, profileDepth: 0.5, profileHigh: 9, profileLow: 1 };
+
+/**
+ * 深度剖面：把段中間時刻的球沿視線前後移 profileDepth（m）、其他參數重擬合（只用像素觀測，不含先驗），
+ * 回傳兩側 χ² 增加量的較小值。局部共變異數若正確（σ ≤ highPos），移 5σ 時 Δχ² 應遠大於 profileHigh。
+ */
+function depthProfileDchi2(s, cam, pxSigma) {
+  const f = s.fit, C = cam.C, R = CONF_RULES;
+  const obs = s.obs.map(o => ({ t: o.t, u: o.u, v: o.v, w: 1 / pxSigma }));
+  const base = refineBallistic(obs, cam, f.tref, { p: f.p, v: f.v }, f.k);
+  const X = base.p, d0 = Math.hypot(X[0] - C[0], X[1] - C[1], X[2] - C[2]);
+  let best = Infinity;
+  for (const del of [R.profileDepth, -R.profileDepth]) {
+    const sc = (d0 + del) / d0;
+    const init = { p: X.map((x, i) => C[i] + sc * (x - C[i])), v: base.v.map(v => v * sc) };
+    const pin = (p) => [(Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) - (d0 + del)) / 0.005];
+    const g = refineBallistic(obs, cam, f.tref, init, f.k, pin);
+    best = Math.min(best, g.chi2 - base.chi2);
+  }
+  return Number.isFinite(best) ? best : 0;
+}
 
 function confidenceOf(u, seg, P) {
   const R = CONF_RULES;
@@ -484,6 +510,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
   const P = { ...BALL_DEFAULTS, ...(ctx.pxSigma ? { pxSigma: ctx.pxSigma } : {}), ...params };
   P.width = ctx.width || cam.width || 1280; P.height = ctx.height || cam.height || 720;
   P.clipStart = ctx.clipStart ?? (frames.length ? frames[0].t : 0);
+  P.clipEnd = ctx.clipEnd ?? (frames.length ? frames[frames.length - 1].t : 0);
   const fps = ctx.fps || estimateFps(frames);
   const netH = ctx.netHeight ?? NET_HEIGHT.men;
   const playersAt = ctx.playersAt || (() => []);
@@ -567,6 +594,13 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
       if (u.relSpeedNoPrior != null) u.relSpeedNoPrior = Math.hypot(u.relSpeedNoPrior, dr.rel);
       s.unc = u;
       s.confidence = confidenceOf(u, s, P);
+      // high 還要通過深度剖面檢查：共變異數只看局部曲率，沿視線方向的 χ² 若很平（例如近處幾乎垂直的拋球），
+      // 局部 σ 會嚴重低估（實例：端線種子 5 拋球，σ 0.07 m、實際誤差 3 m、深度移 0.5 m 時 Δχ² 只有 0.2）
+      if (s.confidence === 'high') {
+        u.depthDchi2 = depthProfileDchi2(s, cam, P.pxSigma);
+        if (u.depthDchi2 < CONF_RULES.profileLow) s.confidence = 'low';
+        else if (u.depthDchi2 < CONF_RULES.profileHigh) s.confidence = 'medium';
+      }
     }
     return chs;
   };
@@ -577,7 +611,8 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     // 使用者手動合併／切開的段不丟（照使用者的意思保留，信心等級會反映擬合得好不好）
     for (const s of ch) if (!saneSegment(s) && !s.manualMerge && !s.manualSplit) bad.add(s);
     const manual = ch.some(s => s.manualMerge || s.manualSplit || s.obs.some(o => o.c.manual));
-    if (!manual && ch.every(s => s.confidence === 'low') && ch.reduce((a, s) => a + s.obs.length, 0) < 20) for (const s of ch) bad.add(s);
+    // 接回畫面外的段（飛出上緣又回來、前後兩段在同一條彈道上）本身就是真球的強證據，不算孤立的假段
+    if (!manual && !ch.some(s => s.bridged) && ch.every(s => s.confidence === 'low') && ch.reduce((a, s) => a + s.obs.length, 0) < 20) for (const s of ch) bad.add(s);
     // 黏在某個人身上（頭、手、膝蓋）一起移動的低信心段：真球會相對於人移動
     if (!manual && P.bodyReject) for (const s of ch) if (s.confidence === 'low' && bodyLike(s, personFrames)) bad.add(s);
   }
@@ -610,6 +645,29 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     const E = evalSeg(s, tl);
     const hit = untilHeight(E.p, E.v, BALL_R, 2.0, s.fit.k);
     if (hit) landings.push(makeLanding({ key: s.key, t: tl + hit.t, p: hit.p, v: hit.v, extrapolated: hit.t, seg: s }));
+  }
+  // 鏈的終點：球在畫面中間、還在半空、視線上有球員碰得到的地方不見了，之後 endGap 秒內也沒有新的飛行接上
+  // → 多半是被那位球員碰到後沒再偵測到（被身體擋住、飛出畫面上緣）。記成 kind 'end' 的觸球（沒有 vOut），
+  // 要不要當成事件由事件層依可觸及證據決定。實拍（端線低機位）漏掉的觸球大多是這一種。
+  if (P.endContacts) {
+    const starts = chains.map(ch => ch[0].tStart);
+    const mu = P.endFrameMargin * (P.width || 0), mv = P.endFrameMargin * (P.height || 0);
+    for (const ch of chains) {
+      const s = ch[ch.length - 1], oL = s.obs[s.obs.length - 1], tl = oL.t;
+      const why = (r) => { if (P.debugEnd) P.debugEnd.push({ t: tl, key: s.key, uv: [oL.u, oL.v], why: r }); };
+      if (P.clipEnd - tl < P.endClipMargin) { why('clipEnd'); continue; }                       // 影片結束，不是球不見
+      if (P.width && !(oL.u > mu && oL.u < P.width - mu && oL.v > mv && oL.v < P.height - mv)) { why('frame'); continue; }   // 飛出畫面
+      if (starts.some(t => t !== ch[0].tStart && t > tl - 0.05 && t - tl < P.endGap)) { why('nextStart'); continue; }        // 接著就有新的飛行：那一段的起點就是這次觸球
+      const E = evalSeg(s, tl);
+      const hit = untilHeight(E.p, E.v, BALL_R, 2.0, s.fit.k);
+      // 快落地了：多半是落地；但低手救球也長這樣，所以還是記下來（nearFloor），事件層看「之後球還在玩」才用
+      const nearFloor = !!hit && hit.t < P.endMinAir;
+      const pl = playersAt(tl);
+      if (!pl || !pl.length || !rayAnchor(cam, [oL.u, oL.v], pl)) { why('noPlayer'); continue; }
+      why(nearFloor ? 'ok nearFloor' : 'ok');
+      contacts.push(makeContact({ key: `e${s.key}`, t: tl, p: E.p, vIn: E.v, vOut: null, kind: 'end', segIn: s, segOut: null, sigmaP: posSigmaAt(s, tl), nearFloor, landT: hit ? tl + hit.t : tl }, playersAt));
+    }
+    contacts.sort((a, b) => a.t - b.t);
   }
   // 觸球裡「落在地上」的（球碰地反彈）轉成落地
   for (let i = contacts.length - 1; i >= 0; i--) {
@@ -1047,22 +1105,23 @@ function bridgeOutOfFrame(segs, cam, P) {
   const out = [];
   const outside = (s, t) => { const uv = project(cam, evalSegFit(s.fit, t).p); return !uv || uv[0] < -5 || uv[0] > P.width + 5 || uv[1] < -5 || uv[1] > P.height + 5; };
   for (const s of segs) {
-    const prev = out[out.length - 1];
-    if (prev) {
+    let done = false;
+    // 往回找（最多 bridgeBack 段）：中間夾著的段若在「球在畫面外」的時段裡卻在畫面內，就不是球（同一時間只有一顆球），接起來時一併丟掉
+    for (let back = 1; back <= Math.min(P.bridgeBack, out.length) && !done; back++) {
+      const prev = out[out.length - back];
       const ta = prev.obs[prev.obs.length - 1].t, tb = s.obs[0].t, gap = tb - ta;
-      if (gap > 0.08 && gap <= P.bridgeGap) {
-        const tm = (ta + tb) / 2;
-        if (outside(prev, tm) || outside(s, tm)) {
-          const obs = [...prev.obs, ...s.obs];
-          const fit = fitSegment(obs, cam, P.k);
-          if (fit && fit.rmsPx < 2.2 * P.pxSigma && maxRes(fit, obs) < 5 * P.pxSigma && plausible(fit, obs, cam) && outside({ fit }, tm)) {
-            out[out.length - 1] = { obs, fit, bridged: true };
-            continue;
-          }
-        }
-      }
+      if (!(gap > 0.08 && gap <= P.bridgeGap)) continue;
+      const tm = (ta + tb) / 2;
+      if (!(outside(prev, tm) || outside(s, tm))) continue;
+      const obs = [...prev.obs, ...s.obs];
+      const fit = fitSegment(obs, cam, P.k);
+      if (!(fit && fit.rmsPx < 2.2 * P.pxSigma && maxRes(fit, obs) < 5 * P.pxSigma && plausible(fit, obs, cam) && outside({ fit }, tm))) continue;
+      const between = out.slice(out.length - back + 1);
+      if (!between.every(b => b.obs.every(o => outside({ fit }, o.t)))) continue;
+      out.splice(out.length - back, back, { obs, fit, bridged: true });
+      done = true;
     }
-    out.push(s);
+    if (!done) out.push(s);
   }
   return out;
 }
@@ -1124,7 +1183,11 @@ function netCrossings(s, netH) {
     if ((P[i - 1][0] < 0) === (P[i][0] < 0)) continue;
     const a = P[i - 1][0] / (P[i - 1][0] - P[i][0]);
     const y = P[i - 1][1] + a * (P[i][1] - P[i - 1][1]), z = P[i - 1][2] + a * (P[i][2] - P[i - 1][2]);
-    out.push({ t: ts[i - 1] + a * (ts[i] - ts[i - 1]), y, z, clearance: z - BALL_R - netH, outsideAntenna: Math.abs(y) > HALF_WID, toward: P[i][0] > 0 ? 'B' : 'A', segKey: s.key });
+    // 過網高度：球的下緣減網頂。在標誌桿之間過網卻低於網頂（負值）物理上不可能（會打到網），
+    // 表示這段的深度擬合錯了：輸出 null 並標 implausible，不夾成 0 也不輸出負數
+    const cl = z - BALL_R - netH, outsideAntenna = Math.abs(y) > HALF_WID;
+    const implausible = !outsideAntenna && cl < 0;
+    out.push({ t: ts[i - 1] + a * (ts[i] - ts[i - 1]), y, z, clearance: implausible ? null : cl, implausible, outsideAntenna, toward: P[i][0] > 0 ? 'B' : 'A', segKey: s.key });
   }
   return out;
 }
@@ -1136,12 +1199,12 @@ function publicSegment(s) {
     speed0: s.unc.speed0, sigmaPosNoPrior: s.unc.sigmaPosNoPrior ?? null, prior: s.prior ? { start: s.prior.start?.playerId ?? null, end: s.prior.end?.kind ?? null } : null,
     obs: s.obs.map(o => ({ f: o.c.f, i: o.c.i, t: o.t, u: o.u, v: o.v, r: o.c.r ?? null, manual: o.c.manual })),
     manual: !!(s.manualSplit || s.manualMerge),
-    entry: !!s.entry, bridged: !!s.bridged, relSpeedDrag: s.unc.relSpeedDrag, speedRangeK: s.unc.speedRangeK,
+    entry: !!s.entry, bridged: !!s.bridged, relSpeedDrag: s.unc.relSpeedDrag, speedRangeK: s.unc.speedRangeK, depthDchi2: s.unc.depthDchi2 ?? null,
   };
 }
 function publicContact(c) {
   const conf = (s) => (s ? s.confidence : null);
-  return { key: c.key, t: c.t, p: c.p, sigmaP: c.sigmaP, vIn: c.vIn, vOut: c.vOut, kind: c.kind, player: c.player, playerTeam: c.playerTeam, playerDist: c.playerDist, confIn: conf(c.segIn), confOut: conf(c.segOut), segIn: c.segIn ? c.segIn.key : null, segOut: c.segOut ? c.segOut.key : null };
+  return { key: c.key, t: c.t, p: c.p, sigmaP: c.sigmaP, vIn: c.vIn, vOut: c.vOut, kind: c.kind, player: c.player, playerTeam: c.playerTeam, playerDist: c.playerDist, confIn: conf(c.segIn), confOut: conf(c.segOut), segIn: c.segIn ? c.segIn.key : null, segOut: c.segOut ? c.segOut.key : null, ...(c.kind === 'end' ? { nearFloor: !!c.nearFloor, landT: c.landT } : {}) };
 }
 
 /** 在擬合的段上取時刻 t 的狀態（給統計與 viewer）。 */

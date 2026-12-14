@@ -495,6 +495,23 @@ export function trackAt(tr, t, pad = 0) {
 }
 
 /** 時刻 t 所有可見追蹤的位置：[{ id, team, x, y }]。 */
+/**
+ * 事件證據用的球員：可見的追蹤，再加上「只因為大部分時間在場外而隱藏」的追蹤此刻在場內或發球區
+ * （|x| ≤ 13 m、|y| ≤ 5 m）的那一刻：短片段裡發球員多半在端線後，會被當成場外人員隱藏，
+ * 但他就是發球的人。這些不會變成可見的追蹤，只在判斷觸球者與發球時當候選。隊伍依此刻在哪一側。
+ */
+export const SERVICE_ZONE = { xMax: 13, yMax: 5 };
+export function evidencePlayersAt(tracks, t, pad = 0.3) {
+  const out = playersAt(tracks, t, pad);
+  for (const tr of tracks) {
+    if (tr.visible || !tr.offCourt || tr.short || tr.extra || tr.hidden) continue;
+    const p = trackAt(tr, t, pad);
+    if (!p) continue;
+    if (Math.abs(p[0]) <= SERVICE_ZONE.xMax && Math.abs(p[1]) <= SERVICE_ZONE.yMax) out.push({ id: tr.id, team: p[0] < 0 ? 'A' : 'B', x: p[0], y: p[1], serviceZone: true });
+  }
+  return out;
+}
+
 export function playersAt(tracks, t, pad = 0.3) {
   const out = [];
   for (const tr of tracks) {

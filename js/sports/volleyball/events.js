@@ -3,8 +3,9 @@
 //    球暫時沒看到（飛出畫面、偵測漏掉）不算回合結束，只有看到落地、外推落地之後球死掉、使用者強制、或影片結束才算。
 // 2. 觸球隊伍與第幾觸：整個回合一起用動態規劃（Viterbi）決定。規則：每隊最多 3 觸、換邊一定要過網、攔網不計次；
 //    證據是觸球點的位置（依深度不確定度加權）、觸球視線附近兩隊球員的距離、前後兩個觸球之間球有沒有過網。
-import { BALL_R, NET_HEIGHT, REACH_MAX, otherTeam } from './court.js';
+import { BALL_R, HALF_LEN, HALF_WID, NET_HEIGHT, REACH_MAX, otherTeam } from './court.js';
 import { project, imageRay } from './calib.js';
+import { trajectory } from './physics.js';
 
 export const EVENT_NAME = { toss: '拋球', serve: '發球', reception: '接發球', dig: '防守', receive: '接球', set: '舉球', attack: '攻擊', block: '攔網' };
 export const EVENT_TYPES = Object.keys(EVENT_NAME);
@@ -12,6 +13,7 @@ export const EVENT_TYPES = Object.keys(EVENT_NAME);
 export const EVENT_DEFAULTS = {
   blockX: 1.0,          // 攔網：離網 |x| < 1.0 m（依深度不確定度算機率）
   blockDt: 0.6,         // 攔網：對方攻擊後這麼短的時間內
+  tossHSpeedServer: 5.0, // 拋球那一下的觸球者就是端線後的發球員時，水平速度放寬到這個值（跳發的拋球往前丟）
   tossHSpeed: 3.0,      // 拋球：水平速度小於 3 m/s、往上
   serveX: 8.3,          // 發球：觸球點 |x| 大於這個值（端線附近或後方）
   deadGap: 1.5,         // 回合結束後這麼久內的觸球（撿球、反彈）不算新回合
@@ -19,14 +21,82 @@ export const EVENT_DEFAULTS = {
   longDead: 4.0,        // 外推落地後超過這麼久沒有球、而且球員幾乎停下來 → 回合結束
   slowSpeed: 1.2,       // 「球員停下來」：平均水平速度 < 這個值（m/s）
   backX: 6.5,           // 後場（|x| 大於這個值）：沒看到拋球時的發球證據之一
-  serveQuiet: 2.0,      // 沒看到拋球時，發球前球至少這麼久沒在飛（而且球員幾乎停著）
+  offCourtX: 1.5,       // 整段飛行都在端線外這麼遠（m）……
+  offCourtY: 6.5,       // ……或離中線這麼遠（m）：不算比賽中的飛行
+  blindMinFlight: 0.6,  // ……那一段飛行至少看到這麼久（s；發球飛行 0.8 s 以上，假軌跡多半很短）
+  blindLandX: 7.0,      // ……而且外推的落點離端線不超過這麼遠（m；端線低機位的深度可以差 2–3 m，所以放寬）
+  blindLandY: 4.0,      // ……離邊線不超過這麼遠（m）
+  endContacts: true,    // 用不用飛行段結尾的觸球（球在球員手邊不見了）
+  endMinScore: 0.3,     // ……視線上最可能的球員的可觸及分數至少這麼高
+  blindQuiet: 2.0,      // 發球員沒被追到時：之前要這麼久沒有比賽中的飛行，而且球員幾乎站著，才把往對方過網的第一球當發球
+  serveQuiet: 0.6,      // 發球（或拋球）前球至少這麼久沒有比賽中的飛行（發球員自己拍球、接住丟回來的球之後）
   minSigmaX: 0.15,      // 位置不確定度下限（m）
   playerSigma: 0.8,
   useImageEvidence: true,  // 隊伍證據用影像上的球位置與像素半徑（不依賴深度估計）
   radiusSigma: 0.35,    // 球的像素半徑和預期值的對數比標準差     // 觸球視線到球員的水平距離尺度（m）
+  teamEvidence: 'reach',   // 隊伍的球員證據：'reach'（可觸及候選，見 reachCandidates）、'image'（影像上落在球員範圍內＋半徑）、'ray'
+  posWeight: 1,         // 觸球點位置（擬合深度）證據的權重（teamEvidence 不是 'reach' 時）
+  posMix: 0.1,          // 'reach'：沒有候選球員時，退回觸球點在哪一側的權重
+  serverMinScore: 0.3,  // 發球員：最可能的觸球者的可觸及分數至少這麼高
+  serveCrossMax: 2.5,   // 發球後這麼多秒內要往對方過網
+  serveMinVx: 4,        // 球在過網前就看不到時，外推要用的最小水平速度（m/s）
+  reach: {},            // reachCandidates 的參數覆寫
+  depthFloorScale: 1.48, // 深度不確定度下限＝觸球點與可觸及候選距離的中位數 × 這個值
+  depthFloorMin: 0.3,   // ……至少這麼大（m）
+  depthCheckMin: 6,
+  preServeGap: 4.0,     // 發球前這麼多秒內、沒看到發球的短「回合」是拿球、拍球
+  minInProgressContacts: 2, // 前一回合結束後、沒看到發球的「回合」至少要有這麼多個觸球才輸出     // 至少這麼多個觸球才估，不然用 depthFloorMin
 };
 
+/**
+ * 可觸及候選球員（不依賴球的擬合深度）：觸球時刻球在影像上的像素 uv 定出一條視線；
+ * 對每位球員，取視線上離「過他腳點的鉛直線」最近的點：水平偏離 miss（側向）、該點高度 z。
+ * 高度不在 0–REACH_MAX 時，算出要沿視線水平移多遠才進入範圍（along）：
+ * 往相機方向移（球員跳起來時，腳點投影到比實際遠的地方）容忍 jumpSigma，反方向只容忍腳點誤差。
+ * 回傳依 score 由大到小排序的 [{ id, team, x, y, miss, z, along, score }]，只留 score ≥ minScore。
+ */
+export const REACH_DEFAULTS = { lateralSigma: 0.5, jumpSigma: 1.5, footPx: 8, zLo: -0.3, zHi: REACH_MAX, minScore: 0.1 };
+/**
+ * fitted（可省略）：{ p, sigmaP, floor } 球的擬合觸球點、其不確定度、深度不確定度下限（m）。有給時，再乘上
+ * 「候選點和擬合點的水平距離」的權重，σ = max(0.3, 擬合的不確定度, floor)：
+ * 深度擬合得好時它主導，深度不準時（floor 大）退回只看可觸及。
+ */
+export function reachCandidates(cam, uv, players, params = {}, fitted = null) {
+  const R = { ...REACH_DEFAULTS, ...params };
+  if (!cam || !uv || !players || !players.length) return [];
+  const { origin: o, dir: d } = imageRay(cam, uv[0], uv[1]);
+  const hh = d[0] * d[0] + d[1] * d[1];
+  if (!(hh > 1e-9)) return [];
+  const hn = Math.sqrt(hh);
+  const out = [];
+  for (const p of players) {
+    const s = ((p.x - o[0]) * d[0] + (p.y - o[1]) * d[1]) / hh;
+    if (!(s > 0)) continue;
+    const q = [o[0] + s * d[0], o[1] + s * d[1], o[2] + s * d[2]];
+    const miss = Math.hypot(q[0] - p.x, q[1] - p.y);
+    // 高度超出範圍：沿視線要移多少水平距離（正值＝遠離相機）
+    let along = 0;
+    if (Math.abs(d[2]) > 1e-9) {
+      const zt = q[2] < R.zLo ? R.zLo : q[2] > R.zHi ? R.zHi : q[2];
+      along = (zt - q[2]) / d[2] * hn;
+    } else if (q[2] < R.zLo || q[2] > R.zHi) continue;
+    const gs = cam.groundSigma ? cam.groundSigma(p.x, p.y).major : 0.05;
+    const sa = along < 0 ? Math.hypot(R.jumpSigma, R.footPx * gs) : Math.max(0.5, R.footPx * gs);
+    let score = Math.exp(-(miss * miss) / (2 * R.lateralSigma ** 2) - (along * along) / (2 * sa * sa));
+    if (fitted && fitted.p) {
+      const dd = Math.hypot(q[0] - fitted.p[0], q[1] - fitted.p[1]);
+      const sp = fitted.sigmaP ? Math.hypot(fitted.sigmaP[0], fitted.sigmaP[1]) : 1;
+      const sd = Math.max(0.3, sp, fitted.floor || 0);
+      score *= Math.exp(-(dd * dd) / (2 * sd * sd));
+    }
+    // 隊伍用追蹤的標籤（顏色直方圖＋大部分時間在哪一側）；試過「以此刻在哪一側為準」，實拍變差（併框、遮擋讓遠側球員的腳點落到近側）
+    if (score >= R.minScore) out.push({ id: p.id, team: p.team, x: p.x, y: p.y, miss, z: q[2], along, score });
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+
 const LOG0 = -1e9;
+const HEIGHT_MIN = 0;   // 觸球時球心高度下限（m）
 const lg = (p) => (p > 0 ? Math.log(p) : LOG0);
 // 標準常態累積分佈（Abramowitz–Stegun 7.1.26）
 function Phi(z) {
@@ -47,52 +117,213 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   const playersAt = ctx.playersAt || null;
   const forced = (opts.rallyEnds || []).map(e => (typeof e === 'number' ? { t: e } : e)).filter(e => Number.isFinite(e.t)).sort((a, b) => a.t - b.t);
   const segBy = new Map((ball.segments || []).map(s => [s.key, s]));
-  const sx = (c) => Math.max(P.minSigmaX, c.sigmaP ? c.sigmaP[0] : 0.5);
+
+  // ---- 觸球的可觸及候選球員（依影像上的球位置，不依賴擬合深度） ----
+  const contacts = ball.contacts.slice().sort((a, b) => a.t - b.t);
+  const evPlayersAt = ctx.evidencePlayersAt || playersAt;
+  const cam = ctx.cam || null;
+  const candCache = new Map();
+  const pixelOf = (c) => { const im = imageObs(c, { segBy }); return im ? [im.u, im.v] : (cam ? project(cam, c.p) : null); };
+  const candOf = (c) => {
+    if (!candCache.has(c.key)) candCache.set(c.key, cam && evPlayersAt ? reachCandidates(cam, pixelOf(c), evPlayersAt(c.t), P.reach, { p: c.p, sigmaP: c.sigmaP, floor: depthFloor }) : []);
+    return candCache.get(c.key);
+  };
+  const sideOfX = (x) => (x < 0 ? 'A' : 'B');
+  const clipStart = ctx.clipStart ?? (contacts.length ? contacts[0].t - 1 : 0);
+  // ---- 深度的可信度（整段影片一個值）----
+  // 擬合的共變異數只含像素雜訊，不含校正誤差、模型誤差、選錯局部解；實拍時觸球點沿視線常常錯好幾公尺而 σ 只有 0.1 m。
+  // 用影片本身量：每個觸球，「只看側向」最可能的觸球者和擬合觸球點的水平距離，取中位數 × depthFloorScale 當沿視線的不確定度下限。
+  // 模擬（深度準）約 0.4 m，實拍端線低機位約 1.6 m。
+  const depthFloor = (() => {
+    if (!cam || !evPlayersAt || !cam.C) return 0;
+    const ds = [];
+    for (const c of contacts) {
+      if (c.kind === 'entry' || c.kind === 'end') continue;
+      const q = reachCandidates(cam, pixelOf(c), evPlayersAt(c.t), P.reach)[0];
+      if (q) ds.push(Math.hypot(q.x - c.p[0], q.y - c.p[1]));
+    }
+    if (ds.length < P.depthCheckMin) return P.depthFloorMin;
+    ds.sort((a, b) => a - b);
+    return Math.max(P.depthFloorMin, P.depthFloorScale * ds[ds.length >> 1]);
+  })();
+  // 觸球點 x 的不確定度：擬合的 σx 加上沿視線（水平）方向的深度下限在 x 上的分量
+  const sx = (c) => {
+    const s0 = c.sigmaP ? c.sigmaP[0] : 0.5;
+    let rx = 1;
+    if (cam && cam.C) { const dx = c.p[0] - cam.C[0], dy = c.p[1] - cam.C[1], n = Math.hypot(dx, dy) || 1; rx = dx / n; }
+    return Math.max(P.minSigmaX, Math.hypot(s0, depthFloor * rx));
+  };
+
+  // ---- 飛行段結尾的觸球（kind 'end'）：視線上要有可觸及分數夠高的球員才用；用了就不再把那一段外推成落地 ----
+  for (let i = contacts.length - 1; i >= 0; i--) {
+    const c = contacts[i];
+    if (c.kind !== 'end') continue;
+    const q = P.endContacts ? candOf(c)[0] : null;
+    if (!q || q.score < P.endMinScore) contacts.splice(i, 1);
+  }
+  const endSegs = new Set(contacts.filter(c => c.kind === 'end').map(c => c.segIn));
 
   // ---- 拋球與發球的證據 ----
-  const contacts = ball.contacts.slice().sort((a, b) => a.t - b.t);
+  // 發球＝回合的第一個觸球（之前 serveQuiet 秒內球沒在比賽中飛；影片開頭之前視為沒有），
+  //       觸球者站在端線後（依腳點不確定度），或是本隊離網最遠的人而且在後場，
+  //       而且之後的飛行（球的水平方向沒有折返之前）往對方過網。
+  // 觸球者用可觸及候選（腳點＋視線），不用球的擬合深度（端線機位、低相機時深度很不準）。
   const pBehind = (c) => Phi((Math.abs(c.p[0]) - P.serveX) / sx(c));
-  // 球在 t 之前 quietGap 秒內有沒有在飛（任何段覆蓋）
-  const quietBefore = (t) => !(ball.segments || []).some(s => s.tEnd > t - P.quietGap && s.tStart < t - 0.05);
-  const tossOf = new Map();   // 拋球觸球 key → 發球觸球
-  for (let i = 0; i + 1 < contacts.length; i++) {
-    const c = contacts[i], n = contacts[i + 1];
-    // 拋球的起點可以是鏈的起點，也可以是端線後的運球（球拍地後接住再拋）
-    const startOk = c.kind === 'start' || (c.kind === 'touch' && pBehind(c) > 0.5 && c.p[2] < 2.0);
-    if (!startOk || n.kind !== 'touch' || n.segIn !== c.segOut || labels[c.key] && labels[c.key] !== 'toss') continue;
-    const v = c.vOut, hs = v ? Math.hypot(v[0], v[1]) : 99;
-    const same = (c.player != null && c.player === n.player) || Math.hypot(c.p[0] - n.p[0], c.p[1] - n.p[1]) < 1.5;
-    const behind = pBehind(c) > 0.5 && pBehind(n) > 0.5 && Math.sign(c.p[0]) === Math.sign(n.p[0]);
-    // 發球一定在端線後：拋球後的那個觸球要在端線後（依深度不確定度）
-    if ((v && v[2] > 0 && n.t - c.t < 2.5 && pBehind(n) > 0.5 && ((hs < P.tossHSpeed && same) || behind)) || labels[c.key] === 'toss') tossOf.set(c.key, n);
+  // 球在 t 之前 serveQuiet 秒內有沒有「比賽中的飛行」：發球員自己拍球、拋球不算（那段的起點觸球者候選裡有他，而且沒有過網）；
+  // 從地板反彈開始的段（起點不是觸球）也不算。影片開頭之前視為沒有。
+  const startContactOf = new Map();
+  for (const c of contacts) if (c.segOut != null) startContactOf.set(c.segOut, c);
+  // 而且：之前 quietGap 秒都沒有比賽中的飛行，或球員在發球前幾乎站著（發球前兩隊站好位置；比賽中球員一直在移動）
+  const quietBefore = (t, serverId = null) => quietFor(t, serverId, P.serveQuiet) && (quietFor(t, serverId, P.quietGap) || playersSlow(Math.max(clipStart, t - 2), t));
+  const quietFor = (t, serverId, gap) => {
+    if (ball.crossings.some(x => x.t > t - gap && x.t < t - 0.05)) return false;
+    for (const s of ball.segments || []) {
+      if (!(s.tEnd > t - gap && s.tStart < t - 0.05)) continue;
+      const c0 = startContactOf.get(s.key);
+      if (!c0) continue;
+      if (offCourt(s)) continue;
+      if (serverId != null && candOf(c0).some(q => q.id === serverId && q.score >= P.serverMinScore)) continue;
+      return false;
+    }
+    return true;
+  };
+  // 整段都在場外很遠的飛行（球僮丟球、球滾在場邊）不算比賽中的飛行
+  const offCourtCache = new Map();
+  function offCourt(s) {
+    if (!offCourtCache.has(s.key)) {
+      const { P: X } = trajectory(s.p, s.v, s.tref, [s.tStart, (s.tStart + s.tEnd) / 2, s.tEnd], s.k);
+      offCourtCache.set(s.key, X.every(p => Math.abs(p[0]) > HALF_LEN + P.offCourtX || Math.abs(p[1]) > P.offCourtY));
+    }
+    return offCourtCache.get(s.key);
   }
-  const serveKeys = new Set([...tossOf.values()].map(n => n.key));
-  // 沒看到拋球時：鏈的起點在端線後、高於 1.3 m、之前球至少 quietGap 秒沒在飛、而且不是影片一開始
-  const clipStart = ctx.clipStart ?? (contacts.length ? Math.min(...contacts.map(c => c.t)) - 1 : 0);
-  for (const c of contacts) {
-    if (c.kind === 'start' && !tossOf.has(c.key) && pBehind(c) > 0.8 && c.p[2] > 1.3 && c.t - clipStart > P.quietGap + 0.25 && quietBefore(c.t)) serveKeys.add(c.key);
-    // 端線附近（深度不準）但證據夠多：球至少 serveQuiet 秒沒在飛、球員在這段時間幾乎停著、觸球點在後場而且夠高
-    else if (c.kind === 'start' && !tossOf.has(c.key) && Phi((Math.abs(c.p[0]) - P.backX) / sx(c)) > 0.5 && c.p[2] > 2.3 &&
-      c.t - clipStart > P.serveQuiet + 0.25 && !(ball.segments || []).some(s => s.tEnd > c.t - P.serveQuiet && s.tStart < c.t - 0.05) && playersSlow(c.t - P.serveQuiet, c.t)) serveKeys.add(c.key);
-    if (labels[c.key] === 'serve') serveKeys.add(c.key);
+  function serverOf(c) {
+    const cs = candOf(c);
+    // 任何一個可觸及分數夠高的候選站在端線後（依腳點不確定度），或是本隊離網最遠的人而且在後場：
+    // 低機位時視線幾乎水平，同一條視線上前後好幾個人都「碰得到」，所以不只看分數最高的那位
+    const pl = cs.length ? evPlayersAt(c.t) : [];
+    for (const b of cs) {
+      if (b.score < P.serverMinScore) break;
+      const team = sideOfX(b.x), ax = Math.abs(b.x);
+      const gs = cam.groundSigma ? cam.groundSigma(b.x, b.y).major : 0.05;
+      const behind = Phi((ax - (HALF_LEN - 0.5)) / Math.max(0.3, REACH_DEFAULTS.footPx * gs));
+      const deepest = pl.every(p => p.id === b.id || sideOfX(p.x) !== team || Math.abs(p.x) <= ax + 0.3);
+      if (behind > 0.5 || (deepest && ax > P.backX)) return { team, id: b.id, x: b.x };
+    }
+    // 沒有符合的候選（發球員沒被追到）：退回用擬合的觸球點，依深度的可信度（sx 含整段影片的深度下限）
+    if (pBehind(c) > 0.8 && c.p[2] > 1.3) return { team: sideOfX(c.p[0]), id: null, x: c.p[0] };
+    return null;
+  }
+  // c 之後的飛行（同一條鏈、球的水平方向沒有折返之前，serveCrossMax 秒內）往對方過網
+  function servedOver(c, team) {
+    const other = otherTeam(team);
+    let tStop = c.t + P.serveCrossMax;
+    for (const n of contacts) {
+      if (n.t <= c.t + 0.02) continue;
+      if (n.t >= tStop) break;
+      if (n.kind !== 'touch' || !n.vIn || !n.vOut || Math.sign(n.vIn[0]) !== Math.sign(n.vOut[0])) { tStop = n.t; break; }
+    }
+    if (ball.crossings.some(x => x.t > c.t && x.t <= tStop && x.toward === other)) return true;
+    // 球在過網前就看不到了（飛出畫面、漏偵測）：從這條鏈最後看到的狀態往前外推（不含阻力，偏保守）落地點在對方場區
+    let s = segBy.get(c.segOut), guard = 0;
+    while (s && guard++ < 10) { const nx = contacts.find(n => n.segIn === s.key && n.t < tStop); if (!nx) break; s = segBy.get(nx.segOut); }
+    if (!s || s.tEnd > tStop) return false;
+    const { P: X, V } = trajectory(s.p, s.v, s.tref, [s.tEnd], s.k);
+    const p = X[0], v = V[0], disc = v[2] * v[2] + 2 * 9.81 * Math.max(0, p[2]);
+    const tl = (v[2] + Math.sqrt(disc)) / 9.81;
+    const xl = p[0] + v[0] * tl;
+    return sideOfX(xl) === other && Math.abs(v[0]) >= P.serveMinVx;
+  }
+  // 發球員沒被追到、擬合的觸球點也不在端線後（低機位時深度很不準）時的退路：只看不依賴深度的證據——
+  // 之前 blindQuiet 秒都沒有比賽中的飛行、兩隊球員幾乎站著（發球前站好位置）、這一球接著往對方過網。
+  // 隊伍用球的水平方向（整段發球飛行的方向比單點深度可靠）。影片開頭 1 秒內量不到球員速度，不用這條退路。
+  const blindServer = (c) => {
+    const v = c.vOut;
+    if (!v || Math.abs(v[0]) < P.serveMinVx) return null;
+    return { team: v[0] > 0 ? 'A' : 'B', id: null, x: c.p[0], blind: true };
+  };
+  const blindOK = (t) => {
+    if (!quietFor(t, null, P.blindQuiet)) return false;
+    const sp = playersSpeed(Math.max(clipStart, t - 2), t);
+    return sp != null && sp < P.slowSpeed;
+  };
+  const quietOK = (t, sv) => (sv.blind ? blindOK(t) : quietBefore(t, sv.id));
+  // 退路的「往對方過網」要更嚴：真的看到過網（不只外推）、那一段飛行看得夠久、外推的落點在球場附近
+  // （假的球軌跡——場邊的東西被當成球——通常很短，而且「飛」到場外十幾公尺）
+  const overOK = (c, sv) => {
+    if (!servedOver(c, sv.team)) return false;
+    if (!sv.blind) return true;
+    const other = otherTeam(sv.team);
+    if (!ball.crossings.some(x => x.t > c.t && x.t <= c.t + P.serveCrossMax && x.toward === other)) return false;
+    const s = segBy.get(c.segOut);
+    if (!s || s.tEnd - s.tStart < P.blindMinFlight) return false;
+    const { P: X, V } = trajectory(s.p, s.v, s.tref, [s.tEnd], s.k);
+    const p = X[0], v = V[0], tl = (v[2] + Math.sqrt(v[2] * v[2] + 2 * 9.81 * Math.max(0, p[2]))) / 9.81;
+    return Math.abs(p[0] + v[0] * tl) <= HALF_LEN + P.blindLandX && Math.abs(p[1] + v[1] * tl) <= HALF_WID + P.blindLandY;
+  };
+  const tossOf = new Map();   // 拋球觸球 key → 發球觸球
+  const serveKeys = new Set(), serveTeamOf = new Map();
+  for (let i = 0; i < contacts.length; i++) {
+    const c = contacts[i];
+    const lab = labels[c.key];
+    // 先看是不是拋球：下一個觸球在同一條鏈上、球往上、水平慢（或同一人），拋球那段沒有過網，下一個觸球符合發球
+    const n = contacts[i + 1];
+    if (n && n.kind === 'touch' && n.segIn === c.segOut && (!lab || lab === 'toss')) {
+      const v = c.vOut, hs = v ? Math.hypot(v[0], v[1]) : 99;
+      // 發球員：擊球那一下的觸球者；沒找到時用拋球那一下的（同一個人拋、同一個人打，拋球時球還在他手邊，比較好認）
+      const svC = serverOf(n) ? null : serverOf(c);
+      const sv = serverOf(n) || svC || (c.kind === 'start' ? blindServer(n) : null);
+      const crossesInToss = ball.crossings.some(x => x.t > c.t && x.t < n.t);
+      const same = sv && sv.id != null && candOf(c).length && candOf(c)[0].id === sv.id;
+      if (P.debugServe && sv) P.debugServe.push({ toss: c.t, t: n.t, sv, quiet: quietOK(c.t, sv), over: servedOver(n, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
+      if (lab === 'toss' || (sv && v && v[2] > 0 && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same || (svC && hs < P.tossHSpeedServer)) && quietOK(c.t, sv) && overOK(n, sv))) {
+        tossOf.set(c.key, n); serveKeys.add(n.key); if (sv) serveTeamOf.set(n.key, sv.team);
+        continue;
+      }
+    }
+    // 拋球可以從「球回到畫面」開始（近端拋高，球從上緣出去再回來），但球回到畫面本身不會是發球
+    if (serveKeys.has(c.key) || c.kind === 'entry' || c.kind === 'end') continue;
+    if (lab === 'serve') { serveKeys.add(c.key); continue; }
+    if (lab) continue;
+    const sv = serverOf(c) || (c.kind === 'start' ? blindServer(c) : null);
+    if (P.debugServe) {
+      const dirTeam = c.vOut ? (c.vOut[0] > 0 ? 'A' : 'B') : null;
+      P.debugServe.push({ t: c.t, kind: c.kind, sv, quiet: sv ? quietOK(c.t, sv) : null, q15: quietFor(c.t, sv ? sv.id : null, 1.5), q2: quietFor(c.t, sv ? sv.id : null, 2), over: sv ? servedOver(c, sv.team) : null,
+        dirTeam, overDir: dirTeam ? servedOver(c, dirTeam) : null, speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t), speed1: playersSpeed(Math.max(clipStart, c.t - 1.2), c.t), p: c.p, vOut: c.vOut });
+    }
+    if (sv && quietOK(c.t, sv) && overOK(c, sv)) { serveKeys.add(c.key); serveTeamOf.set(c.key, sv.team); }
   }
   const isServeStart = (c) => serveKeys.has(c.key) || tossOf.has(c.key);
+
+  // 段尾觸球之後球還在不在玩（下一個觸球不是發球、離外推落地不到 longDead、球員也沒停下來；和下面「外推落地之後球還在玩」同一個判準）：
+  // 還在玩 → 是觸球，那一段外推的落地作廢；
+  // 沒在玩、而且快落地（nearFloor）→ 是落地，不是觸球；
+  // 沒在玩、球還在半空 → 觸球留著當事件（例如接發球噴掉），但外推的落地也留著（回合照舊在那裡結束）
+  for (let i = contacts.length - 1; i >= 0; i--) {
+    const c = contacts[i];
+    if (c.kind !== 'end') continue;
+    const n = contacts.slice(i + 1).find(x => x.kind !== 'entry');
+    const alive = n && !isServeStart(n) && n.t - c.landT <= P.longDead && !(n.t - c.landT > P.deadGap && playersSlow(c.landT, n.t));
+    if (alive) continue;
+    endSegs.delete(c.segIn);
+    if (c.nearFloor) contacts.splice(i, 1);
+  }
 
   // ---- 回合切分 ----
   const items = [];
   for (const c of contacts) items.push({ kind: 'contact', t: c.t, c });
-  for (const l of ball.landings) items.push({ kind: 'landing', t: l.t, l });
+  for (const l of ball.landings) if (l.bounce || !endSegs.has(l.key)) items.push({ kind: 'landing', t: l.t, l });
   for (const f of forced) items.push({ kind: 'forced', t: f.t, f });
   items.sort((a, b) => a.t - b.t || (a.kind === 'forced' ? -1 : 0));
-  function playersSlow(t0, t1) {
-    if (!playersAt || !(t1 - t0 > 1)) return false;
+  function playersSpeed(t0, t1) {
+    if (!playersAt || !(t1 - t0 > 1)) return null;
     let sum = 0, n = 0;
     for (let t = t0 + 0.5; t + 0.5 <= t1; t += 0.5) {
       const a = playersAt(t), b = playersAt(t + 0.5);
       for (const p of a) { const q = b.find(x => x.id === p.id); if (q) { sum += Math.hypot(q.x - p.x, q.y - p.y) / 0.5; n++; } }
     }
-    return n > 0 && sum / n < P.slowSpeed;
+    return n > 0 ? sum / n : null;
   }
+  function playersSlow(t0, t1) { const v = playersSpeed(t0, t1); return v != null && v < P.slowSpeed; }
   const rallies = [];
   let cur = null, lastActT = -Infinity, lastEndT = -Infinity, pending = null;
   const close = (endT, reason, landing, winnerOverride) => {
@@ -111,9 +342,10 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       continue;
     }
     const c = it.c;
-    const serve = isServeStart(c);
+    // 進行中的回合（沒看到結束）裡的發球：之前球要停夠久（longDead），或停了 quietGap 以上而且球員幾乎停著
+    const serve = isServeStart(c) && (!cur || !!pending || c.t - lastActT > P.longDead || (c.t - lastActT > P.quietGap && playersSlow(lastActT, c.t)));
     if (cur && pending) {
-      if (serve || (c.t - pending.t > P.deadGap && playersSlow(pending.t, c.t))) closePending();
+      if (serve || c.t - pending.t > P.longDead || (c.t - pending.t > P.deadGap && playersSlow(pending.t, c.t))) closePending();
       else pending = null;   // 外推落地之後球還在玩：不是落地（多半是漏了觸球）
     }
     // 正在進行的回合遇到發球（之前球有一段時間沒在飛）：上一個回合在最後的動作時結束（沒看到結果）
@@ -132,14 +364,13 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     else close(Math.min(lastActT, clipEnd), clipEnd - lastActT < 1.0 ? 'clip_end' : 'lost', null);
   }
 
-  // 發球前在端線後運球（拍地、接住）：全部觸球都在同一條端線後、最多 2 個觸球、而且之後 4 秒內就有發球 → 不是回合
+  // 發球前的拿球、拍球、把球丟給發球員：沒看到發球、最多 2 個觸球、而且之後 preServeGap 秒內就是有發球的回合 → 不是回合
+  // （回合結束到下一次發球通常 8 秒以上，比賽中的回合不會這麼快接著另一個發球）
   for (let i = rallies.length - 2; i >= 0; i--) {
     const r = rallies[i], nx = rallies[i + 1];
-    const cs = r.contacts;
-    if (!cs.length || cs.length > 2 || r.winnerOverride) continue;
-    const side = Math.sign(cs[0].p[0]);
-    if (!cs.every(c => Math.sign(c.p[0]) === side && pBehind(c) > 0.5)) continue;
-    if (!nx.contacts.length || !isServeStart(nx.contacts[0]) || nx.start - r.end > 4) continue;
+    const cs = r.contacts.filter(c => c.kind !== 'entry');
+    if (!r.inProgress || cs.length > 2 || r.winnerOverride) continue;
+    if (!nx.contacts.length || nx.inProgress || nx.start - r.end > P.preServeGap) continue;
     rallies.splice(i, 1);
   }
   rallies.forEach((r, i) => { r.index = i; });
@@ -155,14 +386,24 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       out.push({ c: cs[0], type: 'toss', team: null, reason: labels[cs[0].key] === 'toss' ? '使用者修正' : '回合第一段近乎鉛直往上，落回同一人手上：拋球' });
       i0 = 1;
     }
-    const seq = cs.slice(i0);
+    let seq = cs.slice(i0);
     const servedFirst = seq.length > 0 && isServeStart(seq[0]) && !r.inProgress;
-    const path = decodeRally(seq, servedFirst, { P, netH, cam: ctx.cam, playersAt, ball, all, segBy });
+    const serveTeam = servedFirst ? (serveTeamOf.get(seq[0].key) ?? null) : null;
+    if (servedFirst && serveTeam) {
+      // 發球隊不能碰自己發出的球：發球之後、往對方過網之前，球的水平方向沒有折返的「觸球」是擬合把一段飛行切開，不是觸球
+      const xc = ball.crossings.find(x => x.t > seq[0].t && x.toward === otherTeam(serveTeam));
+      if (xc) seq = seq.filter((c, k) => k === 0 || c.t >= xc.t || !(c.kind === 'touch' && c.vIn && c.vOut && Math.sign(c.vIn[0]) === Math.sign(c.vOut[0])));
+    }
+    const path = decodeRally(seq, servedFirst, { P, netH, cam: ctx.cam, playersAt, ball, all, segBy, candOf, serveTeam, sx });
     if (out.length && path.length) out[0].team = path[0].team;
     path.forEach((st, k) => out.push({ c: seq[k], team: st.team, n: st.n, type: st.type, reason: st.reason, margin: st.margin }));
     // 使用者修正類型
     for (const e of out) if (labels[e.c.key] && e.type !== labels[e.c.key]) { e.typeAuto = e.type; e.type = labels[e.c.key]; e.reason = '使用者修正'; }
-    for (const e of out) events.push(mkEvent(attribute(e.c, e.team, ctx, P), e.type, e.typeAuto ?? e.type, e.team, r, e.reason, e.margin));
+    // 沒有任何指派給隊伍的觸球、也沒有過網的「回合」（例如發球前拿球、撿球）不輸出
+    if (!out.some(e => e.team) && !ball.crossings.some(x => x.t >= r.start - 0.05 && x.t <= r.end + 0.05)) { r.drop = true; continue; }
+    // 前一個回合在影片中已經結束、這個回合沒看到發球、而且觸球少於 minInProgressContacts 個：回合之間把球丟回發球員、撿球，不輸出
+    if (r.inProgress && r.index > 0 && !r.winnerOverride && out.filter(e => e.team).length < P.minInProgressContacts) { r.drop = true; continue; }
+    for (const e of out) events.push(mkEvent(attribute(e.c, e.team, ctx, P, candOf), e.type, e.typeAuto ?? e.type, e.team, r, e.reason, e.margin));
     // 得分
     const rEvents = out.filter(e => e.type !== 'toss');
     const lastTouch = rEvents[rEvents.length - 1];
@@ -180,8 +421,12 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     r.confidence = r.landing ? (r.landing.bounce || r.landing.extrapolated < 0.3 ? 'high' : 'medium') : 'low';
     delete r.contacts; delete r.winnerOverride;
   }
+  const kept = rallies.filter(r => !r.drop);
+  const remap = new Map(kept.map((r, i) => [r.index, i]));
+  kept.forEach((r) => { r.index = remap.get(r.index); delete r.contacts; delete r.winnerOverride; });
+  for (const e of events) e.rally = remap.get(e.rally);
   events.sort((a, b) => a.t - b.t);
-  return { rallies, events };
+  return { rallies: kept, events };
 }
 
 /**
@@ -201,7 +446,7 @@ function decodeRally(seq, servedFirst, env) {
   const near = seq.map(c => nearNetProb(c, env));
   // 折返：網邊高處的觸球，前後兩個觸球在同一側（球從那一側來、又回到那一側）→ 多半是攔網，
   // 對方的攻擊和攔網太接近（< 0.1 s）而併成一個觸球時，攔網離前一個看到的觸球（舉球）可能超過 blockDt
-  const pAof = (c) => Phi(-c.p[0] / Math.max(P.minSigmaX, c.sigmaP ? c.sigmaP[0] : 0.5));
+  const pAof = (c) => Phi(-c.p[0] / env.sx(c));
   const rev = seq.map((c, i) => {
     if (i === 0 || i === N - 1) return 0;
     const a = pAof(seq[i - 1]), b = pAof(seq[i + 1]);
@@ -210,7 +455,7 @@ function decodeRally(seq, servedFirst, env) {
   // 初始
   let score = STATES.map((st) => {
     let lp;
-    if (servedFirst) lp = st.n === 'S' ? 0 : LOG0;
+    if (servedFirst) lp = st.n === 'S' && (!env.serveTeam || st.team === env.serveTeam) ? 0 : LOG0;
     else lp = st.n === 'S' ? LOG0 : st.n === 'K' ? lg(0.1) : lg(0.3);
     return lp + emit[0][st.team] + (st.n === 'K' ? lg(near[0]) : 0);
   });
@@ -264,12 +509,21 @@ function decodeRally(seq, servedFirst, env) {
 /** 隊伍的證據（對數機率）：觸球點在網子哪一側（依深度不確定度）＋觸球視線附近有沒有該隊球員。 */
 function emission(c, i, env) {
   const { P } = env;
-  const s = Math.max(P.minSigmaX, c.sigmaP ? c.sigmaP[0] : 0.5);
+  const s = env.sx(c);
   const pA = Math.min(0.97, Math.max(0.03, Phi(-c.p[0] / s)));
-  const out = { A: lg(pA), B: lg(1 - pA) };
+  const out = { A: P.posWeight * lg(pA), B: P.posWeight * lg(1 - pA) };
   const pl = env.playersAt ? env.playersAt(c.t) : [];
-  const im = P.useImageEvidence && env.cam ? imageObs(c, env) : null;
-  if (pl && pl.length && im) {
+  const im = P.useImageEvidence && env.cam && P.teamEvidence === 'image' ? imageObs(c, env) : null;
+  if (P.teamEvidence === 'reach' && env.candOf && env.cam && pl && pl.length) {
+    // 可觸及候選：每隊取分數最高的候選球員（側向偏離、高度、和擬合觸球點的距離——已含深度，所以不再另外乘位置項）；
+    // 沒有候選時（球員沒被追到）才退回觸球點在哪一側（權重 posMix）
+    const cs = env.candOf(c);
+    for (const t of ['A', 'B']) {
+      let best = 0;
+      for (const q of cs) if (q.team === t) best = Math.max(best, q.score);
+      out[t] = lg(best + P.posMix * (t === 'A' ? pA : 1 - pA));
+    }
+  } else if (pl && pl.length && im) {
     // 影像證據（不依賴深度）：觸球時球在影像上落在哪位球員的可觸及範圍裡，而且球的像素半徑和那位球員的距離相符
     for (const t of ['A', 'B']) {
       let best = 0;
@@ -333,8 +587,8 @@ function rayDist(cam, uv, players) {
 /** 兩個相鄰觸球之間球過網的機率：兩端 x 的符號不同的機率；兩者不在同一條鏈上時打折成接近 0.5。 */
 function crossProb(a, b, env) {
   const { P } = env;
-  const pa = Phi(-a.p[0] / Math.max(P.minSigmaX, a.sigmaP ? a.sigmaP[0] : 0.5));
-  const pb = Phi(-b.p[0] / Math.max(P.minSigmaX, b.sigmaP ? b.sigmaP[0] : 0.5));
+  const pa = Phi(-a.p[0] / env.sx(a));
+  const pb = Phi(-b.p[0] / env.sx(b));
   let pc = pa * (1 - pb) + (1 - pa) * pb;
   const sameChain = a.segOut != null && a.segOut === b.segIn;
   if (!sameChain) pc = 0.25 + 0.5 * pc;
@@ -344,7 +598,7 @@ function crossProb(a, b, env) {
 function nearNetProb(c, env) {
   const { P, netH } = env;
   if (c.p[2] < netH - 0.3) return 0.02;
-  const s = Math.max(P.minSigmaX, c.sigmaP ? c.sigmaP[0] : 0.5);
+  const s = env.sx(c);
   return Math.max(0.02, Math.min(0.95, Phi((P.blockX - c.p[0]) / s) - Phi((-P.blockX - c.p[0]) / s)));
 }
 /** 狀態轉移的權重（未正規化）。 */
@@ -370,8 +624,13 @@ function transition(from, to, pc, dt, pNear, P, pRev = 0) {
 }
 
 // 觸球者：判定的隊伍裡，離觸球視線（或觸球點）最近的球員（水平 1.5 m 內）
-function attribute(c, team, ctx, P) {
+function attribute(c, team, ctx, P, candOf) {
   if (!team || !ctx.playersAt) return c;
+  if (P.teamEvidence === 'reach' && candOf) {
+    // 判定的隊伍裡可觸及分數最高的球員
+    const q = candOf(c).find(x => x.team === team);
+    if (q) return { ...c, player: q.id, playerTeam: team, playerDist: q.miss };
+  }
   if (c.player != null && c.playerTeam === team) return c;
   const pl = ctx.playersAt(c.t).filter(p => p.team === team);
   let best = null;
@@ -390,10 +649,14 @@ function mkEvent(c, type, typeAuto, team, r, reason, margin) {
   let conf = known.length ? Math.min(...known) : 0;
   if (c.player == null) conf = Math.min(conf, 1);
   if (margin != null && margin < 1) conf = Math.min(conf, 1);   // 隊伍的證據不夠明確
+  // 觸球高度（球心）：低於地面或高於可觸及範圍＋0.3 m 物理上不可能，表示深度擬合錯了 → height 為 null、信心 low（不夾值）
+  const z = c.p ? c.p[2] : null;
+  const heightOk = Number.isFinite(z) && z >= HEIGHT_MIN && z <= REACH_MAX + 0.3;
+  if (!heightOk) conf = 0;
   const confidence = ['low', 'medium', 'high'][conf];
   return {
     key: c.key, t: c.t, type, typeAuto, name: EVENT_NAME[type], team, player: c.player, playerDist: c.playerDist,
     p: c.p, sigmaP: c.sigmaP ?? null, vIn: c.vIn, vOut: c.vOut, rally: r.index, confidence, reason, segIn: c.segIn, segOut: c.segOut,
-    teamMargin: margin ?? null,
+    teamMargin: margin ?? null, height: heightOk ? z : null, implausible: !heightOk,
   };
 }
