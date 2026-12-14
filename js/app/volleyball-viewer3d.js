@@ -20,7 +20,7 @@ export function createVbViewer(host, opts) {
   try {
     const test = document.createElement('canvas');
     if (!(test.getContext('webgl2') || test.getContext('webgl'))) return null;
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
   } catch { return null; }
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.setClearColor(0x070d13, 1);
@@ -329,6 +329,8 @@ export function createVbViewer(host, opts) {
     get preset() { return preset; },
     /** 測試用：目前畫面上球員標籤與畫格數。 */
     info() { return { frames, preset, players: figs.length, trails: trails.length, visiblePlayers: figs.filter(f => f.g.visible).length, ball: ballMesh.visible }; },
+    /** 測試用：重畫一次並在同一個工作裡讀出畫面（不需要 preserveDrawingBuffer）。 */
+    snapshot() { render(); return renderer.domElement.toDataURL('image/png'); },
     /** 測試用：把 3D 點投影到畫布像素（用目前的鏡頭）。 */
     projectToCanvas(x, y, z) { const p = T(x, y, z).project(camera); return [(p.x + 1) / 2 * host.clientWidth, (1 - p.y) / 2 * host.clientHeight]; },
     dispose() {
