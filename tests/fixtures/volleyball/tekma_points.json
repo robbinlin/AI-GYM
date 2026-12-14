@@ -1,0 +1,9 @@
+{ "clip": "tekma_endline", "width": 1280, "height": 720, "netHeight": 2.43,
+  "note": "by-eye marks on the temporal-median background; near side = A, image left = +y",
+  "points": [
+    {"id": "cornerA+", "u": 16, "v": 696}, {"id": "cornerA-", "u": 1268, "v": 693},
+    {"id": "attackA+", "u": 140, "v": 577}, {"id": "attackA-", "u": 1010, "v": 577},
+    {"id": "center+", "u": 176, "v": 543}, {"id": "center-", "u": 934.5, "v": 543},
+    {"id": "attackB+", "u": 201, "v": 517}, {"id": "cornerB+", "u": 238, "v": 480},
+    {"id": "net+", "u": 175, "v": 327}, {"id": "net-", "u": 945, "v": 340}
+  ] }

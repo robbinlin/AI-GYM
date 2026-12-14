@@ -1,7 +1,7 @@
 // 球場校正：地面點 → 單應矩陣（DLT＋Hartley 正規化）→ 由 H = K[r1 r2 t] 估焦距與姿態 → LM 精修（含網頂點）。
 // 相機模型：針孔、正方形像素、主點在影像中心、沒有徑向畸變。
 // 相機座標：X 向右、Y 向下、Z 向前；x_cam = R·X + t，u = f·X/Z + cx，v = f·Y/Z + cy。
-import { landmarks, NET_HEIGHT } from './court.js';
+import { landmarks, NET_HEIGHT, RELABELINGS } from './court.js';
 import { sub, cross, unit, norm, scale, matMul, matVec, transpose, inverse, nullVector, rodrigues, orthonormalize, lm, eig2 } from './linalg.js';
 
 export const DEFAULT_HFOV = 65;          // 預設水平視角（度），焦距推不出來時用
@@ -142,6 +142,32 @@ export function poseFromHomography(H, f, cx, cy, groundPts) {
  *        sigmaC（相機位置標準差，m）, sigmaF, nGround, nNet, groundSigma(x, y) }。
  */
 export function calibrate(points, opts = {}) {
+  const first = calibrateOnce(points, opts);
+  if (!first.ok) return first;
+  const plausibleCam = (c) => c.ok && c.C[2] > MIN_CAMERA_Z && c.quality === 'good';
+  if (plausibleCam(first)) return first;
+  // 不合理（相機在地面以下或重投影誤差大）：可能是點標反了（左右鏡射、兩隊對調）。試球場的對稱換標，
+  // 換標後合理且誤差最小的就採用，並在結果裡註明用了哪一種換標。
+  let best = null;
+  for (const [name, fn] of Object.entries(RELABELINGS)) {
+    const c = calibrateOnce(points.map(p => ({ ...p, id: fn(p.id) })), opts);
+    if (plausibleCam(c) && (!best || c.rmsPx < best.rmsPx)) best = { ...c, relabeled: name };
+  }
+  if (best) {
+    best.warnings = [`地標的標記可能反了，已自動改用「${RELABEL_NAME[best.relabeled]}」的對應（原本的重投影誤差 ${first.rmsPx.toFixed(1)} px，相機高度 ${first.C[2].toFixed(2)} m）`];
+    best.groundSigma = (x, y) => groundSigmaOf(best, x, y);
+    return best;
+  }
+  if (!(first.C[2] > MIN_CAMERA_Z)) {
+    return { ok: false, reason: 'camera_below_floor', message: '算出來的相機在地面以下：地標可能標反（左右或兩隊），換標也救不回來，請檢查點的位置', rmsPx: first.rmsPx, C: first.C, nGround: first.nGround };
+  }
+  return first;   // 相機位置合理但誤差大：照舊回傳，quality = 'poor'
+}
+
+export const MIN_CAMERA_Z = 0.3;   // 相機至少要高於地面這麼多（m）才算合理
+const RELABEL_NAME = { mirrorY: '左右鏡射（y 正負對調）', mirrorX: '兩隊對調（A／B 對調）', rotate180: '旋轉 180°（A／B 與 y 正負都對調）' };
+
+function calibrateOnce(points, opts = {}) {
   const width = opts.width || 1280, height = opts.height || 720;
   const netHeight = opts.netHeight ?? NET_HEIGHT.men;
   const clickSigma = opts.clickSigma ?? 1.5;

@@ -16,25 +16,34 @@ export const DRAG_K = 0.5 * 1.2 * 0.3 * Math.PI * BALL_R * BALL_R / BALL_M;
 
 /**
  * 可點選的地標。ground：地面 10 點；net：網頂 2 點（z 依網高）。
- * id 固定，校正介面與測試都用這些 id。
+ * id 固定，校正介面與測試都用這些 id。名稱不用「左／右」（左右隨拍攝位置改變），改用 y 的正負側；
+ * `diagram` 是畫在球場示意圖上的位置（x 沿長邊、y 沿寬邊，公尺，等於 p 的前兩個分量），介面可以直接標在示意圖上。
  */
 export function landmarks(netHeight = NET_HEIGHT.men) {
   const L = HALF_LEN, W = HALF_WID, A = ATTACK_X;
+  const mk = (id, name, p, kind) => ({ id, name, p, kind, diagram: [p[0], p[1]], ySide: p[1] > 0 ? '+' : '-' });
   return [
-    { id: 'cornerA-', name: 'A 隊端線左角', p: [-L, -W, 0], kind: 'ground' },
-    { id: 'cornerA+', name: 'A 隊端線右角', p: [-L, W, 0], kind: 'ground' },
-    { id: 'cornerB-', name: 'B 隊端線左角', p: [L, -W, 0], kind: 'ground' },
-    { id: 'cornerB+', name: 'B 隊端線右角', p: [L, W, 0], kind: 'ground' },
-    { id: 'center-', name: '中線左端', p: [0, -W, 0], kind: 'ground' },
-    { id: 'center+', name: '中線右端', p: [0, W, 0], kind: 'ground' },
-    { id: 'attackA-', name: 'A 隊進攻線左端', p: [-A, -W, 0], kind: 'ground' },
-    { id: 'attackA+', name: 'A 隊進攻線右端', p: [-A, W, 0], kind: 'ground' },
-    { id: 'attackB-', name: 'B 隊進攻線左端', p: [A, -W, 0], kind: 'ground' },
-    { id: 'attackB+', name: 'B 隊進攻線右端', p: [A, W, 0], kind: 'ground' },
-    { id: 'net-', name: '網頂左端（標誌桿）', p: [0, -W, netHeight], kind: 'net' },
-    { id: 'net+', name: '網頂右端（標誌桿）', p: [0, W, netHeight], kind: 'net' },
+    mk('cornerA-', 'A 隊端線角（y− 側）', [-L, -W, 0], 'ground'),
+    mk('cornerA+', 'A 隊端線角（y+ 側）', [-L, W, 0], 'ground'),
+    mk('cornerB-', 'B 隊端線角（y− 側）', [L, -W, 0], 'ground'),
+    mk('cornerB+', 'B 隊端線角（y+ 側）', [L, W, 0], 'ground'),
+    mk('center-', '中線端點（y− 側）', [0, -W, 0], 'ground'),
+    mk('center+', '中線端點（y+ 側）', [0, W, 0], 'ground'),
+    mk('attackA-', 'A 隊進攻線端點（y− 側）', [-A, -W, 0], 'ground'),
+    mk('attackA+', 'A 隊進攻線端點（y+ 側）', [-A, W, 0], 'ground'),
+    mk('attackB-', 'B 隊進攻線端點（y− 側）', [A, -W, 0], 'ground'),
+    mk('attackB+', 'B 隊進攻線端點（y+ 側）', [A, W, 0], 'ground'),
+    mk('net-', '網頂端點（y− 側標誌桿）', [0, -W, netHeight], 'net'),
+    mk('net+', '網頂端點（y+ 側標誌桿）', [0, W, netHeight], 'net'),
   ];
 }
+
+/** 球場的對稱：把地標 id 換成鏡射／旋轉後的 id（校正時用來救回標反的點）。 */
+export const RELABELINGS = {
+  mirrorY: (id) => id.replace(/[+-]$/, (m) => (m === '+' ? '-' : '+')),
+  mirrorX: (id) => id.replace(/([AB])([+-])$/, (_, t, s) => (t === 'A' ? 'B' : 'A') + s),
+  rotate180: (id) => RELABELINGS.mirrorY(RELABELINGS.mirrorX(id)),
+};
 
 export function landmarkById(id, netHeight) { return landmarks(netHeight).find(l => l.id === id) || null; }
 

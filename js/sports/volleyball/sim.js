@@ -139,13 +139,61 @@ class Path {
   }
 }
 
+// 擬真偵測器：vis = [{ id, bx: { foot, h }, depth }]（id < 0 為場外人員）
+function realisticDets(vis, rr, flick, D, hists) {
+  const histOf = (id) => {
+    if (!hists.has(id)) {
+      const base = id < 0 ? 5 : (id <= 6 ? 1 : 3);   // 兩隊、場外人員的主色不同
+      const h = Array.from({ length: 8 }, (_, i) => 0.05 + (i === base ? 3 : i === base + 1 ? 1 : 0) + rr.uniform(0, 0.4));
+      hists.set(id, h);
+    }
+    return hists.get(id).map(v => Math.max(0.01, v * (1 + rr.normal(0, 0.15))));
+  };
+  const out = [], used = new Set();
+  const sorted = vis.slice().sort((a, b) => a.depth - b.depth);
+  for (const a of sorted) {
+    // 閃爍：漏檢成串出現（馬可夫鏈：進入漏檢 0.12，持續漏檢 0.6）
+    const st = flick.get(a.id) || false;
+    const miss = st ? rr.chance(0.6) : rr.chance(0.12);
+    flick.set(a.id, miss);
+    if (miss || used.has(a.id)) continue;
+    // 併框：後面（較遠）的人和這個人在影像上重疊，30% 機會併成一個框（腳點取較近者的框底）
+    const other = sorted.find(o => o !== a && !used.has(o.id) && o.depth > a.depth && Math.abs(o.bx.foot[0] - a.bx.foot[0]) < 0.3 * a.bx.h && Math.abs(o.bx.foot[1] - a.bx.foot[1]) < 0.4 * a.bx.h);
+    let h = a.bx.h * (1 + rr.normal(0, 0.04)), w = 0.42 * h, fu = a.bx.foot[0], fv = a.bx.foot[1];
+    if (other && rr.chance(0.3)) { used.add(other.id); w = Math.abs(other.bx.foot[0] - fu) + 0.42 * h; fu = (fu + other.bx.foot[0]) / 2; }
+    // 腳點誤差：對數常態，中位數 4.5% 框高、p90 約 22%；多半是框切在腳上方（腳點偏高）
+    // 誤差在時間上高度相關（實拍的逐格抖動只有約 1% 框高，但相對真值的偏差大）：每人一個 AR(1) 狀態（相關 0.9／偵測格）
+    const key = 'b' + a.id, prevB = flick.get(key) || { z: rr.normal(0, 1), sgn: rr.chance(0.8) ? -1 : 1 };
+    const z = 0.9 * prevB.z + Math.sqrt(1 - 0.81) * rr.normal(0, 1);
+    flick.set(key, { z, sgn: prevB.sgn });
+    const e = Math.min(h * Math.exp(Math.log(0.045) + 1.24 * z), 0.6 * h);
+    fv += prevB.sgn * e;
+    fu += 0.3 * e * Math.sign(z) + rr.normal(0, D.sigma);
+    fv += rr.normal(0, D.sigma);
+    used.add(a.id);
+    out.push({ x: fu - w / 2, y: fv - h, w, h, score: rr.uniform(0.4, 0.98), hist: histOf(a.id) });
+    // 切框：3% 機會多一個只有上半身的框
+    if (rr.chance(0.03)) out.push({ x: fu - w / 2, y: fv - h, w, h: 0.5 * h, score: rr.uniform(0.3, 0.6), hist: histOf(a.id) });
+  }
+  const nf = rr.int(0, D.falseMax);
+  for (let i = 0; i < nf; i++) {
+    const a = vis[rr.int(0, Math.max(0, vis.length - 1))];
+    if (!a) break;
+    const h = a.bx.h * rr.uniform(0.4, 0.9), w = 0.42 * h;
+    out.push({ x: a.bx.foot[0] + rr.normal(0, 3 * h) - w / 2, y: a.bx.foot[1] + rr.normal(0, 0.5 * h) - h, w, h, score: rr.uniform(0.3, 0.6), hist: histOf(-99) });
+  }
+  return out;
+}
+
 // ---- 回合 ----
 /**
  * 模擬整段比賽。opts：
  *   seed、camera（'endline'|'side'|相機參數）、fps（30）、duration（秒，至少這麼長；預設依 rallies）、rallies（回合數）、
  *   netHeight、k（阻力係數）、jumps（是否模擬跳躍，預設 true）、
  *   ball：{ sigma 1.5 px, miss 0.15, nFalse 5, falseMix:[clutter, body, static] }，
- *   det：{ fps 12, sigma 2 px（腳點）, miss 0.10, falseMax 2, offCourt 2（場外人員數）, occlusion true }。
+ *   det：{ fps 12, sigma 2 px（腳點）, miss 0.10, falseMax 2, offCourt 2（場外人員數）, occlusion true,
+ *          realistic false：真實偵測器的毛病（閃爍漏檢、框切掉腳造成腳點誤差（中位數約 4.5% 框高、p90 約 22%，時間上高度相關）、
+ *          一人被切成兩框、靠近的兩人併成一框、每個框附顏色直方圖 hist）。用獨立的亂數序列，關掉時結果和舊版完全相同 }。
  * 回傳 { truth, raw, camera }。
  */
 export function simulateMatch(opts = {}) {
@@ -488,6 +536,8 @@ export function simulateMatch(opts = {}) {
     return { foot, h: foot[1] - head[1] };
   };
   const truthPlayersPerDet = [];
+  // 擬真偵測器模式：獨立亂數、每人的閃爍狀態、每人的衣服顏色直方圖（同隊相近）
+  const rr = makeRng((opts.seed ?? 1) * 7919 + 17), flick = new Map(), hists = new Map();
   const depthOf = (X) => cam.R[2][0] * X[0] + cam.R[2][1] * X[1] + cam.R[2][2] * X[2] + cam.t[2];
   for (let fi = 0; fi < nFrames; fi++) {
     const tt = fi / fps;
@@ -541,6 +591,7 @@ export function simulateMatch(opts = {}) {
         if (bx && inImg(bx.foot, 20)) vis.push({ id: oc.id, bx, depth: 1e3 });
       }
       const persons = [];
+      if (D.realistic) { persons.push(...realisticDets(vis, rr, flick, D, hists)); fr.persons = persons; truthPlayersPerDet.push({ t: tt, players: gt }); frames.push(fr); continue; }
       for (const a of vis) {
         if (rng.chance(D.miss)) continue;
         if (D.occlusion && a.id > 0) {
