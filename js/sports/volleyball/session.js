@@ -1,6 +1,6 @@
 // 排球分析的總入口：analyzeVolleyball(raw, calib, opts) → result。純函式；修正任何東西只是改 opts 再呼叫一次。
 import { calibrate, withGroundSigma } from './calib.js';
-import { trackPlayers, playersAt } from './tracker.js';
+import { trackPlayers, playersAt, evidencePlayersAt } from './tracker.js';
 import { solveBall } from './ball.js';
 import { buildEvents } from './events.js';
 import { playerStats, ballStats, rallyStats } from './stats.js';
@@ -64,7 +64,7 @@ function analyzeInner(raw, calib, opts, params) {
   const { tracks } = trackPlayers(raw.frames, cam, opts, params.tracker);
   // 球候選點的位置雜訊：在縮小的影像（寬 ballWidth）上偵測時，原尺寸的雜訊約 1.25 × 縮放倍數 px（至少 1.5 px）
   const ballScale = raw.meta && raw.meta.ballWidth > 0 && raw.width > 0 ? raw.width / raw.meta.ballWidth : 1;
-  const ctx = { fps, netHeight, playersAt: (t) => playersAt(tracks, t), cam, pxSigma: Math.max(1.5, 1.25 * ballScale), clipStart: frames[0].t, clipEnd: frames[frames.length - 1].t, width: raw.width || cam.width, height: raw.height || cam.height };
+  const ctx = { fps, netHeight, playersAt: (t) => playersAt(tracks, t), evidencePlayersAt: (t) => evidencePlayersAt(tracks, t), cam, pxSigma: Math.max(1.5, 1.25 * ballScale), clipStart: frames[0].t, clipEnd: frames[frames.length - 1].t, width: raw.width || cam.width, height: raw.height || cam.height };
   const ball = solveBall(raw.frames, cam, ctx, opts, params.ball);
   const { rallies, events } = buildEvents(ball, opts, ctx, params.events);
   const stats = {

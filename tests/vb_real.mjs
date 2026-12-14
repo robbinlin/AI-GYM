@@ -15,10 +15,10 @@ export function loadReal(name) {
 }
 
 /** 評分（和審查者的 real_score.mjs 同一套定義）。 */
-export function scoreReal(name, { opts = {} } = {}) {
+export function scoreReal(name, { opts = {}, params = {} } = {}) {
   const { raw, points, truth } = loadReal(name);
   const t0 = Date.now();
-  const res = analyzeVolleyball(raw, { points }, opts);
+  const res = analyzeVolleyball(raw, { points }, opts, params);
   const ms = Date.now() - t0;
   const ev = res.events.filter(e => !['landing', 'out', 'floor'].includes(e.type));
   const TOL = 0.35, used = new Set();

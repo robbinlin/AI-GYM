@@ -211,12 +211,12 @@ export function caseTracking(seed, camera, { occlusion = false, duration = 30, d
 }
 
 /** 完整回合案例：rallies 個回合，估計相機，analyzeVolleyball 全流程。 */
-export function caseMatch(seed, camera, { rallies = 20, trueCamera = false } = {}) {
+export function caseMatch(seed, camera, { rallies = 20, trueCamera = false, params = {} } = {}) {
   const { truth, raw } = simulateMatch({ seed, camera, rallies, jumps: false, det: { occlusion: false } });
   // trueCamera 只給診斷用（把校正誤差拿掉看剩下多少）；驗收一律用估計相機
   const cam = trueCamera ? withGroundSigma({ ...truth.camera }) : estimatedCamera(truth.camera, seed);
   const t0 = Date.now();
-  const res = analyzeVolleyball(raw, cam);
+  const res = analyzeVolleyball(raw, cam, {}, params);
   const ms = Date.now() - t0;
   const trk = evalTracking(res.tracks, truth.detFrames, { camera: truth.camera });
   const ev = evalEvents(res, truth, (id) => trk.majority.get(id));
