@@ -33,6 +33,9 @@ jobs:
           path: |
             vendor/mediapipe/wasm/*.wasm
             vendor/models/*.task
+            vendor/models/*.tflite
+            vendor/models/vballnet/*.onnx
+            vendor/ort/*.wasm
           key: vendor-${{ hashFiles('tools/fetch_vendor.sh') }}
       - name: 下載 wasm 與姿勢模型
         run: sh tools/fetch_vendor.sh
