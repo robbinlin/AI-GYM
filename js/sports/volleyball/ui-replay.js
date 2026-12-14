@@ -4,6 +4,7 @@ import { trajectory } from './physics.js';
 import { trackAt } from './tracker.js';
 import { EVENT_NAME, EVENT_TYPES } from './events.js';
 import { NET_HEIGHT } from './court.js';
+import { isTouch, nonNeg } from './ui-values.js';
 
 export const EXPORT_KIND = 'motionlab-volleyball';
 export const EXPORT_VERSION = 1;
@@ -199,9 +200,9 @@ export function positionsCsv(replay) {
 export function eventsCsv(res, nameOf = (id) => (id == null ? '' : `#${id}`)) {
   const head = ['rally', 't_s', 'type', 'type_name', 'team', 'player', 'x_m', 'y_m', 'z_m', 'speed_out_mps', 'confidence', 'reason'];
   const rows = [head.join(',')];
-  for (const e of res.events) {
+  for (const e of res.events.filter(isTouch)) {
     const vo = e.vOut ? Math.hypot(...e.vOut) : NaN;
-    rows.push([e.rally + 1, fx(e.t, 3), e.type, e.name, e.team, nameOf(e.player), fx(e.p[0], 2), fx(e.p[1], 2), fx(e.p[2], 2), fx(vo, 2), e.confidence, e.reason].map(csvCell).join(','));
+    rows.push([e.rally + 1, fx(e.t, 3), e.type, e.name, e.team, nameOf(e.player), fx(e.p?.[0], 2), fx(e.p?.[1], 2), fx(nonNeg(e.p?.[2]), 2), fx(vo, 2), e.confidence, e.reason].map(csvCell).join(','));
   }
   return rows.join('\n') + '\n';
 }

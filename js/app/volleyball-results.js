@@ -7,12 +7,12 @@ import { cameraSide } from '../sports/volleyball/ui-calib.js';
 import { buildReplay, createHistory, describeEdit, resultFingerprint, makeExport, positionsCsv, eventsCsv, indexAt, playerLabel } from '../sports/volleyball/ui-replay.js';
 import { createVbViewer, PRESETS } from './volleyball-viewer3d.js';
 import { prepareOverlay, drawOverlay, pickPlayer, drawSimFrame } from './volleyball-overlay.js';
-import { $, $$, h, svg, fx, fmtTime, TEAM_COLOR, EVENT_GLYPH, CONF_NAME, SPEED_RAMP, downloadText } from './volleyball-dom.js';
+import { finite, nonNeg, summarize, touches, rallyOutcome, scoreOf, trackReason } from '../sports/volleyball/ui-values.js';
+import { $, $$, h, svg, fx, fmtTime, TEAM_COLOR, EVENT_GLYPH, CONF_NAME, SPEED_RAMP, downloadText, scrollCues } from './volleyball-dom.js';
 
 const APP_VERSION = 'vb-ui-1';
 const CACHE_MAX = 12;
-const END_REASON = { in: '球落在界內', out: '球出界', manual: '手動結束', lost: '球的軌跡中斷' };
-const TRACK_STATE = (t) => (t.hidden ? '已隱藏' : t.offCourt ? '判為場外人員（整段沒進球場）' : t.extra ? '超過每隊 6 人，在場時間較短' : '');
+const END_REASON = { in: '球落在界內', out: '球出界', manual: '手動結束', lost: '球的軌跡中斷', clip_end: '片段結束時回合仍在進行（沒有結果、不計分）' };
 const LOW_REASON = '信心低：飛行段太短、深度不確定或靠先驗推估，不列入平均';
 
 export function createResults(ctx) {
@@ -71,7 +71,7 @@ export function createResults(ctx) {
     $('#vb-step-fwd').addEventListener('click', () => step(1), sig);
     $('#vb-overlay-on').addEventListener('change', () => drawFrame(true), sig);
     window.addEventListener('keydown', onKey, sig);
-    window.addEventListener('resize', () => { clearTimeout(st.rzT); st.rzT = setTimeout(() => { if (st.res?.ok) renderTimeline(); drawFrame(true); }, 120); }, sig);
+    window.addEventListener('resize', () => { clearTimeout(st.rzT); st.rzT = setTimeout(() => { if (st.res?.ok) { renderTimeline(); scrollCues(); } drawFrame(true); }, 120); }, sig);
     compute(st.history.opts);
     if (!st.res.ok) return;
     st.t = st.replay.t0;
@@ -105,8 +105,8 @@ export function createResults(ctx) {
     }
     return res;
   }
-  function compute(opts) {
-    const res = analyze(opts);
+  function compute(opts) { show(analyze(opts)); }
+  function show(res) {
     st.res = res;
     if (!res.ok) { renderFailure(res); return; }
     if (!st.session.cam) st.session.cam = res.calib;
@@ -250,8 +250,9 @@ export function createResults(ctx) {
   // ---------- 畫面：每次重算後 ----------
   function renderDynamic() {
     renderNotices(); renderTags(); renderTimeline(); renderEdit(); renderEvents(); renderPlayers(); renderBall(); renderHeat(); renderRecv();
+    scrollCues();
     $('#vb-3d-sub').textContent = st.viewer ? '拖曳旋轉・點球員選取' : '';
-    $('#vb-events-sub').textContent = `${st.res.events.length} 個觸球・${st.res.rallies.length} 個回合`;
+    $('#vb-events-sub').textContent = `${touches(st.res).length} 個觸球・${st.res.rallies.length} 個回合`;
   }
   function notice(kind, title, text, ...extra) { $('#vb-notices').append(h('div', { class: `notice ${kind}` }, h('b', { text: title }), text ? h('span', { text }) : null, ...extra)); }
   function renderNotices() {
@@ -265,17 +266,18 @@ export function createResults(ctx) {
     for (const w of s.warnings || []) notice('', '注意', w);
     const q = res.quality;
     if (q.calibQuality === 'poor') notice('', '校正誤差偏大', `點和球場模型平均差 ${fx(q.calibRmsPx, 1)} px。位置與球速的誤差會比較大；可以回到校正畫面檢查點的位置。`);
-    if (!res.events.length) notice('', '沒有找到觸球', '可能是球太小、被擋住，或片段裡沒有完整的來回。可以在下方「修正」用「點球的位置」標出幾格球的位置，或在觸球的時間「新增觸球」。');
+    if (!touches(res).length) notice('', '沒有找到觸球', '可能是球太小、被擋住，或片段裡沒有完整的來回。可以在下方「修正」用「點球的位置」標出幾格球的位置，或在觸球的時間「新增觸球」。');
     if (!st.replay.players.length) notice('', '沒有追蹤到球員', '畫面裡沒有穩定偵測到人。若有被隱藏或判為場外的追蹤，可以在「球員」表下方把他們顯示回來。');
   }
   function renderTags() {
     const res = st.res, tags = $('#vb-tags');
     const tag = (k, v, cls = '') => h('span', { class: `tn-tag ${cls}` }, k, h('i', { text: v }));
     const rs = res.rallies;
-    const score = { A: rs.filter(r => r.winner === 'A').length, B: rs.filter(r => r.winner === 'B').length };
+    const score = scoreOf(rs), open = rs.filter(r => rallyOutcome(r).open).length;
     tags.replaceChildren(
-      tag('回合', String(rs.length)), tag('觸球', String(res.events.length)), tag('球員', String(st.replay.players.length)),
+      tag('回合', String(rs.length)), tag('觸球', String(touches(res).length)), tag('球員', String(st.replay.players.length)),
       tag('得分 A : B', `${score.A} : ${score.B}`),
+      ...(open ? [tag('未完', `${open} 回合`, 'open')] : []),
       tag('校正誤差', `${fx(res.quality.calibRmsPx, 1)} px`, res.quality.calibQuality === 'poor' ? 'bad' : 'good'),
     );
   }
@@ -291,17 +293,19 @@ export function createResults(ctx) {
     const inner = h('div', { class: 'vb-tl', style: { width: `${width}px` } });
     // 回合
     st.res.rallies.forEach((r) => {
-      const x0 = tlX(r.start), x1 = tlX(Math.max(r.end, r.start + 0.05));
-      inner.append(h('div', { class: 'vb-tl-rally', style: { left: `${x0}px`, width: `${Math.max(3, x1 - x0)}px` }, title: `第 ${r.index + 1} 回合：${END_REASON[r.endReason] || '未知'}${r.winner ? `，${r.winner} 隊得分` : ''}` },
-        h('span', { text: `第 ${r.index + 1} 回合${r.winner ? `・${r.winner} 得分` : ''}` })));
-      inner.append(h('div', { class: `vb-tl-end ${r.endReason === 'manual' ? 'manual' : ''}`, style: { left: `${x1}px` }, 'aria-hidden': 'true' }));
+      const x0 = tlX(r.start), x1 = tlX(Math.max(r.end, r.start + 0.05)), o = rallyOutcome(r);
+      const status = o.open ? '・未完' : o.winner ? `・${o.winner} 得分` : '';
+      inner.append(h('div', { class: `vb-tl-rally${o.open ? ' open' : ''}`, 'data-rally': r.index, style: { left: `${x0}px`, width: `${Math.max(3, x1 - x0)}px` }, title: `第 ${r.index + 1} 回合：${o.startedBefore ? '片段開始時已在進行（沒看到發球）；' : ''}${END_REASON[r.endReason] || '未知'}${o.winner ? `，${o.winner} 隊得分` : ''}` },
+        h('span', { text: `第 ${r.index + 1} 回合${status}` })));
+      if (!o.open) inner.append(h('div', { class: `vb-tl-end ${r.endReason === 'manual' ? 'manual' : ''}`, style: { left: `${x1}px` }, 'aria-hidden': 'true' }));
     });
     // 時間刻度
     const stepS = tlScale > 100 ? 1 : tlScale > 40 ? 2 : 5;
     for (let s = Math.ceil(t0 / stepS) * stepS; s <= t1; s += stepS) inner.append(h('span', { class: 'vb-tl-tick', style: { left: `${tlX(s)}px` }, text: fmtTime(s).replace(/\.\d+$/, '') }));
     // 事件標記：A 隊在上排、B 隊在下排；同一排太近時往外錯開
     const lanes = { A: [], B: [] };
-    for (const e of st.res.events) {
+    const tev = touches(st.res);
+    for (const e of tev) {
       const x = tlX(e.t), team = e.team === 'B' ? 'B' : 'A';
       let k = 0; while (lanes[team][k] != null && x - lanes[team][k] < 34) k++;
       lanes[team][k] = x; k = Math.min(k, 2);
@@ -309,7 +313,7 @@ export function createResults(ctx) {
         h('span', { text: EVENT_GLYPH[e.type] || '?' }));
       inner.append(b);
     }
-    if (!st.res.events.length) inner.append(h('p', { class: 'vb-tl-empty', text: '沒有找到觸球' }));
+    if (!tev.length) inner.append(h('p', { class: 'vb-tl-empty', text: '沒有找到觸球' }));
     inner.append(h('div', { class: 'vb-tl-cursor', 'aria-hidden': 'true' }));
     inner.addEventListener('click', (e) => { if (e.target.closest('.vb-tl-ev')) return; const r = inner.getBoundingClientRect(); pause(); seek(st.replay.t0 + (e.clientX - r.left - tlPad) / tlScale); });
     host.replaceChildren(inner);
@@ -369,26 +373,26 @@ export function createResults(ctx) {
 
   // ---------- 事件表 ----------
   function renderEvents() {
-    const host = $('#vb-events'), ev = st.res.events;
+    const host = $('#vb-events'), ev = touches(st.res);
     if (!ev.length) { host.replaceChildren(h('p', { class: 'fine', text: '沒有找到觸球。可以在「修正」裡新增觸球或標出球的位置。' })); return; }
     const segBy = new Map(st.res.ball.segments.map(s => [s.key, s]));
     const rows = ev.map(e => {
       const sel = h('select', { 'aria-label': '事件類型', 'data-key': e.key }, ...EVENT_TYPES.filter(k => k !== 'receive' || e.type === 'receive').map(k => h('option', { value: k, selected: k === e.type }, EVENT_NAME[k])));
       sel.addEventListener('change', () => edit({ type: 'label', key: e.key, value: sel.value }));
-      const so = segBy.get(e.segOut), vo = e.vOut ? Math.hypot(...e.vOut) : NaN, low = e.confidence === 'low';
-      return h('tr', { class: low ? 'low' : '', 'data-key': e.key },
+      const so = segBy.get(e.segOut), vo = finite(e.vOut ? Math.hypot(...e.vOut) : null), z = nonNeg(e.p?.[2]), low = e.confidence === 'low';
+      return h('tr', { class: low || z == null ? 'low' : '', 'data-key': e.key, title: z == null ? '量不到觸球高度' : '' },
         h('td', {}, h('button', { type: 'button', class: 'linkish mono', onclick: () => { pause(); seek(e.t); } }, fmtTime(e.t))),
         h('td', { text: String(e.rally + 1) }),
         h('td', {}, h('span', { class: `vb-glyph team-${e.team}`, 'aria-hidden': 'true', text: EVENT_GLYPH[e.type] }), sel, st.history.opts.labels?.[e.key] ? h('span', { class: 'unit', text: ' 已改', title: '你改過這個事件的類型' }) : null),
         h('td', { text: `${e.team} 隊` }),
         h('td', { class: 'name', text: nameOf(e.player) }),
-        h('td', { text: `${fx(e.p[2], 2)} m` }),
-        h('td', { text: so && Number.isFinite(vo) ? `${fx(vo * 3.6, 0)} km/h` : '—' }),
+        h('td', { text: z == null ? '—' : `${fx(z, 2)} m` }),
+        h('td', { text: so && vo != null ? `${fx(vo * 3.6, 0)} km/h` : '—' }),
         h('td', {}, h('span', { class: `conf conf-${e.confidence}`, text: CONF_NAME[e.confidence] })),
         h('td', { class: 'reason', title: e.reason, text: e.reason }),
         h('td', {}, h('button', { type: 'button', class: 'btn small ghost', 'data-del': e.key, 'aria-label': `刪除 ${fmtTime(e.t)} 的觸球`, onclick: () => edit({ type: 'contactRemove', key: e.key }) }, '刪除')));
     });
-    host.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'vb-table', id: 'vb-events-table' },
+    host.replaceChildren(h('div', { class: 'table-wrap vb-scroll' }, h('table', { class: 'vb-table', id: 'vb-events-table' },
       h('thead', {}, h('tr', {}, ...['時間', '回合', '類型', '隊', '觸球者', '高度', '出手球速', '信心', '判斷依據', ''].map(t => h('th', { text: t })))),
       h('tbody', {}, ...rows))),
     h('p', { class: 'fine', text: '類型判斷錯了可以直接改；不是觸球的按「刪除」（前後兩段軌跡會合併重算）。灰色列是信心低的事件。刪除第一次觸球沒有作用（前面沒有軌跡可以合併）。' }));
@@ -399,20 +403,22 @@ export function createResults(ctx) {
     const host = $('#vb-players'), stats = st.res.stats.players;
     const types = ['serve', 'reception', 'dig', 'set', 'attack', 'block'];
     const rows = stats.map(p => {
-      const c = p.contacts, tr = trackById(p.id);
-      return h('tr', { 'data-id': p.id, class: p.id === st.sel ? 'on' : '', onclick: (e) => { if (!e.target.closest('button')) select(p.id); } },
+      const c = p.contacts || {}, tr = trackById(p.id);
+      const dist = nonNeg(p.distance), avg = nonNeg(p.avgSpeed), vmax = nonNeg(p.maxSpeed), zc = nonNeg(p.contactHeightMean);
+      const miss = dist == null || avg == null || vmax == null;
+      return h('tr', { 'data-id': p.id, class: `${p.id === st.sel ? 'on' : ''}${miss ? ' low' : ''}`, title: miss ? '這位球員有量不到的數值' : '', onclick: (e) => { if (!e.target.closest('button')) select(p.id); } },
         h('td', { class: 'name' }, h('i', { class: 'sw', style: { background: TEAM_COLOR[p.team] } }), h('span', { text: playerLabel(tr || p) })),
         h('td', { text: `${p.team}` }),
-        h('td', { text: fx(p.distance, 0) }), h('td', { text: fx(p.avgSpeed, 1) }), h('td', { text: fx(p.maxSpeed, 1) }),
+        h('td', { text: fx(dist, 0) }), h('td', { text: fx(avg, 1) }), h('td', { text: fx(vmax, 1) }),
         ...types.map(k => h('td', { text: String((c[k] || 0) + (k === 'reception' ? (c.receive || 0) : 0)) || '0' })),
-        h('td', { text: p.contactHeightMean != null ? fx(p.contactHeightMean, 2) : '—' }));
+        h('td', { text: fx(zc, 2) }));
     });
     const hidden = st.res.tracks.filter(t => !t.visible);
     const hiddenList = hidden.length ? h('details', { class: 'vb-hidden' }, h('summary', { text: `沒有顯示的追蹤（${hidden.length}）` }),
-      h('ul', {}, ...hidden.map(t => h('li', {}, h('span', { text: `#${t.id}${t.name ? ` ${t.name}` : ''}・${t.team} 隊側・${fx(t.end - t.start, 1)} 秒・${TRACK_STATE(t)}` }),
+      h('ul', {}, ...hidden.map(t => h('li', {}, h('div', {}, h('span', { text: `#${t.id}${t.name ? ` ${t.name}` : ''}・${t.team} 隊側・${fx(t.end - t.start, 1)} 秒` }), h('span', { class: 'why', text: trackReason(t) })),
         h('button', { type: 'button', class: 'btn small', 'data-restore': t.id, onclick: () => edit({ type: 'restore', id: t.id }) }, '顯示'))))) : null;
     host.replaceChildren(
-      stats.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'vb-table', id: 'vb-players-table' },
+      stats.length ? h('div', { class: 'table-wrap vb-scroll' }, h('table', { class: 'vb-table', id: 'vb-players-table' },
         h('thead', {}, h('tr', {}, ...['球員', '隊', '移動 m', '平均 m/s', '最高 m/s', '發', '接', '防', '舉', '攻', '攔', '觸球高 m'].map(t => h('th', { text: t })))),
         h('tbody', {}, ...rows))) : h('p', { class: 'fine', text: '沒有顯示中的球員。' }),
       h('p', { class: 'fine', text: '移動距離與速度來自地面追蹤（腳點）。跳起來時腳點會往遠處滑，速度可能偏高。觸球高度只算信心不低的觸球。「接」包含接發球與一般接球。' }),
@@ -423,29 +429,30 @@ export function createResults(ctx) {
   function renderBall() {
     const host = $('#vb-ball'), b = st.res.stats.ball;
     const kmh = (v) => (v == null ? '—' : fx(v * 3.6, 0));
-    const tile = (k, v, unit, list, key) => {
-      const low = list.filter(x => x.confidence === 'low').length, used = list.length - low;
-      return h('div', { class: 'tile' }, h('div', { class: 'k', text: k }), h('div', { class: 'v' }, v, h('small', { text: unit })),
-        h('div', { class: 'n', text: list.length ? `平均 ${used} 筆${low ? `，${low} 筆信心低未計入` : ''}` : '沒有資料' }));
-    };
+    // 平均自己算：只算信心不低而且有值的（null、負的高度不列入）
+    const tile = (k, sum, fmt, unit) => h('div', { class: 'tile' }, h('div', { class: 'k', text: k }), h('div', { class: 'v' }, fmt(sum.mean), h('small', { text: unit })),
+      h('div', { class: 'n', text: sum.used + sum.low + sum.missing ? `平均 ${sum.used} 筆${sum.low ? `，${sum.low} 筆信心低未計入` : ''}${sum.missing ? `，${sum.missing} 筆量不到` : ''}` : '沒有資料' }));
+    const m2 = (v) => (v == null ? '—' : fx(v, 2));
     const tiles = h('div', { class: 'tiles' },
-      tile('發球球速', kmh(b.serveSpeedMean), 'km/h', b.serves),
-      tile('攻擊球速', kmh(b.attackSpeedMean), 'km/h', b.attacks),
-      tile('舉球最高點', b.setApexMean == null ? '—' : fx(b.setApexMean, 2), 'm', b.setApex),
-      tile('過網淨空', b.netClearanceMean == null ? '—' : fx(b.netClearanceMean, 2), 'm', b.netCrossings));
+      tile('發球球速', summarize(b.serves, 'speed', { nonNegative: true }), kmh, 'km/h'),
+      tile('攻擊球速', summarize(b.attacks, 'speed', { nonNegative: true }), kmh, 'km/h'),
+      tile('舉球最高點', summarize(b.setApex, 'apex', { nonNegative: true }), m2, 'm'),
+      tile('過網淨空', summarize(b.netCrossings, 'clearance', { nonNegative: true }), m2, 'm'));
+    const item = (kind, x, v, fmt, extra = '') => ({ kind, t: x.t, team: x.team, player: x.player, v, val: v == null ? '—' : `${fmt(v)}${extra}`, c: x.confidence });
     const items = [
-      ...b.serves.map(x => ({ kind: '發球', t: x.t, team: x.team, player: x.player, val: `${kmh(x.speed)} km/h`, c: x.confidence })),
-      ...b.attacks.map(x => ({ kind: '攻擊', t: x.t, team: x.team, player: x.player, val: `${kmh(x.speed)} km/h`, c: x.confidence })),
-      ...b.setApex.map(x => ({ kind: '舉球最高點', t: x.t, team: x.team, player: x.player, val: `${fx(x.apex, 2)} m`, c: x.confidence })),
-      ...b.netCrossings.map(x => ({ kind: '過網淨空', t: x.t, team: x.toward === 'A' ? 'B' : 'A', player: null, val: `${fx(x.clearance, 2)} m${x.outsideAntenna ? '（標誌桿外）' : ''}`, c: x.confidence })),
+      ...(b.serves || []).map(x => item('發球', x, nonNeg(x.speed), v => `${kmh(v)} km/h`)),
+      ...(b.attacks || []).map(x => item('攻擊', x, nonNeg(x.speed), v => `${kmh(v)} km/h`)),
+      ...(b.setApex || []).map(x => item('舉球最高點', x, nonNeg(x.apex), v => `${fx(v, 2)} m`)),
+      ...(b.netCrossings || []).map(x => ({ ...item('過網淨空', x, nonNeg(x.clearance), v => `${fx(v, 2)} m`, x.outsideAntenna ? '（標誌桿外）' : ''), team: x.toward === 'A' ? 'B' : 'A', player: null })),
     ].sort((p, q) => p.t - q.t);
-    const table = items.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'vb-table', id: 'vb-ball-table' },
+    const why = (x) => (x.v == null ? '量不到（或算出不合理的值），不列入平均' : x.c === 'low' ? LOW_REASON : '');
+    const table = items.length ? h('div', { class: 'table-wrap vb-scroll' }, h('table', { class: 'vb-table', id: 'vb-ball-table' },
       h('thead', {}, h('tr', {}, ...['時間', '項目', '隊', '球員', '數值', '信心'].map(t => h('th', { text: t })))),
-      h('tbody', {}, ...items.map(x => h('tr', { class: x.c === 'low' ? 'low' : '', title: x.c === 'low' ? LOW_REASON : '' },
+      h('tbody', {}, ...items.map(x => h('tr', { class: x.c === 'low' || x.v == null ? 'low' : '', title: why(x) },
         h('td', {}, h('button', { type: 'button', class: 'linkish mono', onclick: () => { pause(); seek(x.t); } }, fmtTime(x.t))),
         h('td', { text: x.kind }), h('td', { text: x.team || '—' }), h('td', { class: 'name', text: nameOf(x.player) }), h('td', { text: x.val }),
-        h('td', {}, h('span', { class: `conf conf-${x.c}`, text: CONF_NAME[x.c] }))))))) : h('p', { class: 'fine', text: '沒有可量的球速或高度。' });
-    host.replaceChildren(tiles, table, h('p', { class: 'fine', text: `${LOW_REASON}（灰色列）。球速是觸球後 0.03 秒的瞬間速度，由含空氣阻力的彈道擬合推算；單一鏡頭看不到深度，遠處與朝鏡頭飛的球誤差較大。` }));
+        h('td', {}, h('span', { class: `conf conf-${x.c}`, text: CONF_NAME[x.c] || '—' }))))))) : h('p', { class: 'fine', text: '沒有可量的球速或高度。' });
+    host.replaceChildren(tiles, table, h('p', { class: 'fine', text: `${LOW_REASON}；「—」是量不到（灰色列都不列入平均）。球速是觸球後 0.03 秒的瞬間速度，由含空氣阻力的彈道擬合推算；單一鏡頭看不到深度，遠處與朝鏡頭飛的球誤差較大。` }));
   }
 
   // ---------- 熱區 ----------
@@ -573,5 +580,7 @@ export function createResults(ctx) {
     get state() { return st; },
     fingerprint: () => (st.res ? resultFingerprint(st.res) : ''),
     exportJson,
+    /** 測試用：直接顯示一個結果（不重算），用來檢查空值、未完回合這些核心少見的情況。 */
+    showResult: (res) => show(res),
   };
 }
