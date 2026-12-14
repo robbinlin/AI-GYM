@@ -283,6 +283,7 @@ function emission(c, i, env) {
       for (const t of ['A', 'B']) out[t] += lg(Math.exp(-(Math.min(d[t], 4) ** 2) / (2 * P.playerSigma ** 2)) + 0.05);
     }
   }
+  if (P.debug) P.debug.push({ t: c.t, pA, im, out: { ...out }, pl: pl ? pl.length : 0 });
   return out;
 }
 /** 觸球時刻附近（±0.15 s）實際看到的球：影像位置與像素半徑（取最近 3 個觀測的中位數）。 */

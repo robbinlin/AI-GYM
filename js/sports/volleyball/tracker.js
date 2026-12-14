@@ -238,12 +238,28 @@ function dropNested(persons) {
 
 // 全域補空檔：同一側的片段，依「前一段結尾 → 後一段開頭」的代價由小到大接起來。
 // 門檻：不瞬移（距離 ≤ 1 m＋6 m/s×空檔，最多 12 m）、不過網、外觀相近（有直方圖時）、不和已接上的片段時間重疊。
+// 片段的主要一側：離網 1 m 以上的樣本裡，某一側佔 80% 以上才算（否則 0）
+function majorSide(seg) {
+  let a = 0, b = 0;
+  for (const x of seg.sm.x) { if (x < -1) a++; else if (x > 1) b++; }
+  if (a + b < 3) return 0;
+  return a >= 0.8 * (a + b) ? -1 : b >= 0.8 * (a + b) ? 1 : 0;
+}
+// 接起來之後，兩側都有 5% 以上的樣本離網 2.5 m 以上（明顯跨網）→ 不接
+function wouldCross(a, b) {
+  let l = 0, r = 0;
+  for (const x of a.sm.x) { if (x < -2.5) l++; else if (x > 2.5) r++; }
+  for (const x of b.sm.x) { if (x < -2.5) l++; else if (x > 2.5) r++; }
+  return Math.min(l, r) > 0.05 * (a.sm.x.length + b.sm.x.length);
+}
 function gapClose(segs, P) {
   const side = (s, i) => Math.sign(s.sm.x[i]);
   const costOf = (a, b) => {
     const n = a.sm.t.length - 1, gap = b.sm.t[0] - a.sm.t[n];
     if (gap < -0.15 || gap > P.closeGap) return null;
     if (Math.abs(a.sm.x[n]) > 0.8 && Math.abs(b.sm.x[0]) > 0.8 && side(a, n) !== side(b, 0)) return null;
+    // 整段大部分時間在哪一側（網前量測誤差大，只看端點不夠）：兩段的主要一側不同就不接
+    if (majorSide(a) * majorSide(b) < 0 || wouldCross(a, b)) return null;
     const d = Math.hypot(b.sm.x[0] - a.sm.x[n], b.sm.y[0] - a.sm.y[n]);
     const allow = Math.min(P.closeMaxDist, 1.0 + P.closeSpeed * Math.max(0, gap));
     if (d > allow) return null;
@@ -319,7 +335,7 @@ function relink(list, P) {
     best.a.sm = smoothMeasurements(best.a.meas, P.q);
     segs.splice(segs.indexOf(best.b), 1);
   }
-  if (P.closeGap > 0) { gapClose(segs, P); fuseDuplicates(segs, P); }
+  if (P.closeGap > 0) { gapClose(segs, P); if (P.fuseAfterClose) fuseDuplicates(segs, P); }
   return segs.map(s => ({ meas: s.meas }));
 }
 
@@ -403,7 +419,8 @@ function finalizeTrack(m, P) {
   }
   const teamAuto = aTime >= total / 2 ? 'A' : 'B';
   // 場外人員：在場內（含外擴）的時間不到一半（裁判、教練、檢球員；發球員只有發球前後幾秒在場外）
-  const offCourt = inCourtTime === 0 || inCourtTime < P.offCourtFrac * total;
+  const mx = sm.x.reduce((a, b) => a + b, 0) / n, my = sm.y.reduce((a, b) => a + b, 0) / n;
+  const offCourt = inCourtTime === 0 || inCourtTime < P.offCourtFrac * total || Math.abs(mx) > 11 || Math.abs(my) > 6.5;
   // 太短的片段（接不上任何人）：不顯示，使用者可以 restore
   const short = total < P.minShow;
   return { id: m.id, merged: m.merged, ...sm, n, maxGap: P.maxCoast + 0.25, start: sm.t[0], end: sm.t[n - 1], inCourtTime, total, teamAuto, team: teamAuto, offCourt, short, extra: false, hidden: false, name: '', meas: m.meas };
@@ -430,7 +447,7 @@ function assignFlags(tracks, P, opts) {
       for (const [te, d] of ev) { if (c > P.perTeam) over += te - tPrev; c += d; tPrev = te; }
       if (over > P.overlapTol) { tr.extra = true; continue; }
       // 短暫重疊（交接）：把這條在「同隊超過 6 條」時段裡的樣本剪掉，保證任何時刻同隊最多 6 條可見
-      if (over > 0) trimOver(tr, accepted, P.perTeam);
+      trimOver(tr, accepted, P.perTeam);
       if (tr.t.length) accepted.push(tr); else tr.extra = true;
     }
   }
@@ -443,7 +460,7 @@ function assignFlags(tracks, P, opts) {
 
 function trimOver(tr, others, cap) {
   const busy = (t) => others.filter(o => trackAt(o, t, 0.3)).length >= cap;
-  const keep = tr.t.map(t => !busy(t));
+  const keep = tr.t.map(t => !busy(t) && !busy(t - 0.3) && !busy(t + 0.3));
   const n = tr.t.length;
   // 剪掉的區段記成 holes：trackAt 在洞裡一律回傳 null（不內插、不延伸）
   tr.holes = tr.holes || [];

@@ -42,7 +42,7 @@ export function sanitizeFrames(frames) {
     const src = Array.isArray(fr.balls) ? fr.balls : [];
     const balls = src.filter(b => b && fin(b.u) && fin(b.v) && (b.r == null || fin(b.r)));
     dropped.balls += src.length - balls.length;
-    out.push(balls.length === src.length && persons === fr.persons ? fr : { ...fr, persons, balls });
+    out.push(fr.balls === src && balls.length === src.length && persons === fr.persons ? fr : { ...fr, persons, balls });
   }
   out.sort((a, b) => a.t - b.t);
   return { frames: out, dropped };

@@ -559,7 +559,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     }
     for (const ch of chs) for (const s of ch) {
       const u = segmentUncertainty(s, s.cov, cam, calRel);
-      if (s.covNoPrior) u.relSpeedNoPrior = segmentUncertainty(s, s.covNoPrior, cam, calRel).relSpeedData;
+      if (s.covNoPrior) { const un = segmentUncertainty(s, s.covNoPrior, cam, calRel); u.relSpeedNoPrior = un.relSpeedData; u.sigmaPosNoPrior = un.sigmaPos; }
       // 阻力模型誤差：k 在 kRange 範圍內各自重擬合，起點球速的變化併入不確定度
       const dr = dragRange(s, cam, P, u);
       u.speedRangeK = dr.range; u.relSpeedDrag = dr.rel; u.relSpeedNoDrag = u.relSpeed;
@@ -1133,7 +1133,7 @@ function publicSegment(s) {
     key: s.key, tStart: s.tStart, tEnd: s.tEnd, p: s.fit.p, v: s.fit.v, tref: s.fit.tref, k: s.fit.k,
     nObs: s.obs.length, rmsPx: s.rmsPx, confidence: s.confidence, cov: s.cov,
     sigmaPos: s.unc.sigmaPos, sigmaDepth: s.unc.sigmaDepth, relSpeed: s.unc.relSpeed, relSpeedNoPrior: s.unc.relSpeedNoPrior ?? null,
-    speed0: s.unc.speed0, prior: s.prior ? { start: s.prior.start?.playerId ?? null, end: s.prior.end?.kind ?? null } : null,
+    speed0: s.unc.speed0, sigmaPosNoPrior: s.unc.sigmaPosNoPrior ?? null, prior: s.prior ? { start: s.prior.start?.playerId ?? null, end: s.prior.end?.kind ?? null } : null,
     obs: s.obs.map(o => ({ f: o.c.f, i: o.c.i, t: o.t, u: o.u, v: o.v, r: o.c.r ?? null, manual: o.c.manual })),
     manual: !!(s.manualSplit || s.manualMerge),
     entry: !!s.entry, bridged: !!s.bridged, relSpeedDrag: s.unc.relSpeedDrag, speedRangeK: s.unc.speedRangeK,

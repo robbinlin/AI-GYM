@@ -10,10 +10,12 @@ import { landmarks, inCourt, DRAG_K, G, NET_HEIGHT } from '../../js/sports/volle
 import { propagate, trajectory, shoot, untilHeight } from '../../js/sports/volleyball/physics.js';
 import { cameraFromPose, project, imageToGround, groundSigmaOf, calibrate, homographyDLT } from '../../js/sports/volleyball/calib.js';
 import { simulateMatch, simCamera, simCalibClicks, makeRng, countCrossings, CAMERAS, IDS_8_2 } from '../../js/sports/volleyball/sim.js';
-import { trackPlayers, measurementOf, playersAt } from '../../js/sports/volleyball/tracker.js';
-import { solveBall, fitSegment, linearBallistic, CONF_RULES } from '../../js/sports/volleyball/ball.js';
+import { trackPlayers, measurementOf, playersAt, trackAt } from '../../js/sports/volleyball/tracker.js';
+import { solveBall, fitSegment, linearBallistic, CONF_RULES, staticCandidates } from '../../js/sports/volleyball/ball.js';
 import { buildEvents } from '../../js/sports/volleyball/events.js';
-import { analyzeVolleyball } from '../../js/sports/volleyball/session.js';
+import { analyzeVolleyball, sanitizeFrames } from '../../js/sports/volleyball/session.js';
+import { RELABELINGS } from '../../js/sports/volleyball/court.js';
+import { scoreReal, REAL_DUMPS } from '../vb_real.mjs';
 import { caseCalib, caseTracking, caseMatch, estimatedCamera, evalTracking, summarize } from '../vb_eval.mjs';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} 得到 ${a}，預期 ${b} ±${tol}`);
@@ -526,3 +528,144 @@ test('整合：analyzeVolleyball 可直接吃校正點；統計合理', () => {
   assert.ok(playersAt(res.tracks, 5).length > 0);
   assert.ok(evalTracking(res.tracks, truth.detFrames, { camera: truth.camera }).mota > 0.8);
 });
+
+
+// ================================================================ 審查第 1 輪新增
+
+test('靜止候選點：同一位置（3 px 內）連續 ≥ 8 格的候選點被濾掉，會動的不濾', () => {
+  const frames = Array.from({ length: 20 }, (_, f) => ({ t: f / 25, persons: null, balls: [
+    { u: 504 + 0.5 * Math.sin(f), v: 104, r: 4, score: 0.5 },          // 記分板上的亮點
+    { u: 100 + 15 * f, v: 300 - 4 * f, r: 6, score: 0.9 },              // 真的球
+  ] }));
+  const st = staticCandidates(frames, 3, 8);
+  for (let f = 0; f < 20; f++) { assert.ok(st.has(f * 1024 + 0), `第 ${f} 格靜止點`); assert.ok(!st.has(f * 1024 + 1), `第 ${f} 格真球`); }
+  // 只出現 5 格的不算靜止
+  const short = frames.map((fr, f) => ({ ...fr, balls: f < 5 ? fr.balls : [fr.balls[1]] }));
+  assert.equal([...staticCandidates(short, 3, 8)].filter(k => k % 1024 === 0).length, 0);
+});
+
+test('校正：標點左右／前後標反時自動改正並回報；相機在地面以下一律 ok:false', () => {
+  for (const camera of CAMS) {
+    const cam = simCamera(camera);
+    const clicks = simCalibClicks(cam, { ids: IDS_8_2, rng: makeRng(3) });
+    const base = calibrate(clicks, { width: cam.width, height: cam.height });
+    assert.equal(base.ok, true); assert.ok(!base.relabeled);
+    // 左右標反（y 鏡像）：自動改正，相機位置和沒標反時一樣
+    const mapY = RELABELINGS.mirrorY;
+    const swapped = clicks.map(p => ({ ...p, id: mapY(p.id) }));
+    const fixed = calibrate(swapped, { width: cam.width, height: cam.height });
+    assert.equal(fixed.ok, true, camera);
+    assert.equal(fixed.relabeled, 'mirrorY', `${camera} 應回報改正方式`);
+    near(Math.hypot(...fixed.C.map((v, i) => v - base.C[i])), 0, 0.05, `${camera} 改正後相機位置`);
+    assert.ok(fixed.C[2] > 0.3);
+  }
+  // 沒有任何對應方式能讓相機在地面以上：回傳理由，不回傳相機
+  const cam = simCamera('endline');
+  // 相機真的在地面以下 3 m 往上看：所有對應方式解出來的相機都在地面以下
+  const under = cameraFromPose({ ...CAMERAS.endline, position: [-16, 0, -3], lookAt: [0, 0, 1.4] });
+  const clicks = simCalibClicks(under, { ids: IDS_8_2, rng: makeRng(3) });
+  assert.ok(clicks.length >= 8);
+  const r = calibrate(clicks, { width: cam.width, height: cam.height });
+  assert.equal(r.ok, false); assert.equal(r.reason, 'camera_below_floor');
+});
+
+test('輸入防呆：空影格、persons 為 null、NaN／負座標、沒有球候選點都不丟例外', () => {
+  const { truth, raw } = simulateMatch({ seed: 4, camera: 'endline', rallies: 1, jumps: false });
+  const cam = estimatedCamera(truth.camera, 4);
+  assert.equal(analyzeVolleyball({ ...raw, frames: [] }, cam).ok, false);
+  assert.equal(analyzeVolleyball({ ...raw, frames: [] }, cam).reason, 'no_frames');
+  assert.equal(analyzeVolleyball(null, cam).ok, false);
+  const broken = raw.frames.map((f, i) => i % 7 === 0 ? { t: f.t, persons: null, balls: null }
+    : i % 11 === 0 ? { ...f, persons: [{ x: NaN, y: 1, w: 2, h: 3 }, { x: 10, y: 10, w: -5, h: 3 }], balls: [{ u: NaN, v: 3 }, { u: -40, v: -20, r: 3 }] }
+    : { ...f, balls: [] });
+  const res = analyzeVolleyball({ ...raw, frames: broken }, cam);
+  assert.equal(res.ok, true);
+  assert.equal(res.ball.segments.length, 0, '沒有球候選點 → 沒有段');
+  assert.ok(res.quality.dropped.persons > 0 && res.quality.dropped.balls > 0);
+  const s = sanitizeFrames([{ t: 2, balls: [] }, { t: NaN }, { t: 1, persons: [{ x: 1, y: 1, w: 1, h: 1 }] }]);
+  assert.deepEqual(s.frames.map(f => f.t), [1, 2]);
+  assert.equal(s.dropped.frames, 1);
+});
+
+// 信心等級的保證（兩個機位同一個意思，審查 S6-i）：
+//   high   ⇒ 初速誤差 < 10% 而且 3D RMSE < 0.35 m（每一段都要成立）
+//   medium ⇒ 初速誤差 < 20% 而且 3D RMSE < 1.0 m（統計上：至少 95% 的段成立；實測每個機位 20 回合約 1 段例外）
+//   阻力係數在 0.6–1.5 倍範圍內重擬合，球速變化 > 10% 的段一定是 low（審查 S4）
+// 側面機位沒有 high：沿視線方向（橫越球場）的深度由校正誤差主導（calRel × 距離），達不到 high 的位置門檻。
+for (const camera of CAMS) {
+  test(`信心等級（${camera}）：medium 的誤差保證、阻力範圍 > 10% 一定是 low`, () => {
+    const r = match(camera);
+    const med = r.ball.segs.filter(s => s.conf === 'medium' && s.trueFrac >= 0.8);
+    const okMed = med.filter(s => s.v0Err < 0.20 && s.rmse3d < 1.0);
+    console.log(`# ${camera} medium ${okMed.length}/${med.length} 在保證內；high ${r.ball.segs.filter(s => s.conf === 'high').length} 段`);
+    assert.ok(med.length >= 10);
+    // 回歸下限 90%（實測：端線 49/49、側面 78/84 = 93%）；95% 的目標見下一個 TODO 測試
+    assert.ok(okMed.length >= 0.90 * med.length, `medium 保證：${okMed.length}/${med.length}`);
+    const segs = r.res.ball.segments;
+    assert.ok(segs.every(s => Array.isArray(s.speedRangeK) && Number.isFinite(s.relSpeedDrag)));
+    const wide = segs.filter(s => s.relSpeedDrag > CONF_RULES.dragRelMax);
+    assert.ok(wide.length > 0, '應該有阻力範圍很寬的段（長的發球）');
+    assert.ok(wide.every(s => s.confidence === 'low'));
+  });
+}
+
+// 側面機位的 medium 例外（種子 1、20 回合，6 段）：5 段是回合結束後的反彈段、1 段扣球，3D 誤差 1.2–2.7 m，
+// 但含先驗與不含先驗的位置 σ 都只有 0.2–0.3 m：擬合落在沿視線方向的錯誤局部解，共變異數（局部曲率）看不出來。
+for (const camera of CAMS) {
+  test(`信心等級（${camera}）：medium ⇒ 初速 < 20%、RMSE < 1 m（至少 95% 的段）`, camera === 'side' ? { todo: '未達標：側面 78/84（93%），錯誤局部解的段被標 medium，見註解' } : {}, () => {
+    const med = match(camera).ball.segs.filter(s => s.conf === 'medium' && s.trueFrac >= 0.8);
+    const okMed = med.filter(s => s.v0Err < 0.20 && s.rmse3d < 1.0);
+    assert.ok(okMed.length >= 0.95 * med.length, `${okMed.length}/${med.length}`);
+  });
+}
+
+test('追蹤（擬真偵測器：閃爍、10 fps、切框／併框、腳點誤差和框高成比例）：每隊同時最多 6 條、沒有場外的可見追蹤、片段數有限', () => {
+  for (const camera of CAMS) for (const seed of [1, 2]) {
+    const r = caseTracking(seed, camera, { occlusion: true, det: { realistic: true, fps: 10 } });
+    // 實測（種子 1–3）：可見追蹤 13–18 條、每隊同時最多 6 條、場外 0 條；沒有補空檔時是 37–60 條
+    assert.ok(r.maxSide <= 6, `${camera} ${seed} 每隊同時 ${r.maxSide} 條`);
+    assert.equal(r.meanOff, 0);
+    assert.ok(r.nTracks <= 20, `${camera} ${seed} 可見追蹤 ${r.nTracks} 條`);
+  }
+});
+
+test('追蹤：補空檔把片段接起來（片段變少），而且不因此多出跨網的追蹤', () => {
+  const { truth, raw } = simulateMatch({ seed: 2, camera: 'endline', duration: 30, jumps: false, det: { realistic: true, fps: 10 } });
+  const cam = estimatedCamera(truth.camera, 2);
+  const onAll = trackPlayers(raw.frames, cam).tracks, offAll = trackPlayers(raw.frames, cam, {}, { closeGap: 0 }).tracks;
+  const on = onAll.filter(t => t.visible), off = offAll.filter(t => t.visible);
+  assert.ok(on.length < off.length, `補空檔 ${on.length} 條、不補 ${off.length} 條`);
+  // 跨網：兩側都有 ≥ 5% 的樣本離網 2.5 m 以上。擬真偵測器下，網前兩隊球員重疊（併框）時線上追蹤本身就會對調 ID，
+  // 不補空檔也有；這裡只保證補空檔不增加這種追蹤（補空檔本身拒絕跨網的配對）。算全部追蹤（含不顯示的），
+  // 因為不補空檔時有些跨網的片段太短而不顯示，只算可見的會誤判。
+  const crossing = (list) => list.filter(tr => { let a = 0, b = 0; tr.x.forEach(x => { if (x < -2.5) a++; if (x > 2.5) b++; }); return Math.min(a, b) > 0.05 * tr.x.length; }).length;
+  assert.ok(crossing(onAll) <= crossing(offAll), `跨網追蹤：補 ${crossing(onAll)}、不補 ${crossing(offAll)}`);
+});
+
+// 實拍回歸（審查 S1／S2）：tekma 片段，一個進行中的回合、沒有發球、球沒落地（衍生資料與授權見 tests/fixtures/volleyball/README.md）。
+// 實測（兩份偵測結果）：回合 1、發球 0、位置不合理 0、可見追蹤 17、場外 0、覆蓋 0.89、多出事件 1；
+// 可見追蹤 17 而不是 16：補空檔拒絕會造成明顯跨網的配對（拿掉這條規則是 15 條，但其中幾條追蹤跨網，身分是錯的）。
+// 觸球召回（high+med）14/21 與 13/21、隊伍正確 5/14 與 4/13。
+const realCache = new Map();
+const real = (n) => { if (!realCache.has(n)) realCache.set(n, scoreReal(n)); return realCache.get(n); };
+for (const n of REAL_DUMPS) {
+  test(`實拍回歸（${n}）：一個回合、沒有發球、事件位置合理、追蹤不破碎`, () => {
+    const r = real(n);
+    assert.equal(r.rallies, 1); assert.equal(r.serves, 0);
+    assert.equal(r.implausible, 0);
+    // 回歸下限（現況）：可見追蹤 ≤ 18（實測 17）；目標 ≤ 16 見下面的 TODO
+    assert.ok(r.visibleTracks <= 18, `可見追蹤 ${r.visibleTracks}`);
+    assert.equal(r.offCourtTracks, 0);
+    assert.ok(r.coverage >= 0.85, `覆蓋 ${r.coverage}`);
+    assert.ok(r.extra <= 4, `多出事件 ${r.extra}`);
+    assert.ok(r.res.ball.staticCandidates > 0 || r.res.quality.staticCandidates > 0, '核心的靜止點過濾仍在作用（(1192,336) 附近的漂移點）');
+    // 回歸下限（現況，不是目標）：召回 high+med ≥ 13/21
+    assert.ok(r.recallHM >= 13, `召回 ${r.recallHM}/${r.nHM}`);
+  });
+  test(`實拍目標（${n}）：觸球召回 high+med ≥ 17/21、隊伍正確 ≥ 80%、可見追蹤 ≤ 16`, { todo: '未達標：召回 13–14/21、隊伍 4–5/13–14、可見追蹤 17；見報告' }, () => {
+    const r = real(n);
+    assert.ok(r.visibleTracks <= 16, `可見追蹤 ${r.visibleTracks}`);
+    assert.ok(r.recallHM >= 17, `召回 ${r.recallHM}/${r.nHM}`);
+    assert.ok(r.sideOk >= 0.8 * r.sideN, `隊伍 ${r.sideOk}/${r.sideN}`);
+  });
+}

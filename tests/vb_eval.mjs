@@ -149,7 +149,7 @@ export function evalBall(ball, truth, cam, { pxSigma = 1.5 } = {}) {
     // 同一組觀測，含阻力／不含阻力重擬合
     const obs = s.obs.map(o => ({ c: { f: o.f, i: o.i }, t: o.t, u: o.u, v: o.v, w: 1 / pxSigma }));
     const refit = (k) => { const f = fitSegment(obs, cam, k); if (!f) return null; const { V: W } = trajectory(f.p, f.v, f.tref, [t0], k); return Math.abs(Math.hypot(...W[0]) - vTrue) / vTrue; };
-    segs.push({ type: fl.type, flight: fl, nObs: s.obs.length, trueFrac: tr.length / s.obs.length, conf: s.confidence, prior: !!(s.prior && (s.prior.start != null || s.prior.end)), rmse3d, apexErr, apexErr3d, v0Err, v0ErrNoDrag: refit(0), v0ErrDragRefit: refit(truth.k) });
+    segs.push({ seg: s, type: fl.type, flight: fl, nObs: s.obs.length, trueFrac: tr.length / s.obs.length, conf: s.confidence, prior: !!(s.prior && (s.prior.start != null || s.prior.end)), rmse3d, apexErr, apexErr3d, v0Err, v0ErrNoDrag: refit(0), v0ErrDragRefit: refit(truth.k) });
   }
   // 可見的真球觀測數
   let vis = 0;
