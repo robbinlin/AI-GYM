@@ -265,6 +265,7 @@ td .unit { color: var(--muted); font-size: 11px; }
 .tn-tag.bad { border-color: var(--bad); }
 .tn-tag.good { border-color: var(--good); }
 .tn-tag.ref { border-color: var(--warn); }
+.tn-tag.open { border-style: dashed; }
 .tn-tag i { font: 400 11.5px var(--font-mono); color: var(--muted); font-style: normal; }
 .tn-stage { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .tn-3d { position: relative; width: 100%; height: min(76vh, 560px); min-height: 380px; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: #070D13; }
@@ -442,6 +443,7 @@ main:has(#view-vb:not([hidden])), main:has(#view-vb-setup:not([hidden])) { max-w
 .vb-timeline { position: relative; overflow-x: auto; overflow-y: hidden; margin-top: 12px; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .vb-tl { position: relative; height: 168px; cursor: pointer; }
 .vb-tl-rally { position: absolute; top: 0; bottom: 20px; background: rgba(95,227,240,0.06); border-left: 1px solid var(--line-2); }
+.vb-tl-rally.open { background: linear-gradient(90deg, rgba(95,227,240,0.06) 70%, rgba(95,227,240,0)); border-right: 1px dashed var(--line-2); }
 .vb-tl-rally span { position: absolute; left: 6px; right: 4px; top: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vb-tl-end { position: absolute; top: 0; bottom: 22px; width: 0; border-left: 2px solid var(--muted); }
 .vb-tl-end.manual { border-left: 2px dashed var(--warn); }
@@ -493,7 +495,8 @@ body.vb-busy #vb-edit, body.vb-busy #vb-events, body.vb-busy #vb-players { opaci
 .vb-hidden summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; color: var(--muted); font-size: 13px; }
 .vb-hidden ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .vb-hidden li { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px; }
-.vb-hidden li span { min-width: 0; overflow-wrap: anywhere; }
+.vb-hidden li > div { min-width: 0; overflow-wrap: anywhere; }
+.vb-hidden li .why { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 
 /* 熱區、接發球 */
 .vb-heat-grid, .vb-recv-grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
@@ -516,3 +519,9 @@ body.vb-busy #vb-edit, body.vb-busy #vb-events, body.vb-busy #vb-players { opaci
   .vb-diagram { max-width: min(260px, 70vw); }
 }
 @media (max-width: 699px) { .vb-recv-svg .lbl { font-size: 0.95px; } }
+.vb-autofix { margin: 6px 0 2px; padding: 6px 10px; border-radius: 8px; background: rgba(255,200,87,0.12); border: 1px solid rgba(255,200,87,0.5); color: var(--text); font-size: 13.5px; display: flex; gap: 8px; align-items: flex-start; }
+.vb-scroll { --fadeL: 0px; --fadeR: 0px; -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fadeL), #000 calc(100% - var(--fadeR)), transparent 100%); mask-image: linear-gradient(to right, transparent 0, #000 var(--fadeL), #000 calc(100% - var(--fadeR)), transparent 100%); }
+.vb-scroll.more-right { --fadeR: 36px; }
+.vb-scroll.more-left { --fadeL: 24px; }
+.vb-autofix p { margin: 0; flex: 1; }
+.vb-autofix .btn { flex: none; min-height: 40px; }

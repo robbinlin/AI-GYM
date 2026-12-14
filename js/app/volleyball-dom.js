@@ -46,3 +46,16 @@ export function downloadText(name, text, type = 'text/plain') {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
+
+// 橫向捲動的表格：右邊（或左邊）還有欄位時，邊緣淡出提示；捲到底時淡出消失。
+function updateCue(w) {
+  const max = w.scrollWidth - w.clientWidth;
+  w.classList.toggle('more-right', max > 2 && w.scrollLeft < max - 2);
+  w.classList.toggle('more-left', max > 2 && w.scrollLeft > 2);
+}
+export function scrollCues(root = document) {
+  for (const w of root.querySelectorAll('.vb-scroll')) {
+    if (!w.__cue) { w.__cue = true; w.addEventListener('scroll', () => updateCue(w), { passive: true }); }
+    updateCue(w);
+  }
+}
