@@ -20,7 +20,7 @@ const h = (tag, attrs = {}, ...kids) => {
 const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') : '–');
 const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
-const views = { home: $('#view-home'), work: $('#view-work'), result: $('#view-result'), tennis: $('#view-tennis') };
+const views = { home: $('#view-home'), work: $('#view-work'), result: $('#view-result'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false };
 
 function show(name) {
@@ -59,15 +59,17 @@ function setStatus(t) { $('#work-status').textContent = t; }
 function fmtEta(sec) { const s = Math.ceil(sec); return s < 90 ? `${s} 秒` : `${Math.round(s / 60)} 分鐘`; }
 function setProgress(p) { const bar = $('#work-progress'); bar.hidden = p == null; if (p != null) bar.firstElementChild.style.width = (Math.max(0, Math.min(1, p)) * 100).toFixed(1) + '%'; }
 
-// ---------- 運動切換（重量訓練／網球） ----------
+// ---------- 運動切換（重量訓練／網球／排球） ----------
 const SPORT_KEY = 'motionlab.sport';
-let tennis = null, tennisLoading = null;
+const SPORTS = ['lift', 'tennis', 'volleyball'];
+let tennis = null, tennisLoading = null, volleyball = null, volleyballLoading = null;
 state.sport = 'lift';
-try { if (localStorage.getItem(SPORT_KEY) === 'tennis') state.sport = 'tennis'; } catch { /* 無法保存 */ }
-if (new URLSearchParams(location.search).get('sport') === 'tennis') state.sport = 'tennis';
+try { const v = localStorage.getItem(SPORT_KEY); if (SPORTS.includes(v)) state.sport = v; } catch { /* 無法保存 */ }
+{ const q = new URLSearchParams(location.search).get('sport'); if (SPORTS.includes(q)) state.sport = q; }
 function applySport() {
   for (const e of $$('[data-sport]')) e.hidden = e.dataset.sport !== state.sport;
   for (const b of $$('[data-sport-btn]')) { const on = b.dataset.sportBtn === state.sport; b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', on); }
+  if (state.sport === 'volleyball') $('#model-box').hidden = true; else if (state.poseReady != null) refreshModelBox('');
   homeError('');
 }
 for (const b of $$('[data-sport-btn]')) b.addEventListener('click', () => { state.sport = b.dataset.sportBtn; try { localStorage.setItem(SPORT_KEY, state.sport); } catch { /* 無法保存 */ } applySport(); });
@@ -76,6 +78,20 @@ async function loadTennis() {
   tennisLoading ??= import('./tennis-main.js').then((m) => { tennis = m.createTennis({ show, setStatus, setProgress, homeError, workCanvas, fmtEta, getDownloads: () => hostDownloads }); state.tennis = tennis.state; return tennis; });
   return tennisLoading;
 }
+async function loadVolleyball() {
+  if (volleyball) return volleyball;
+  volleyballLoading ??= import('./volleyball-main.js').then((m) => { volleyball = m.createVolleyball({ show, homeError, fmtEta }); state.volleyball = volleyball.state; return volleyball; });
+  return volleyballLoading;
+}
+const VB_LOAD_FAIL = '排球分析模組載入失敗，請重新整理頁面再試一次。';
+$('#vb-import').addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  homeError('');
+  cleanup();
+  try { (await loadVolleyball()).importFile(file); } catch (e) { console.error(e); show('home'); homeError(VB_LOAD_FAIL); }
+});
 (function restoreTennisSettings() {
   const tf = $('#tennis-settings'), KEY = 'motionlab.tennis.settings';
   try { const o = JSON.parse(localStorage.getItem(KEY) || '{}'); for (const [k, v] of Object.entries(o)) { const elx = tf.elements[k]; if (elx && v != null) elx.value = v; } } catch { /* 無法讀取 */ }
@@ -96,6 +112,10 @@ $('#file-input').addEventListener('change', async (ev) => {
   cleanup();
   if (state.sport === 'tennis') {
     try { (await loadTennis()).startFromFile(file); } catch (e) { console.error(e); show('home'); homeError('網球分析模組載入失敗，請重新整理頁面再試一次。'); }
+    return;
+  }
+  if (state.sport === 'volleyball') {
+    try { (await loadVolleyball()).startFromFile(file); } catch (e) { console.error(e); show('home'); homeError(VB_LOAD_FAIL); }
     return;
   }
   state.demo = false;
@@ -322,6 +342,10 @@ $('#btn-demo').addEventListener('click', async () => {
     try { (await loadTennis()).startDemo(); } catch (e) { console.error(e); show('home'); homeError('網球分析模組載入失敗，請重新整理頁面再試一次。'); }
     return;
   }
+  if (state.sport === 'volleyball') {
+    try { (await loadVolleyball()).startDemo(); } catch (e) { console.error(e); show('home'); homeError(VB_LOAD_FAIL); }
+    return;
+  }
   state.demo = true;
   const raw = makeDemoRaw();
   const res = computeResults(raw);
@@ -331,6 +355,7 @@ $('#btn-demo').addEventListener('click', async () => {
 
 function cleanup() {
   tennis?.cleanup();
+  volleyball?.cleanup();
   $('#tn-confirm').hidden = true;
   state.player?.dispose(); state.player = null;
   state.viewer?.dispose(); state.viewer = null;
@@ -633,7 +658,7 @@ const modelBox = $('#model-box');
 async function refreshModelBox(msg) {
   const st = await modelStatus(readSettings().model);
   state.poseReady = st.builtin || !!st.user;
-  modelBox.hidden = st.builtin;
+  modelBox.hidden = st.builtin || state.sport === 'volleyball';
   if (st.builtin) return;
   const mb = st.user ? (st.user.size / 1048576).toFixed(1) : null;
   $('#model-state').textContent = st.user

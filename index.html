@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>動析 Motion Lab｜深蹲與網球動作分析</title>
+<title>動析 Motion Lab｜深蹲、網球與排球動作分析</title>
 <meta name="claude:search" content="用手機拍攝的深蹲影片，在瀏覽器內同時分析槓鈴速度（VBT）與人體姿勢：每一下的平均與峰值速度、速度流失、槓鈴路徑、膝髖角度、深度、診斷建議、3D 人形、負荷速度曲線與 1RM 推估。影片不離開裝置。">
 <meta name="description" content="手機拍攝、瀏覽器內分析：深蹲的槓鈴速度與姿勢，網球揮拍的 3D 動作與矯正對照。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -27,15 +27,19 @@
     <div class="sport-switch" role="group" aria-label="選擇運動">
       <button type="button" class="btn" data-sport-btn="lift" aria-pressed="true">重量訓練</button>
       <button type="button" class="btn" data-sport-btn="tennis" aria-pressed="false">網球</button>
+      <button type="button" class="btn" data-sport-btn="volleyball" aria-pressed="false">排球</button>
     </div>
     <div class="hero">
       <h1 data-sport="lift">用手機拍一段深蹲，<wbr>同時看<em>槓鈴速度</em>和<em>身體姿勢</em></h1>
       <h1 data-sport="tennis" hidden>用手機拍一段網球，<wbr>看<em>自己的動作</em>和<em>矯正版</em>疊在一起</h1>
+      <h1 data-sport="volleyball" hidden>用固定機位拍一段排球，<wbr>看整個回合的<em>3D 重播</em>和<em>數據</em></h1>
       <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。</p>
       <div class="actions">
         <label class="btn primary" for="file-input">選擇或拍攝影片</label>
         <input type="file" id="file-input" accept="video/*" class="visually-hidden">
         <button type="button" class="btn" id="btn-demo">先看示範（模擬資料）</button>
+        <label class="btn ghost" for="vb-import" data-sport="volleyball" hidden>載入分析檔（JSON）</label>
+        <input type="file" id="vb-import" accept=".json,application/json" class="visually-hidden">
       </div>
       <p class="err" id="home-error" role="alert" hidden></p>
     </div>
@@ -82,6 +86,30 @@
             <option value="heavy">精準（較慢）</option>
           </select>
           <small>球員在畫面裡很小時，「精準」會比較穩，但分析時間約多一倍。</small>
+        </label>
+      </div>
+    </form>
+
+    <form class="card" id="vb-settings" autocomplete="off" data-sport="volleyball" hidden>
+      <h2>這段影片的設定</h2>
+      <div class="fields">
+        <label class="field"><span>球網高度</span>
+          <select name="net">
+            <option value="men">男子 2.43 m</option>
+            <option value="women">女子 2.24 m</option>
+            <option value="custom">自訂</option>
+          </select>
+        </label>
+        <label class="field" data-vb-custom-net hidden><span>自訂網高（m）</span>
+          <input name="netCustom" type="number" inputmode="decimal" min="1.5" max="2.6" step="0.01" value="2.35">
+          <small>量網子中間的上緣到地面。網高用來校正鏡頭與算球的高度。</small>
+        </label>
+        <label class="field"><span>偵測精度</span>
+          <select name="quality">
+            <option value="lite2">標準</option>
+            <option value="lite0">快速（漏掉的人會多一些）</option>
+          </select>
+          <small>標準較準但分析時間約多一倍；30 秒的片段在一般電腦上約 2–5 分鐘。</small>
         </label>
       </div>
     </form>
@@ -138,6 +166,17 @@
       </ol>
     </details>
 
+    <details class="card guide" data-sport="volleyball" hidden>
+      <summary><h2>怎麼拍，結果才準</h2></summary>
+      <ol>
+        <li><b>手機固定在腳架上，整段不要動、不要變焦。</b>鏡頭一動，球場校正就失效。</li>
+        <li><b>站高一點，從端線後方或邊線外側拍。</b>離地 2–4 公尺最好，看得到整個球場的地板線。</li>
+        <li><b>不要用超廣角（0.5×）。</b>畫面變形會讓位置算不準。</li>
+        <li><b>一次分析一段 60 秒以內的片段。</b>長影片可以分段分析。</li>
+        <li><b>光線充足、球網和場線清楚。</b>開始分析前要在畫面上點出球場的角和線。</li>
+      </ol>
+    </details>
+
     <details class="card guide" data-sport="lift">
       <summary><h2>怎麼拍，結果才準</h2></summary>
       <ol>
@@ -158,6 +197,17 @@
         <li><b>逐拍數據與練習</b>：重複出現的問題附上改法和可以在球場做的練習。</li>
       </ul>
       <p class="fine">用單一鏡頭估計 3D，角度誤差約 5–10°，適合找方向，不能取代教練。矯正版是依規則從你自己的動作修改出來的示意，不是真人示範。判定的門檻是暫定值，尚未以實驗資料驗證。</p>
+    </div>
+
+    <div class="card plain" data-sport="volleyball" hidden>
+      <h2>排球分析能做什麼</h2>
+      <ul class="feature-list">
+        <li><b>3D 重播</b>：雙方球員的位置與球的 3D 軌跡，可以從俯視、端線、側面、跟球或原鏡頭位置看。</li>
+        <li><b>疊在影片上檢查</b>：用校正出來的鏡頭把場線、球員與球畫回原影片，對不對一眼就知道。</li>
+        <li><b>事件與數據</b>：發球、接發、舉球、攻擊、攔網，球速、觸球高度、移動距離、站位熱區。</li>
+        <li><b>每一步都能改</b>：隱藏或合併追蹤、換隊、改名、改事件、補觸球，隨時可以復原。</li>
+      </ul>
+      <p class="fine">單一鏡頭推估 3D 有誤差，每個數字都附信心等級，信心低的不列入平均。自動辨識背號、戰術評分不在這一版的範圍內。</p>
     </div>
 
     <div class="card plain" data-sport="lift">
@@ -411,6 +461,136 @@
       <summary><h2>方法與誤差說明</h2></summary>
       <dl class="kv" id="tn-kv"></dl>
       <div class="prose" id="tn-method"></div>
+    </details>
+  </section>
+  <!-- 排球：選片段、校正、分析 -->
+  <section id="view-vb-setup" class="view" hidden>
+    <ol class="vb-steps" aria-label="步驟">
+      <li data-step="segment">選片段</li>
+      <li data-step="calib">校正球場</li>
+      <li data-step="run">分析</li>
+    </ol>
+    <div class="card" id="vb-seg-card" hidden>
+      <div class="card-head"><h2>選要分析的片段</h2><span class="sub" id="vb-seg-sub"></span></div>
+      <div class="stage" id="vb-seg-stage"><video id="vb-seg-video" class="stage-video" playsinline muted preload="auto"></video></div>
+      <div class="transport">
+        <button type="button" class="btn small primary" id="vb-seg-play">播放</button>
+        <input type="range" id="vb-seg-seek" min="0" max="1" step="0.01" value="0" aria-label="影片時間">
+        <span class="mono clock" id="vb-seg-clock"></span>
+      </div>
+      <div class="vb-seg-range">
+        <div class="vb-seg-end"><span>起點</span><b class="mono" id="vb-seg-t0"></b><button type="button" class="btn small" id="vb-seg-set0">設成目前時間</button></div>
+        <div class="vb-seg-end"><span>終點</span><b class="mono" id="vb-seg-t1"></b><button type="button" class="btn small" id="vb-seg-set1">設成目前時間</button></div>
+      </div>
+      <div class="vb-seg-bar" id="vb-seg-bar" aria-hidden="true"><i></i></div>
+      <p class="status" id="vb-seg-msg" role="status"></p>
+      <div class="actions">
+        <button type="button" class="btn primary" id="vb-seg-next">下一步：校正球場</button>
+        <button type="button" class="btn ghost" id="vb-seg-cancel">取消</button>
+      </div>
+    </div>
+    <div class="card" id="vb-calib-card" hidden>
+      <div class="card-head"><h2>校正球場</h2><span class="sub" id="vb-calib-sub"></span></div>
+      <div id="vb-calib-host"></div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="vb-calib-go" disabled>開始分析</button>
+        <button type="button" class="btn" id="vb-calib-back">回上一步</button>
+        <button type="button" class="btn ghost" id="vb-calib-cancel">取消</button>
+      </div>
+    </div>
+    <div class="card" id="vb-run-card" hidden>
+      <div class="card-head"><h2 id="vb-run-title">分析中</h2><span class="sub" id="vb-run-sub"></span></div>
+      <p class="status" id="vb-run-status" role="status" aria-live="polite"></p>
+      <div class="progress" id="vb-run-progress"><i></i></div>
+      <p class="fine">分析時請保持這個頁面開著。影片只在這台裝置上處理。</p>
+      <div class="actions">
+        <button type="button" class="btn" id="vb-run-cancel">取消分析</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 排球結果 -->
+  <section id="view-vb" class="view" hidden>
+    <div id="vb-notices"></div>
+    <header class="tn-head">
+      <p class="eyebrow" id="vb-eyebrow"></p>
+      <h1>排球回合 <em>3D 重播</em></h1>
+      <div class="tn-tags" id="vb-tags"></div>
+    </header>
+    <div class="vb-stage">
+      <div class="card vb-video-card">
+        <div class="card-head"><h2 id="vb-video-title">原始影片</h2>
+          <label class="check"><input type="checkbox" id="vb-overlay-on" checked> 疊上分析結果</label></div>
+        <div class="stage" id="vb-video-stage">
+          <video id="vb-video" class="stage-video" playsinline muted preload="auto"></video>
+          <canvas id="vb-overlay"></canvas>
+          <span class="vb-sim-badge" id="vb-video-badge" hidden>模擬資料・示意畫面</span>
+        </div>
+        <p class="fine" id="vb-video-hint">點畫面上的球員可以選取他；選取後可以在下方「修正」改名、換隊或隱藏。</p>
+      </div>
+      <div class="card vb-3d-card">
+        <div class="card-head"><h2>3D 重播</h2><span class="sub" id="vb-3d-sub"></span></div>
+        <div class="vb-3d" id="vb-3d"><span class="vb-sim-badge" id="vb-3d-badge" hidden>模擬資料</span><p class="tn-3d-msg" id="vb-3d-msg" hidden></p></div>
+        <div class="seg vb-presets" role="group" aria-label="視角" id="vb-presets">
+          <button type="button" class="btn small" data-preset="orbit">自由旋轉</button>
+          <button type="button" class="btn small" data-preset="top">俯視</button>
+          <button type="button" class="btn small" data-preset="end">端線後方</button>
+          <button type="button" class="btn small" data-preset="side">側面</button>
+          <button type="button" class="btn small" data-preset="follow">跟球</button>
+          <button type="button" class="btn small" data-preset="camera">原機位</button>
+        </div>
+        <div class="chart-legend" id="vb-3d-legend"></div>
+      </div>
+    </div>
+    <div class="card vb-transport">
+      <div class="transport">
+        <button type="button" class="btn small primary" id="vb-play">播放</button>
+        <input type="range" id="vb-seek" min="0" max="1" step="0.001" value="0" aria-label="時間軸">
+        <span class="mono clock" id="vb-clock"></span>
+      </div>
+      <div class="transport wrap">
+        <div class="seg" role="group" aria-label="播放速度" id="vb-speed">
+          <button type="button" class="btn small" data-rate="0.25">0.25×</button>
+          <button type="button" class="btn small on" data-rate="0.5">0.5×</button>
+          <button type="button" class="btn small" data-rate="1">1×</button>
+        </div>
+        <button type="button" class="btn small" id="vb-step-back" aria-label="上一格">◀ 上一格</button>
+        <button type="button" class="btn small" id="vb-step-fwd" aria-label="下一格">下一格 ▶</button>
+      </div>
+      <div class="vb-timeline" id="vb-timeline"></div>
+      <div class="chart-legend" id="vb-timeline-legend"></div>
+    </div>
+    <div class="card" id="vb-edit-card">
+      <div class="card-head"><h2>修正</h2><span class="sub" id="vb-edit-sub"></span></div>
+      <div id="vb-edit"></div>
+    </div>
+    <div class="card" id="vb-events-card">
+      <div class="card-head"><h2>事件</h2><span class="sub" id="vb-events-sub"></span></div>
+      <div id="vb-events"></div>
+    </div>
+    <div class="card" id="vb-players-card">
+      <div class="card-head"><h2>球員</h2><span class="sub">點一列選取</span></div>
+      <div id="vb-players"></div>
+    </div>
+    <div class="card" id="vb-ball-card">
+      <div class="card-head"><h2>球速與高度</h2><span class="sub">信心低的不列入平均</span></div>
+      <div id="vb-ball"></div>
+    </div>
+    <div class="card" id="vb-heat-card">
+      <div class="card-head"><h2>站位熱區</h2><span class="sub">每格 0.5 m，停留時間</span></div>
+      <div id="vb-heat"></div>
+    </div>
+    <div class="card" id="vb-recv-card">
+      <div class="card-head"><h2>接發球站位</h2><span class="sub">發球瞬間，接發隊的位置</span></div>
+      <div id="vb-recv"></div>
+    </div>
+    <div class="card" id="vb-export-card">
+      <div class="card-head"><h2>匯出</h2></div>
+      <div id="vb-export"></div>
+    </div>
+    <details class="card" id="vb-info-card">
+      <summary><h2>分析資訊與準確度說明</h2></summary>
+      <div id="vb-info"></div>
     </details>
   </section>
 </main>

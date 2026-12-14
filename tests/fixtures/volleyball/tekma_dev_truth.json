@@ -1,0 +1,13 @@
+{ "version": 2,
+  "how": "by eye from full-frame stills; times ±0.25 s from each clip's start; A = near half (x<0), B = far half; same camera and calibration points as the tekma rally. serve.t is the moment the server hits the ball (version 1 gave the toss instead); toss.t is when the ball leaves the hand. Only contacts the annotator could see are listed; 'contactsComplete' says whether the list covers the whole rally.",
+  "clips": {
+    "tekma_r2": { "dur": 11, "rallies": 1, "toss": { "t": 2.2 }, "serve": { "t": 2.92, "side": "B" }, "end": { "t": 5.2, "why": "reception shanked out of play to the side", "winner": "B" }, "contactsComplete": true,
+      "contacts": [ { "t": 2.92, "side": "B", "kind": "serve" }, { "t": 3.88, "side": "A", "kind": "reception" } ] },
+    "tekma_r3": { "dur": 17, "rallies": 1, "toss": { "t": 2.4 }, "serve": { "t": 3.02, "side": "B" }, "end": { "t": 11.3, "why": "ball lands on A's left side after a diving attempt", "winner": "B" }, "contactsComplete": false,
+      "contacts": [ { "t": 3.02, "side": "B", "kind": "serve" }, { "t": 4.0, "side": "A", "kind": "reception" } ] },
+    "tekma_r4": { "dur": 11, "rallies": 1, "toss": { "t": 2.2 }, "serve": { "t": 3.05, "side": "B" }, "end": { "t": 4.7, "why": "reception shanked to the left, ball lands off court", "winner": "B" }, "contactsComplete": true,
+      "contacts": [ { "t": 3.05, "side": "B", "kind": "serve" }, { "t": 4.15, "side": "A", "kind": "reception" } ] },
+    "tekma_r5": { "dur": 8.4, "rallies": 1, "toss": { "t": 4.25 }, "serve": { "t": 4.78, "side": "A", "note": "jump serve from behind the near end line" },
+      "end": { "t": 6.3, "why": "the serve is not returned (no reception seen; the far team gathers to celebrate by 8.0 s), most likely long or wide", "winner": "B", "conf": "med" }, "contactsComplete": true,
+      "contacts": [ { "t": 4.78, "side": "A", "kind": "serve" } ] }
+  } }

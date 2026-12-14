@@ -265,6 +265,7 @@ td .unit { color: var(--muted); font-size: 11px; }
 .tn-tag.bad { border-color: var(--bad); }
 .tn-tag.good { border-color: var(--good); }
 .tn-tag.ref { border-color: var(--warn); }
+.tn-tag.open { border-style: dashed; }
 .tn-tag i { font: 400 11.5px var(--font-mono); color: var(--muted); font-style: normal; }
 .tn-stage { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .tn-3d { position: relative; width: 100%; height: min(76vh, 560px); min-height: 380px; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: #070D13; }
@@ -360,3 +361,167 @@ td .unit { color: var(--muted); font-size: 11px; }
 .tn-speed-svg text { font: 400 10.5px var(--font-mono); fill: var(--muted); }
 .tn-speed-svg text.num { fill: var(--text); font-weight: 600; }
 #tn-table .rm { white-space: nowrap; }
+
+/* ---------- 排球 ---------- */
+main:has(#view-vb:not([hidden])), main:has(#view-vb-setup:not([hidden])) { max-width: 1320px; }
+.vb-steps { list-style: none; display: flex; gap: 6px; margin: 6px 0 0; padding: 0; counter-reset: vbstep; flex-wrap: wrap; }
+.vb-steps li { counter-increment: vbstep; font-size: 13px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 4px 12px 4px 6px; display: inline-flex; align-items: center; gap: 6px; }
+.vb-steps li::before { content: counter(vbstep); font: 600 11px/20px var(--font-mono); width: 20px; height: 20px; border-radius: 50%; text-align: center; background: var(--line); color: var(--text); }
+.vb-steps li.on { color: var(--text); border-color: var(--cyan); }
+.vb-steps li.on::before { background: var(--cyan); color: #06222a; }
+.vb-steps li.done::before { content: "✓"; background: var(--good); color: #0b2516; }
+#vb-seg-stage { margin-bottom: 4px; }
+.vb-seg-range { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); margin-top: 10px; }
+.vb-seg-end { display: flex; align-items: center; gap: 10px; }
+.vb-seg-end span { color: var(--muted); font-size: 13px; }
+.vb-seg-end b { font-weight: 600; min-width: 5.5em; }
+.vb-seg-bar { position: relative; height: 8px; background: var(--line); border-radius: 99px; margin: 12px 0 4px; }
+.vb-seg-bar i { position: absolute; top: 0; bottom: 0; background: var(--cyan); border-radius: 99px; }
+.vb-seg-bar i.bad { background: var(--bad); }
+
+/* 校正 */
+.vb-calib-help { margin: 0 0 10px; font-size: 14.5px; min-height: 2.6em; }
+.vb-calib-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.vb-calib-stage { position: relative; width: 100%; margin: 0 auto; background: #05090D; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.vb-calib-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+.vb-calib-canvas:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.vb-loupe { position: absolute; width: 132px; height: 132px; border-radius: 50%; border: 2px solid var(--coral); box-shadow: 0 6px 18px rgba(0,0,0,0.5); pointer-events: none; z-index: 3; }
+.vb-calib-tools { margin-top: 10px; }
+.vb-calib-frame { margin-top: 8px; flex-wrap: wrap; }
+.vb-calib-frame .fine { margin: 0; }
+.vb-calib-side h3 { margin-top: 0; }
+.vb-calib-side .seg { margin-bottom: 10px; }
+.vb-diagram { position: relative; width: 100%; max-width: 300px; margin: 0 auto; }
+.vb-diagram-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vb-diagram-svg .court { fill: none; stroke: #e8f1f5; stroke-width: 0.12; }
+.vb-diagram-svg .half-a { fill: rgba(238,108,77,0.10); }
+.vb-diagram-svg .half-b { fill: rgba(47,175,192,0.10); }
+.vb-diagram-svg .attack { stroke: #e8f1f5; stroke-width: 0.08; opacity: 0.7; }
+.vb-diagram-svg .net { stroke: var(--warn); stroke-width: 0.2; }
+.vb-diagram-svg .team-label { fill: var(--muted); font: 600 1.1px var(--font-body); text-anchor: middle; dominant-baseline: middle; }
+.vb-diagram-svg .cam-label { fill: var(--text); font: 600 0.95px var(--font-body); text-anchor: middle; dominant-baseline: middle; }
+.vb-lm { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; padding: 0; border: 0; background: transparent; cursor: pointer; display: grid; place-items: center; border-radius: 50%; }
+.vb-lm .mk { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--text); background: var(--bg); transition: transform 0.12s; }
+.vb-lm.net .mk { border-radius: 3px; transform: rotate(45deg); border-color: var(--warn); }
+.vb-lm.placed .mk { background: var(--good); border-color: var(--good); }
+.vb-lm.net.placed .mk { background: var(--warn); }
+.vb-lm.outside:not(.placed) .mk { border-style: dashed; opacity: 0.5; }
+.vb-lm.skipped:not(.placed) .mk { opacity: 0.35; }
+.vb-lm.active .mk { border-color: var(--coral); box-shadow: 0 0 0 4px rgba(255,122,89,0.35); animation: vb-pulse 1.1s ease-in-out infinite; }
+.vb-lm:focus-visible { outline: 2px solid var(--cyan); }
+@keyframes vb-pulse { 50% { box-shadow: 0 0 0 8px rgba(255,122,89,0.12); } }
+.vb-diagram-note { text-align: left; }
+.vb-verdict { margin-top: 12px; border: 1px solid var(--line-2); border-left: 4px solid var(--line-2); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.vb-verdict.good { border-left-color: var(--good); }
+.vb-verdict.warn { border-left-color: var(--warn); }
+.vb-verdict.bad { border-left-color: var(--bad); }
+.vb-verdict-title { margin: 0; font-weight: 700; font-size: 15px; }
+.vb-verdict .fine { margin-top: 4px; }
+@media (min-width: 1000px) {
+  .vb-calib-grid { grid-template-columns: minmax(0, 1fr) 300px; align-items: start; }
+}
+
+/* 結果：影片與 3D 並排（桌機）／上下（手機） */
+.vb-stage { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1000px) { .vb-stage { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
+.vb-video-card .card-head, .vb-3d-card .card-head { flex-wrap: wrap; }
+#vb-video-stage { max-height: none; }
+#vb-video-stage canvas { cursor: pointer; }
+.vb-sim-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vb-sim-badge { position: absolute; left: 8px; top: 8px; z-index: 4; background: rgba(8,16,23,0.85); border: 1px solid var(--warn); color: var(--warn); font: 600 12px/1.6 var(--font-body); padding: 1px 8px; border-radius: 6px; pointer-events: none; }
+.vb-3d { position: relative; width: 100%; aspect-ratio: 16 / 10; min-height: 260px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #070D13; }
+.vb-3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.vb-3d-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.vb-3d-label { position: absolute; left: 0; top: 0; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11.5px/18px var(--font-body); padding: 0 6px; border-radius: 4px; background: rgba(8,16,23,0.82); color: var(--text); border-left: 3px solid var(--s1); }
+.vb-3d-label.team-B { border-left-color: var(--s2); }
+.vb-3d-label.sel { background: #fff; color: #081017; }
+.vb-presets { margin-top: 10px; }
+.vb-presets .btn.small, .vb-transport .btn.small, #vb-edit .btn.small, .vb-calib-tools .btn.small, .vb-sel .btn.small { min-height: 40px; }
+.chart-legend i.dash { height: 0; border-top: 2px dashed var(--muted); background: none !important; }
+
+/* 時間軸 */
+.vb-timeline { position: relative; overflow-x: auto; overflow-y: hidden; margin-top: 12px; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.vb-tl { position: relative; height: 168px; cursor: pointer; }
+.vb-tl-rally { position: absolute; top: 0; bottom: 20px; background: rgba(95,227,240,0.06); border-left: 1px solid var(--line-2); }
+.vb-tl-rally.open { background: linear-gradient(90deg, rgba(95,227,240,0.06) 70%, rgba(95,227,240,0)); border-right: 1px dashed var(--line-2); }
+.vb-tl-rally span { position: absolute; left: 6px; right: 4px; top: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vb-tl-end { position: absolute; top: 0; bottom: 22px; width: 0; border-left: 2px solid var(--muted); }
+.vb-tl-end.manual { border-left: 2px dashed var(--warn); }
+.vb-tl-tick { position: absolute; bottom: 3px; transform: translateX(-50%); font: 400 10.5px var(--font-mono); color: var(--muted); white-space: nowrap; }
+.vb-tl-cursor { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
+.vb-tl-ev { position: absolute; width: 40px; height: 40px; margin-left: -20px; padding: 0; border: 0; background: transparent; cursor: pointer; display: grid; place-items: center; }
+.vb-tl-ev span { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 700 13px/1 var(--font-body); color: #081017; border: 2px solid var(--bg); }
+.vb-tl-ev.team-A span { background: var(--s1); }
+.vb-tl-ev.team-B span { background: var(--s2); }
+.vb-tl-ev.conf-low span { opacity: 0.55; outline: 2px dashed var(--muted); outline-offset: 1px; }
+.vb-tl-ev:focus-visible span, .vb-tl-ev:hover span { box-shadow: 0 0 0 2px var(--text); }
+.vb-tl-ev.lane-A0 { top: 46px; } .vb-tl-ev.lane-A1 { top: 18px; } .vb-tl-ev.lane-A2 { top: 18px; margin-left: 0; }
+.vb-tl-ev.lane-B0 { top: 82px; } .vb-tl-ev.lane-B1 { top: 110px; } .vb-tl-ev.lane-B2 { top: 110px; margin-left: 0; }
+.vb-tl-empty { position: absolute; left: 16px; top: 60px; color: var(--muted); font-size: 13px; }
+
+/* 修正 */
+.vb-sel { border: 1px solid var(--line-2); border-left: 4px solid var(--line-2); border-radius: 10px; padding: 10px 12px; background: var(--bg); display: grid; gap: 10px; }
+.vb-sel-title { margin: 0; overflow-wrap: anywhere; }
+.vb-sel-row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: end; }
+.vb-sel-row .field { flex: 1 1 180px; }
+.vb-sel-row input, .vb-sel-row select, .vb-inline select { min-height: 40px; padding: 6px 9px; font-size: 14px; }
+.vb-inline { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.vb-inline select { width: auto; }
+.vb-tools-head { margin: 0; font-size: 13.5px; color: var(--muted); }
+.vb-tools-head b { color: var(--text); }
+.vb-tool-hint { color: var(--violet); }
+.vb-manual { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.vb-manual li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px 2px 10px; font-size: 13px; }
+.vb-hist { font-size: 13px; color: var(--muted); }
+.vb-hist summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; }
+.vb-hist ol { margin: 4px 0; padding-left: 1.4em; }
+.vb-hist li.undone { text-decoration: line-through; opacity: 0.6; }
+.linkish { appearance: none; border: 0; background: none; color: var(--cyan); padding: 6px 2px; min-height: 36px; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-align: left; }
+body.vb-busy #view-vb { cursor: progress; }
+body.vb-busy #vb-edit, body.vb-busy #vb-events, body.vb-busy #vb-players { opacity: 0.55; pointer-events: none; }
+
+/* 表格 */
+.vb-table td.name { font-family: var(--font-body); max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.vb-table td.reason { font-family: var(--font-body); font-size: 12px; color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.vb-table select { width: auto; min-height: 36px; padding: 4px 6px; font-size: 13px; }
+.vb-table tr.low td { color: var(--muted); }
+.vb-table tr.low td:first-child { box-shadow: inset 3px 0 0 var(--line-2); }
+.vb-table .sw, .vb-heat-fig .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
+.vb-glyph { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 700 12px/1 var(--font-body); color: #081017; margin-right: 6px; vertical-align: middle; }
+.vb-glyph.team-A { background: var(--s1); } .vb-glyph.team-B { background: var(--s2); }
+.conf { font: 600 11.5px var(--font-body); padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line-2); }
+.conf-high { border-color: var(--good); } .conf-medium { border-color: var(--warn); } .conf-low { border-style: dashed; color: var(--muted); }
+.vb-hidden { margin-top: 10px; }
+.vb-hidden summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; color: var(--muted); font-size: 13px; }
+.vb-hidden ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.vb-hidden li { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px; }
+.vb-hidden li > div { min-width: 0; overflow-wrap: anywhere; }
+.vb-hidden li .why { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+
+/* 熱區、接發球 */
+.vb-heat-grid, .vb-recv-grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 700px) { .vb-heat-grid, .vb-recv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.vb-heat-fig, .vb-recv-fig { margin: 0; }
+.vb-heat-svg, .vb-recv-svg { width: 100%; height: auto; display: block; background: var(--bg); border-radius: 8px; }
+.vb-heat-svg .court, .vb-recv-svg .court { fill: none; stroke: var(--line-2); stroke-width: 0.06; }
+.vb-heat-svg .attack, .vb-recv-svg .attack { stroke: var(--line-2); stroke-width: 0.05; }
+.vb-heat-svg .net, .vb-recv-svg .net { stroke: var(--muted); stroke-width: 0.1; }
+.vb-recv-svg .lbl { fill: var(--text); font: 600 0.7px var(--font-body); paint-order: stroke; stroke: var(--bg); stroke-width: 0.18px; }
+.vb-heat-fig figcaption, .vb-recv-fig figcaption { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+#vb-notices:empty { display: none; }
+#vb-notices .notice span { display: block; }
+#vb-notices .actions { margin-top: 8px; }
+#vb-settings .field { align-content: start; }
+/* 手機：判定放在示意圖前面（點完就看得到），示意圖縮小 */
+@media (max-width: 999px) {
+  .vb-calib-side { display: flex; flex-direction: column; }
+  .vb-calib-side .vb-verdict { order: -1; margin: 0 0 12px; }
+  .vb-diagram { max-width: min(260px, 70vw); }
+}
+@media (max-width: 699px) { .vb-recv-svg .lbl { font-size: 0.95px; } }
+.vb-autofix { margin: 6px 0 2px; padding: 6px 10px; border-radius: 8px; background: rgba(255,200,87,0.12); border: 1px solid rgba(255,200,87,0.5); color: var(--text); font-size: 13.5px; display: flex; gap: 8px; align-items: flex-start; }
+.vb-scroll { --fadeL: 0px; --fadeR: 0px; -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fadeL), #000 calc(100% - var(--fadeR)), transparent 100%); mask-image: linear-gradient(to right, transparent 0, #000 var(--fadeL), #000 calc(100% - var(--fadeR)), transparent 100%); }
+.vb-scroll.more-right { --fadeR: 36px; }
+.vb-scroll.more-left { --fadeL: 24px; }
+.vb-autofix p { margin: 0; flex: 1; }
+.vb-autofix .btn { flex: none; min-height: 40px; }
