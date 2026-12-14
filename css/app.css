@@ -509,3 +509,9 @@ body.vb-busy #vb-edit, body.vb-busy #vb-events, body.vb-busy #vb-players { opaci
 #vb-notices .notice span { display: block; }
 #vb-notices .actions { margin-top: 8px; }
 #vb-settings .field { align-content: start; }
+/* 手機：判定放在示意圖前面（點完就看得到），示意圖縮小 */
+@media (max-width: 999px) {
+  .vb-calib-side { display: flex; flex-direction: column; }
+  .vb-calib-side .vb-verdict { order: -1; margin: 0 0 12px; }
+  .vb-diagram { max-width: min(260px, 70vw); }
+}

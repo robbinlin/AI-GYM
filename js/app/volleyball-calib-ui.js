@@ -93,8 +93,10 @@ export function createCalibUI(host, opts) {
   function buildDiagram() {
     const L = DIAGRAM_LAYOUTS[st.layout];
     const pad = 2.8;                                    // 公尺：網頂點畫在邊線外面，留邊
-    const [sw, sh] = L.span, vw = sw + 2 * pad, vh = sh + 2 * pad;
-    const s = svg('svg', { viewBox: `${-vw / 2} ${-vh / 2} ${vw} ${vh}`, class: 'vb-diagram-svg', 'aria-hidden': 'true' });
+    const padT = st.layout === 'endline' ? 1.2 : pad;   // 端線機位上方沒有東西，少留一點
+    const padB = st.layout === 'endline' ? pad : 4.8;   // 邊線機位：下方的網頂點和「鏡頭這一側」要錯開
+    const [sw, sh] = L.span, vw = sw + 2 * pad, vh = sh + padB + padT, top0 = sh / 2 + padT;
+    const s = svg('svg', { viewBox: `${-vw / 2} ${-top0} ${vw} ${vh}`, class: 'vb-diagram-svg', 'aria-hidden': 'true' });
     const P = (x, y) => { const [dx, dy] = L.toDiagram(x, y); return [dx, -dy]; };
     const line = (a, b, cls) => { const [x1, y1] = P(...a), [x2, y2] = P(...b); s.append(svg('line', { x1, y1, x2, y2, class: cls })); };
     const [c0, c1] = [P(-HALF_LEN, -HALF_WID), P(HALF_LEN, HALF_WID)];
@@ -107,14 +109,14 @@ export function createCalibUI(host, opts) {
     for (const x of [-3, 3]) line([x, -HALF_WID], [x, HALF_WID], 'attack');
     line([0, -HALF_WID - 1], [0, HALF_WID + 1], 'net');
     for (const [x, t] of [[-6, 'A'], [6, 'B']]) { const [px, py] = P(x, 0); s.append(svg('text', { x: px, y: py, class: 'team-label' }, `${t} 隊`)); }
-    const camAt = st.layout === 'endline' ? P(-HALF_LEN - 1.9, 0) : P(0, -HALF_WID - 1.9);
+    const camAt = st.layout === 'endline' ? P(-HALF_LEN - 1.9, 0) : P(0, -HALF_WID - 3.9);
     s.append(svg('text', { x: camAt[0], y: camAt[1], class: 'cam-label' }, '▼ 鏡頭這一側'));
     diagram.replaceChildren(s);
     diagBtns = new Map();
     for (const D of diagramPoints(st.layout, netHeight)) {
       let [dx, dy] = [D.dx, D.dy];
       if (D.kind === 'net') { if (st.layout === 'endline') dx += Math.sign(dx) * 1.9; else dy += Math.sign(dy) * 1.9; }
-      const b = h('button', { type: 'button', class: `vb-lm ${D.kind}`, 'data-lm': D.id, 'aria-label': describe(D.id, st.layout), style: { left: `${(dx + vw / 2) / vw * 100}%`, top: `${(-dy + vh / 2) / vh * 100}%` }, onclick: () => selectLandmark(D.id) },
+      const b = h('button', { type: 'button', class: `vb-lm ${D.kind}`, 'data-lm': D.id, 'aria-label': describe(D.id, st.layout), style: { left: `${(dx + vw / 2) / vw * 100}%`, top: `${(-dy + top0) / vh * 100}%` }, onclick: () => selectLandmark(D.id) },
         h('span', { class: 'mk', 'aria-hidden': 'true' }));
       diagram.append(b);
       diagBtns.set(D.id, b);
