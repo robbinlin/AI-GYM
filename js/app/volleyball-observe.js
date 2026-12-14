@@ -8,7 +8,7 @@ import { estimateFps, forEachFrame } from './frames.js';
 import { createPersonDetector } from './volleyball-detect.js';
 import { createBallNet, NET_W, NET_H, NET_SEQ } from './volleyball-ballnet.js';
 import { chooseTiling, makeTiles } from '../sports/volleyball/tiling.js';
-import { greyFromRGBA, createBallCandidateExtractor, radiusRangeFrom, isDuplicate, createStaticCameraMeter, mergeCandidates } from '../sports/volleyball/ballcand.js';
+import { greyFromRGBA, createBallCandidateExtractor, radiusRangeFrom, isDuplicate, createStaticCameraMeter, createCutDetector, mergeCandidates, suppressStationary } from '../sports/volleyball/ballcand.js';
 
 export const MAX_SEGMENT_SEC = 60;
 export const BALL_WIDTH = 640;     // 找球用的影像寬度（評估時的設定：約 6–7 ms／格）
@@ -68,6 +68,7 @@ export async function observeVideo(video, opts = {}) {
   const rr = radiusRangeFrom(ballRadiusPx, sc, bw);
   const ex = createBallCandidateExtractor(bw, bh, rr);
   const meter = createStaticCameraMeter();
+  const cutDet = createCutDetector();
   const tiling = chooseTiling(roi, { inputSize: detector.info.inputSize });
   const grey = new Float32Array(bw * bh);
   let prevGrey = null;
@@ -116,6 +117,7 @@ export async function observeVideo(video, opts = {}) {
       const r = ex.push(grey);  // 結果是上一格的（三格差分要用到下一格）
       if (r && idx > 0) diffC[idx - 1] = r.cands.map(toFullDiff);
       meter.push(grey, bw, bh, fr.t);
+      cutDet.push(grey, bw, bh, fr.t);
       tm.ballClassical += performance.now() - ta;
       // 球員：依格號分組，每 fps/personFps 格做一次（25 fps、每秒 10 格 → 每 2、3 格交替）。片段第一格一定做。
       // 該做的格剛好是重複格時，順延到下一個不重複的格
@@ -150,17 +152,23 @@ export async function observeVideo(video, opts = {}) {
     net?.close();
   }
 
+  // 不動的候選點（計分板上閃的數字、燈、反光）不是飛行中的球：合併前先從兩種來源各自去掉，讓出前 10 名的位置
+  const rPriorFull = rr.rPrior / sc;
+  const sNet = suppressStationary(frames.map((_, i) => netC[i] || []), { rPrior: rPriorFull });
+  const sDiff = suppressStationary(frames.map((_, i) => diffC[i] || []), { rPrior: rPriorFull });
   let nNet = 0, nDiff = 0;
   for (let i = 0; i < frames.length; i++) {
-    const balls = mergeCandidates(netC[i] || [], diffC[i] || [], { K: MAX_BALLS });
+    const balls = mergeCandidates(sNet.frames[i], sDiff.frames[i], { K: MAX_BALLS });
     frames[i].balls = balls.map(b => ({ u: r1(b.u), v: r1(b.v), r: Math.round(b.r * 100) / 100, score: Math.round(b.score * 1000) / 1000, src: b.src }));
     for (const b of balls) b.src === 'net' ? nNet++ : nDiff++;
   }
   const totalMs = performance.now() - tAll;
   const work = tm.ballClassical + tm.persons + tm.ballNet;
   const statics = meter.result();
+  const cuts = cutDet.result();
   const warnings = [];
   if (statics.ok === false) warnings.push('畫面看起來不是固定機位（鏡頭在移動、變焦或有剪接）。球員位置與球的軌跡都會不可靠，建議改用腳架固定拍攝的影片。');
+  if (cuts.count) warnings.push(`影片裡有 ${cuts.count} 處剪接（第 ${cuts.cuts.slice(0, 5).map(c => c.t.toFixed(1)).join('、')}${cuts.count > 5 ? '…' : ''} 秒）。剪接前後的畫面不能接在一起分析，請只選同一個鏡頭的片段。`);
   if (!net && opts.ballNet !== false) warnings.push('學習式球偵測沒有載入，只用傳統方法找球，找到的球會少一些。');
   return {
     // 重複格很多（例如 15 fps 的內容放在 30 fps 的容器）時，實際的取樣率是內容的幀率；原始幀率記在 meta.videoFps
@@ -173,9 +181,11 @@ export async function observeVideo(video, opts = {}) {
       roi, personFps,
       ballWidth: bw,
       ballRadiusPx: { min: r1(rr.rMin / sc), max: r1(rr.rMax / sc), prior: r1(rr.rPrior / sc) },
-      counts: { framesDecoded: decoded, duplicatesSkipped: dups, frames: frames.length, personFrames, ballsFromNet: nNet, ballsFromDiff: nDiff },
+      counts: { framesDecoded: decoded, duplicatesSkipped: dups, frames: frames.length, personFrames, ballsFromNet: nNet, ballsFromDiff: nDiff,
+        stationarySuppressed: { net: sNet.removed, diff: sDiff.removed, byRule: { run: sNet.byRule.run + sDiff.byRule.run, recur: sNet.byRule.recur + sDiff.byRule.recur }, rescued: sNet.rescued + sDiff.rescued } },
       ballNet: net ? { loaded: true, ...net.info } : { loaded: false, reason: opts.ballNet === false ? '已關閉' : netError },
       staticCamera: statics,
+      cuts,
       frameStats,
       warnings,
       timing: {

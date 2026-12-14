@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTiles, chooseTiling, letterbox, fromLetterbox, toLetterbox, insideTileContent, mergeTiles, fuseTileSplits, nms, iou, roiFromPolygon } from '../../js/sports/volleyball/tiling.js';
-import { createBallCandidateExtractor, defaultRadiusRange, radiusRangeFrom, isDuplicate, createStaticCameraMeter, mergeCandidates, greyFromRGBA, STATIC_THRESHOLD } from '../../js/sports/volleyball/ballcand.js';
+import { createBallCandidateExtractor, defaultRadiusRange, radiusRangeFrom, isDuplicate, createStaticCameraMeter, mergeCandidates, greyFromRGBA, STATIC_THRESHOLD, suppressStationary, createCutDetector } from '../../js/sports/volleyball/ballcand.js';
 import { torsoHist, torsoRegion } from '../../js/app/volleyball-detect.js';
 import { heatComponents } from '../../js/app/volleyball-ballnet.js';
 import { observeVideo, MAX_SEGMENT_SEC } from '../../js/app/volleyball-observe.js';
@@ -180,7 +180,7 @@ test('球半徑範圍：預設隨畫面寬度縮放，呼叫端的半徑換算�
   const r = radiusRangeFrom(8, 0.5, 640);  // 原始畫面半徑 8 px，分析影像縮一半 → 4 px
   assert.equal(r.rPrior, 4); assert.ok(r.rMin < 4 && r.rMax > 4);
   const r2 = radiusRangeFrom([4, 12], 0.5, 640);
-  assert.equal(r2.rMin, 2); assert.equal(r2.rMax, 6);
+  assert.ok(Math.abs(r2.rMin - 1.2) < 1e-9 && Math.abs(r2.rMax - 7.2) < 1e-9, JSON.stringify(r2));   // 幾何範圍 2–6 px 放寬成 1.2–7.2
   assert.deepEqual(radiusRangeFrom(undefined, 0.5, 640), defaultRadiusRange(640));
 });
 
@@ -232,6 +232,61 @@ test('候選點聯集：學習式的排前面、相近的不重複、最多 10 �
   assert.equal(mergeCandidates([{ u: 0, v: 0, r: 2 }], many).length, 10);
   assert.equal(mergeCandidates([{ u: 0, v: 0, r: 2 }], many)[0].src, 'net');
   assert.deepEqual(mergeCandidates([], []), []);
+});
+
+// ---------- 不動的候選點 ----------
+/** 球沿拋物線飛（原始像素，每格 vx、初速 vy、重力 g），回傳每格的位置。 */
+const flight = (n, { x0 = 100, y0 = 500, vx = 6, vy = -14, g = 0.5 } = {}) => Array.from({ length: n }, (_, i) => ({ u: x0 + vx * i, v: y0 + vy * i + 0.5 * g * i * i, r: 6, score: 0.9 }));
+const has = (cs, p, tol = 0.01) => cs.some(c => Math.hypot(c.u - p.u, c.v - p.v) <= tol);
+
+test('不動的候選點：一直在同一處的點去掉，飛過它的球每一格都留下', () => {
+  const ball = flight(40, { x0: 100, y0: 300, vx: 7, vy: 0, g: 0 });     // 水平飛過 (240,300)
+  const blob = { u: 240.5, v: 300.5, r: 5, score: 0.95 };
+  const frames = ball.map((b, i) => [{ ...blob, u: blob.u + (i % 3) * 0.5 }, b]);
+  const r = suppressStationary(frames, { rPrior: 6 });
+  frames.forEach((cs, i) => {
+    assert.ok(has(r.frames[i], ball[i]), `第 ${i} 格的球被去掉了`);
+    // 球正好疊在不動點上的那一格，兩者是同一個位置，留哪一個都可以
+    if (Math.hypot(ball[i].u - blob.u, ball[i].v - blob.v) > 6) assert.ok(!r.frames[i].some(c => c.score === 0.95), `第 ${i} 格的不動點還在`);
+  });
+  assert.ok(r.removed >= 38, `去掉 ${r.removed}`);
+  assert.ok(r.rescued >= 1, '球經過不動點的那一格應該被救回');
+});
+
+test('不動的候選點：閃爍（不連續但反覆回到同一點）的點去掉；短暫停留（7 格）的點保留', () => {
+  const N = 200, frames = Array.from({ length: N }, () => []);
+  for (let i = 0; i < N; i++) if (i % 18 < 4) frames[i].push({ u: 510 + (i % 2), v: 106, r: 6, score: 0.8 });   // 每 18 格亮 4 格
+  for (let i = 50; i < 57; i++) frames[i].push({ u: 900, v: 400, r: 6, score: 0.7 });                        // 停 7 格
+  for (let i = 120; i < 128; i++) frames[i].push({ u: 300, v: 200, r: 6, score: 0.6 });                     // 停 8 格
+  const r = suppressStationary(frames, { rPrior: 6 });
+  assert.ok(!r.frames.some(cs => cs.some(c => c.score === 0.8)), '閃爍點沒有去掉');
+  assert.equal(r.frames.slice(50, 57).filter(cs => cs.some(c => c.score === 0.7)).length, 7);
+  assert.equal(r.frames.slice(120, 128).filter(cs => cs.some(c => c.score === 0.6)).length, 0);
+  assert.equal(r.byRule.run, 8);
+});
+
+test('不動的候選點：拋物線頂點附近每格只移動 1–2 px 的球不去掉；重複格（每個位置出現兩次）也不去掉', () => {
+  // 端線機位看高球：水平幾乎不動，垂直在頂點附近變慢（實拍 16.6 秒的頂點：每格 1、2、4、5 px，影像加速度約 1 px／格²）
+  const apex = flight(30, { x0: 690, y0: 120, vx: 0.3, vy: -14, g: 1 });
+  const r = suppressStationary(apex.map(b => [b]), { rPrior: 6 });
+  assert.equal(r.removed, 0, `頂點的球被去掉 ${r.removed} 格`);
+  const doubled = flight(30).flatMap(b => [[b], [{ ...b }]]);
+  assert.equal(suppressStationary(doubled, { rPrior: 6 }).removed, 0);
+  // 半徑大一倍時容許距離也大一倍：同樣 4 px 的抖動，rPrior 6 會留下、rPrior 12 會判成不動
+  const jitter = Array.from({ length: 10 }, (_, i) => [{ u: 400 + (i % 2) * 4, v: 300, r: 6 }]);   // 10 格：不到「反覆出現」的 12 格
+  assert.equal(suppressStationary(jitter, { rPrior: 6 }).removed, 0);
+  assert.equal(suppressStationary(jitter, { rPrior: 12 }).removed, 10);
+  assert.deepEqual(suppressStationary([], {}).frames, []);
+});
+
+test('剪接偵測：單格整張畫面突變算一次剪接；固定畫面、連續平移都不算', () => {
+  const run = (frames, W, H) => { const d = createCutDetector(); frames.forEach((g, i) => d.push(g, W, H, i / 25)); return d.result(); };
+  const a = makeScene({ n: 20, seed: 12, W: 320, H: 180 }), b = makeScene({ n: 20, seed: 13, W: 320, H: 180, pan: 0 });
+  const other = b.frames.map(g => g.map((v, j) => 255 - v + (j % 7)));          // 另一個鏡頭：完全不同的畫面
+  const cut = run([...a.frames, ...other], 320, 180);
+  assert.equal(cut.count, 1); assert.equal(cut.cuts[0].index, 20);
+  assert.equal(run(a.frames, 320, 180).count, 0);
+  assert.equal(run(makeScene({ n: 30, seed: 14, W: 320, H: 180, pan: 3 }).frames, 320, 180).count, 0);
 });
 
 // ---------- 其他 ----------

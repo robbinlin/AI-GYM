@@ -26,13 +26,17 @@ export function defaultRadiusRange(W) {
 }
 /**
  * 呼叫端給的球半徑（原始畫面像素）→ 分析影像上的範圍。ballRadiusPx 可以是
- * 一個數字（預期半徑：範圍取 0.4–2.3 倍，涵蓋遠近與模糊）或 [最小, 最大]。scale = 分析寬 / 原始寬。
+ * 一個數字（預期半徑：範圍取 0.4–2.3 倍，涵蓋遠近與模糊）或 [最小, 最大]（幾何上的半徑範圍，例如
+ * roi.js 的 ballRadiusRangeFromCalibration）。給範圍時下限放寬到 0.6 倍、上限 1.2 倍：三格差分量到的是「有變化的像素數」
+ * 換算的半徑，球的一部分和背景顏色接近時會偏小（tekma 實測：校正算出 6.25–14.9 px，球的區塊半徑 5.9–11.5 px）。
+ * scale = 分析寬 / 原始寬。
  */
 export function radiusRangeFrom(ballRadiusPx, scale, W) {
   if (ballRadiusPx == null) return defaultRadiusRange(W);
   if (Array.isArray(ballRadiusPx)) {
     const [a, b] = ballRadiusPx.map(v => v * scale);
-    return { rMin: Math.max(0.8, a), rMax: Math.max(a + 0.5, b), rPrior: Math.sqrt(Math.max(0.8, a) * b) };
+    const rMin = Math.max(0.8, 0.6 * a);
+    return { rMin, rMax: Math.max(rMin + 0.5, 1.2 * b), rPrior: Math.sqrt(Math.max(0.8, a) * b) };
   }
   const r = ballRadiusPx * scale;
   return { rMin: Math.max(0.8, 0.4 * r), rMax: Math.max(2, 2.3 * r), rPrior: Math.max(1, r) };
@@ -144,20 +148,22 @@ export function isDuplicate(prevGrey, grey, thr = 0.3, maxChangedFrac = 5.2e-5) 
  * 分數 < STATIC_THRESHOLD 判為非固定機位。門檻由五支評估影片量出（見 tests/unit/volleyball-observe.test.mjs 與交付說明）。
  */
 export const STATIC_THRESHOLD = 0.6;
+/** 縮成寬 SW 的灰階（區塊平均）。回傳 { img, w, h }。 */
+export function shrinkGrey(grey, W, H, SW = 160) {
+  const SH = Math.max(1, Math.round(SW * H / W));
+  const img = new Float32Array(SW * SH), cnt = new Float32Array(SW * SH);
+  for (let y = 0; y < H; y++) {
+    const sy = Math.min(SH - 1, (y * SH / H) | 0);
+    for (let x = 0; x < W; x++) { const k = sy * SW + Math.min(SW - 1, (x * SW / W) | 0); img[k] += grey[y * W + x]; cnt[k]++; }
+  }
+  for (let k = 0; k < img.length; k++) img[k] /= cnt[k] || 1;
+  return { img, w: SW, h: SH };
+}
 export function createStaticCameraMeter({ SW = 160, STEP = 0.25, LAG = 1.0, diff = 12 } = {}) {
   const hist = []; // [{ t, img }]，只留 LAG 秒內的
   const ps = [];
   let nextT = -Infinity, SH = 0;
-  function shrink(grey, W, H) {
-    SH = Math.max(1, Math.round(SW * H / W));
-    const out = new Float32Array(SW * SH), cnt = new Float32Array(SW * SH);
-    for (let y = 0; y < H; y++) {
-      const sy = Math.min(SH - 1, (y * SH / H) | 0);
-      for (let x = 0; x < W; x++) { const k = sy * SW + Math.min(SW - 1, (x * SW / W) | 0); out[k] += grey[y * W + x]; cnt[k]++; }
-    }
-    for (let k = 0; k < out.length; k++) out[k] /= cnt[k] || 1;
-    return out;
-  }
+  const shrink = (grey, W, H) => { const r = shrinkGrey(grey, W, H, SW); SH = r.h; return r.img; };
   return {
     /** 每一格都可以送進來，內部只每 STEP 秒取一張。t：秒。 */
     push(grey, W, H, t) {
@@ -196,4 +202,92 @@ export function mergeCandidates(netCands = [], diffCands = [], { K = 10, minDist
   for (const c of netCands) { if (out.length >= K) break; if (!out.some(o => near(o, c))) out.push({ ...c, src: 'net' }); }
   for (const c of diffCands) { if (out.length >= K) break; if (!out.some(o => near(o, c))) out.push({ ...c, src: 'diff' }); }
   return out;
+}
+
+/**
+ * 剪接偵測。固定機位分數看的是「1 秒前後」的整體變化，取第 10 百分位，剪接只占一兩個取樣時會被平均掉。
+ * 剪接的特徵是單一格的整張畫面突變：和上一格相比，明顯改變（> 24 灰階）的像素比例 ≥ jump，
+ * 而前後各 5 格的這個比例的中位數都 < calm（連續平移、手持晃動時是連續偏高，不是單格尖峰）。
+ * 每格只留一個數字。push 送進「不重複」的格（重複格先跳過，不然 15 fps 內容的每一格都會被看成單格尖峰的鄰居）。
+ */
+export function createCutDetector({ SW = 160, jump = 0.4, calm = 0.15, side = 5 } = {}) {
+  const fr = [], ts = [];
+  let prev = null;
+  return {
+    push(grey, W, H, t) {
+      const { img } = shrinkGrey(grey, W, H, SW);
+      let f = 0;
+      if (prev) { let big = 0; for (let k = 0; k < img.length; k++) if (Math.abs(img[k] - prev[k]) > 24) big++; f = big / img.length; }
+      prev = img; fr.push(f); ts.push(t);
+    },
+    result() {
+      const med = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+      const cuts = [];
+      for (let i = 1; i < fr.length; i++) {
+        if (fr[i] < jump) continue;
+        if (med(fr.slice(Math.max(1, i - side), i)) < calm && med(fr.slice(i + 1, i + 1 + side)) < calm) cuts.push({ index: i, t: +ts[i].toFixed(3), changed: +fr[i].toFixed(3) });
+      }
+      return { count: cuts.length, cuts };
+    },
+  };
+}
+
+/**
+ * 去掉「不動的」候選點（整段處理完之後做）。飛行中的球每格都在移動；一直待在同一個位置的不是飛行中的球：
+ * 計分板上會閃的數字、場邊的燈、反光。學習式偵測特別容易在這些地方反覆給候選點，會讓軌跡擬合拿到一顆「不動的球」。
+ * 兩條規則（任一成立就去掉）：
+ *   1. 連續停留：包含這一格在內，連續 ≥ minRun 格（不重複的格）在 tol 像素內都有候選點。
+ *   2. 反覆出現：整段裡有 ≥ max(minRecur, recurShare × 格數) 格在 cellR 像素內有候選點（閃爍的東西不連續，但一直回到同一點）。
+ * tol 預設 3 px（原始畫面像素，球半徑 6 px 時），cellR = 2 × tol，都隨預期的球半徑 rPrior 等比例。
+ * 實拍端線機位（720p）看高球的頂點：最慢的一段每格移動 1–2 px、垂直方向每格加速約 1 px，8 格內不會停在 3 px 內。
+ * 限制：更遠、更高的球（頂點附近的影像加速度 < 約 0.5 px／格²）可能在頂點被去掉幾格。被拿在手上不動的球本來就不是飛行中的球。
+ * frames：每格的候選點陣列 [{u,v,...}]（原始畫面像素）。回傳 { frames（新陣列）, removed, byRule: { run, recur }, rescued }。
+ */
+export function suppressStationary(frames, { rPrior = 6, tol, cellR, minRun = 8, minRecur = 12, recurShare = 0.05 } = {}) {
+  tol = tol ?? Math.max(1.5, 3 * rPrior / 6);
+  cellR = cellR ?? 2 * tol;
+  const N = frames.length;
+  // 網格索引：每格的候選點放進 cellR 大小的格子，找附近的點只看 3×3 格子
+  const key = (gx, gy) => gx * 100003 + gy;
+  const grid = new Map();
+  frames.forEach((cs, i) => (cs || []).forEach((c) => {
+    const k = key(Math.floor(c.u / cellR), Math.floor(c.v / cellR));
+    let a = grid.get(k); if (!a) grid.set(k, a = []); a.push([i, c.u, c.v]);
+  }));
+  const framesNear = (c, rad) => {
+    const gx = Math.floor(c.u / cellR), gy = Math.floor(c.v / cellR), set = new Set();
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const [i, u, v] of grid.get(key(gx + dx, gy + dy)) || []) if (Math.hypot(u - c.u, v - c.v) <= rad) set.add(i);
+    return set;
+  };
+  const recurMin = Math.max(minRecur, Math.ceil(recurShare * N));
+  // 第一輪：每個候選點標記是否不動（0 = 會動，1 = 連續停留，2 = 反覆出現）
+  const flag = frames.map((cs, i) => (cs || []).map((c) => {
+    if (framesNear(c, cellR).size >= recurMin) return 2;
+    const close = framesNear(c, tol);
+    let a = i, b = i;
+    while (a - 1 >= 0 && close.has(a - 1)) a--;
+    while (b + 1 < N && close.has(b + 1)) b++;
+    return b - a + 1 >= minRun ? 1 : 0;
+  }));
+  // 第二輪：球飛過不動的點時，那一兩格會落在不動點旁邊而被誤標（前後一格也可能被標）。
+  // 前一格、後一格各有一個候選點，兩者相距 > 2·tol（真的在動）、各離這一點 tol 到 maxStep、
+  // 而且這一點大約在兩者中間（等速），就是飛過去的球，留下來。閃爍的點前後兩格要嘛沒有點、要嘛在同一處，救不回來
+  const maxStep = 15 * tol;
+  const moving = (j) => frames[j] || [];
+  let run = 0, recur = 0, rescued = 0;
+  const out = frames.map((cs, i) => (cs || []).filter((c, k) => {
+    if (!flag[i][k]) return true;
+    if (i > 0 && i < N - 1) {
+      const P = moving(i - 1), Q = moving(i + 1);
+      const ok = P.some(p => { const dp = Math.hypot(p.u - c.u, p.v - c.v); return dp > tol && dp < maxStep && Q.some(q => {
+        if (Math.hypot(p.u - q.u, p.v - q.v) <= 2 * tol) return false;
+        const dq = Math.hypot(q.u - c.u, q.v - c.v);
+        return dq > tol && dq < maxStep && Math.hypot((p.u + q.u) / 2 - c.u, (p.v + q.v) / 2 - c.v) < 2 * tol + 0.25 * (dp + dq) / 2;
+      }); });
+      if (ok) { rescued++; return true; }
+    }
+    if (flag[i][k] === 2) recur++; else run++;
+    return false;
+  }));
+  return { frames: out, removed: run + recur, byRule: { run, recur }, rescued };
 }
