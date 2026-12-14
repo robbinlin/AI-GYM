@@ -113,7 +113,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     const c = it.c;
     const serve = isServeStart(c);
     if (cur && pending) {
-      if (serve || (c.t - pending.t > P.longDead && playersSlow(pending.t, c.t))) closePending();
+      if (serve || (c.t - pending.t > P.deadGap && playersSlow(pending.t, c.t))) closePending();
       else pending = null;   // 外推落地之後球還在玩：不是落地（多半是漏了觸球）
     }
     // 正在進行的回合遇到發球（之前球有一段時間沒在飛）：上一個回合在最後的動作時結束（沒看到結果）
