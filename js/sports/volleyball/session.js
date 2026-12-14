@@ -16,15 +16,55 @@ import { NET_HEIGHT } from './court.js';
  * params：各步驟的參數覆寫 { tracker, ball, events }（測試用）。
  */
 export function analyzeVolleyball(raw, calib, opts = {}, params = {}) {
+  try {
+    return analyzeInner(raw, calib, opts || {}, params || {});
+  } catch (err) {
+    // 核心不應該丟例外給介面：任何意外都回傳 ok:false 與原因
+    return { ok: false, reason: 'internal_error', message: String(err && err.message || err) };
+  }
+}
+
+/**
+ * 清理輸入：格子依時間排序、去掉時間不是有限值的格；人框座標或尺寸不是有限值、寬高 ≤ 0 的丟掉；
+ * 球候選點座標不是有限值的丟掉。回傳 { frames, dropped }。
+ */
+export function sanitizeFrames(frames) {
+  const dropped = { frames: 0, persons: 0, balls: 0 };
+  const fin = Number.isFinite;
+  const out = [];
+  for (const fr of frames || []) {
+    if (!fr || !fin(fr.t)) { dropped.frames++; continue; }
+    let persons = null;
+    if (Array.isArray(fr.persons)) {
+      persons = fr.persons.filter(b => b && fin(b.x) && fin(b.y) && fin(b.w) && fin(b.h) && b.w > 0 && b.h > 0);
+      dropped.persons += fr.persons.length - persons.length;
+    }
+    const src = Array.isArray(fr.balls) ? fr.balls : [];
+    const balls = src.filter(b => b && fin(b.u) && fin(b.v) && (b.r == null || fin(b.r)));
+    dropped.balls += src.length - balls.length;
+    out.push(balls.length === src.length && persons === fr.persons ? fr : { ...fr, persons, balls });
+  }
+  out.sort((a, b) => a.t - b.t);
+  return { frames: out, dropped };
+}
+
+function analyzeInner(raw, calib, opts, params) {
+  if (!raw || !Array.isArray(raw.frames)) return { ok: false, reason: 'no_frames', message: 'raw.frames 不是陣列' };
   const netHeight = raw.netHeight ?? calib?.netHeight ?? NET_HEIGHT.men;
   let cam = calib;
   if (calib && calib.points && !calib.P) cam = calibrate(calib.points, { width: raw.width, height: raw.height, netHeight });
-  if (!cam || cam.ok === false || !cam.P) return { ok: false, reason: 'no_calibration', calib: cam || null };
+  if (!cam || cam.ok === false || !cam.P) return { ok: false, reason: cam && cam.reason ? cam.reason : 'no_calibration', calib: cam || null };
+  if (!(cam.C && cam.C[2] > 0)) return { ok: false, reason: 'camera_below_floor', calib: cam };
   withGroundSigma(cam);
-  const fps = raw.fps || 30;
+  const { frames, dropped } = sanitizeFrames(raw.frames);
+  if (frames.length < 2) return { ok: false, reason: 'no_frames', message: '有效的格數少於 2', calib: cam };
+  raw = { ...raw, frames };
+  const fps = raw.fps > 0 ? raw.fps : 30;
 
   const { tracks } = trackPlayers(raw.frames, cam, opts, params.tracker);
-  const ctx = { fps, netHeight, playersAt: (t) => playersAt(tracks, t) };
+  // 球候選點的位置雜訊：在縮小的影像（寬 ballWidth）上偵測時，原尺寸的雜訊約 1.25 × 縮放倍數 px（至少 1.5 px）
+  const ballScale = raw.meta && raw.meta.ballWidth > 0 && raw.width > 0 ? raw.width / raw.meta.ballWidth : 1;
+  const ctx = { fps, netHeight, playersAt: (t) => playersAt(tracks, t), cam, pxSigma: Math.max(1.5, 1.25 * ballScale), clipStart: frames[0].t, clipEnd: frames[frames.length - 1].t, width: raw.width || cam.width, height: raw.height || cam.height };
   const ball = solveBall(raw.frames, cam, ctx, opts, params.ball);
   const { rallies, events } = buildEvents(ball, opts, ctx, params.events);
   const stats = {
@@ -37,6 +77,9 @@ export function analyzeVolleyball(raw, calib, opts = {}, params = {}) {
     tracks: tracks.length, visibleTracks: tracks.filter(t => t.visible).length,
     segments: ball.segments.length, segmentsByConfidence: countBy(ball.segments, 'confidence'),
     events: events.length, eventsByConfidence: countBy(events, 'confidence'),
+    dropped, personFrames: frames.filter(f => Array.isArray(f.persons)).length,
+    ballCandidates: frames.reduce((a, f) => a + f.balls.length, 0),
+    staticCandidates: ball.staticCandidates ?? 0,
   };
   return { ok: true, calib: cam, netHeight, tracks, ball, rallies, events, stats, quality, opts };
 }

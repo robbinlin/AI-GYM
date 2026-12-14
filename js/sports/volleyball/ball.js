@@ -5,6 +5,7 @@ import { BALL_R, DRAG_K, G, HALF_LEN, HALF_WID, NET_HEIGHT, REACH_MAX } from './
 import { project, imageRay } from './calib.js';
 import { trajectory, propagate, untilHeight } from './physics.js';
 import { solve, inverse, lm } from './linalg.js';
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
 export const BALL_DEFAULTS = {
   pxSigma: 1.5,          // 候選點位置雜訊（px）
@@ -14,9 +15,18 @@ export const BALL_DEFAULTS = {
   shortObs: 14,          // 觀測數 ≤ 這個的段視為「短段」，加端點先驗
   contactGap: 0.5,       // 兩段之間間隔 ≤ 這個（秒）才可能是同一次觸球的前後
   contSigma: 0.04,       // 觸球點位置連續的軟約束（m）
-  priorH: 0.7,           // 端點靠近球員的水平先驗（m）
+  priorH: 0.7,           // 端點靠近球員的水平先驗（m，短段）
+  priorHLong: 1.5,       // 長段起點的水平先驗（m）：資料通常已經把深度定住，先驗只在深度很不準時起作用
+  reachSigma: 0.05,      // 觸球點高度必須在 0–REACH_MAX（越界的懲罰，m）
+  bridgeGap: 1.6,        // 球飛出畫面（上緣或兩側）又回來：間隔在這個秒數內就試著當成同一條彈道
+  bodyReject: true,
+  junctionInit: true,    // 聯合精修前，用較長鄰段的接點位置重設短段的初值      // 丟掉黏在人框上一起移動的低信心段
+  kRange: [0.6, 1.5],    // 阻力係數的不確定範圍（倍數）：球速的不確定度要包含阻力模型誤差
   manualWeight: 3,       // 使用者點的球位置，雜訊是自動候選點的 1/3
   linkBonus: 10,         // 選段時，和前一段接得起來的加分（以觀測數計）
+  useScore: true,        // 選段時用偵測分數加權
+  staticPx: 3,           // 靜止假候選點：位置變動 ≤ 這麼多 px
+  staticFrames: 8,       // ……而且連續出現這麼多格（0 = 不過濾）
   usePriors: true,
   useChain: true,
 };
@@ -67,6 +77,7 @@ export function linearBallistic(obs, cam, tref, k = DRAG_K, iters = 4) {
 /** 單段彈道的 LM 精修（含阻力的數值積分）。回傳 { p, v, cost, rmsPx, J, JtJ, r }。 */
 export function refineBallistic(obs, cam, tref, init, k = DRAG_K, extra = null) {
   const times = obs.map(o => o.t);
+  const iw = [0, Math.floor(obs.length / 2), obs.length - 1];
   const fn = (q) => {
     const { P } = trajectory([q[0], q[1], q[2]], [q[3], q[4], q[5]], tref, times, k);
     const r = [];
@@ -75,6 +86,9 @@ export function refineBallistic(obs, cam, tref, init, k = DRAG_K, extra = null) 
       if (!uv) { r.push(1e3, 1e3); return; }
       r.push((uv[0] - o.u) * (o.w || 1), (uv[1] - o.v) * (o.w || 1));
     });
+    // 物理範圍是硬約束（以只在越界時才有值的懲罰項實作）：球在比賽區內、在相機前方、不在地面以下
+    if (FIT_OPTS.walls) for (const i of iw) r.push(...wallRes(P[i], cam));
+    if (FIT_OPTS.radius) r.push(...radiusRes(obs, P, cam));
     if (extra) for (const e of extra([q[0], q[1], q[2]], [q[3], q[4], q[5]])) r.push(e);
     return r;
   };
@@ -88,14 +102,98 @@ export function refineBallistic(obs, cam, tref, init, k = DRAG_K, extra = null) 
   return { p: sol.p.slice(0, 3), v: sol.p.slice(3, 6), cost: sol.cost, chi2: ssObs, rmsPx: Math.sqrt(ssPx / obs.length), JtJ: sol.JtJ, r: sol.r, ok: sol.ok };
 }
 
-/** 一段觀測的彈道擬合（線性初值 → LM）。回傳 fit 物件或 null。 */
-export function fitSegment(obs, cam, k = DRAG_K) {
+/**
+ * 物理範圍（比賽區）：球在 |x| ≤ 13、|y| ≤ 9、−0.15 ≤ z ≤ 14 m，離相機至少 1.5 m。
+ * 越界時回傳 4 個懲罰殘差（每 5 cm 越界等於 1 個 σ），否則全是 0。
+ */
+export const PLAY_AREA = { x: 13, y: 9, zMin: -0.15, zMax: 14, minDepth: 1.5 };
+function wallRes(X, cam) {
+  const A = PLAY_AREA, w = 0.05;
+  const d = cam.P[2][0] * X[0] + cam.P[2][1] * X[1] + cam.P[2][2] * X[2] + cam.P[2][3];
+  const over = (v, lim) => (Math.abs(v) > lim ? (Math.abs(v) - lim) / w : 0);
+  return [over(X[0], A.x), over(X[1], A.y), X[2] < A.zMin ? (A.zMin - X[2]) / w : X[2] > A.zMax ? (X[2] - A.zMax) / w : 0, d < A.minDepth ? (A.minDepth - d) / w : 0];
+}
+function inPlayArea(X, cam) { return wallRes(X, cam).every(v => v === 0); }
+
+export const FIT_OPTS = { multiStart: true, walls: true, radius: false };   // radius：實驗性，預設關（量測見報告：模擬回合結束偵測變差）
+/**
+ * 球的像素半徑當作深度量測：ln r ≈ ln(f·BALL_R/深度) + radiusBias，σ = radiusSigma。
+ * 半徑誤差在相鄰格之間高度相關（動態模糊、偵測器偏差），所以把每段的有效觀測數上限設為 radiusMaxN：σ 依 √(n/radiusMaxN) 放大。
+ */
+export const RADIUS_MODEL = { sigma: 0.3, bias: 0.04, maxN: 4 };
+function radiusRes(obs, X, cam) {
+  const out = [];
+  const rs = obs.filter(o => o.c && Number.isFinite(o.c.r) && o.c.r > 0);
+  if (!rs.length || !cam.f) return out;
+  const sig = RADIUS_MODEL.sigma * Math.sqrt(Math.max(1, rs.length / RADIUS_MODEL.maxN));
+  obs.forEach((o, i) => {
+    if (!(o.c && Number.isFinite(o.c.r) && o.c.r > 0)) return;
+    const d = cam.P[2][0] * X[i][0] + cam.P[2][1] * X[i][1] + cam.P[2][2] * X[i][2] + cam.P[2][3];
+    out.push(d > 0.3 ? (Math.log(o.c.r) - Math.log(cam.f * BALL_R / d) - RADIUS_MODEL.bias) / sig : 10);
+  });
+  return out;
+}
+/** 一段觀測的彈道擬合（線性初值 → LM；線性初值不合理或擬合不好時改用多起點）。回傳 fit 物件或 null。 */
+export function fitSegment(obs, cam, k = DRAG_K, multiStart = FIT_OPTS.multiStart) {
   if (obs.length < 3) return null;
   const tref = obs[Math.floor(obs.length / 2)].t;
+  const sig = 1 / (obs[0].w || 1);
+  let best = null;
   const init = linearBallistic(obs, cam, tref, k);
-  if (!init || !init.p.every(Number.isFinite)) return null;
-  const f = refineBallistic(obs, cam, tref, init, k);
-  return { ...f, tref, k, init };
+  if (init && init.p.every(Number.isFinite) && init.v.every(Number.isFinite)) {
+    best = { ...refineBallistic(obs, cam, tref, init, k), tref, k, init };
+    if (best.rmsPx < 2.5 * sig && fitInArea(best, obs, cam)) return best;
+  }
+  if (!multiStart) return best;
+  // 多起點：線性解在深度方向退化（例如球在近處、幾乎沿視線飛）時，LM 會卡在比賽區外或相機後方的解
+  for (const s of multiStartInits(obs, cam, tref, k, 3)) {
+    const f = { ...refineBallistic(obs, cam, tref, s, k), tref, k, init: s };
+    const score = (x) => x.cost + (fitInArea(x, obs, cam) ? 0 : 1e6);
+    if (!best || score(f) < score(best)) best = f;
+  }
+  return best;
+}
+function fitInArea(f, obs, cam) {
+  const ts = [obs[0].t, obs[Math.floor(obs.length / 2)].t, obs[obs.length - 1].t];
+  if (!f.p.every(Number.isFinite) || !f.v.every(Number.isFinite)) return false;
+  const { P } = trajectory(f.p, f.v, f.tref, ts, f.k);
+  // 「在比賽區內」要真的在裡面，不是被範圍約束壓在邊界上（壓在邊界上表示資料其實要求在外面：多半不是球）
+  return P.every(X => wallRes(X, cam).every(v => v < 0.2));
+}
+
+/**
+ * 多起點初值：第一個與最後一個觀測的視線上各取一串深度（點落在比賽區內、高度 0–8 m），兩兩配對，
+ * 用不含阻力的拋物線（起點、終點、飛行時間決定初速）算整段的重投影誤差，回傳誤差最小的幾組 { p, v }（tref 時刻）。
+ */
+function multiStartInits(obs, cam, tref, k, nKeep) {
+  const o0 = obs[0], o1 = obs[obs.length - 1], T = o1.t - o0.t;
+  if (!(T > 0)) return [];
+  const along = (o) => {
+    const { origin: c, dir: d } = imageRay(cam, o.u, o.v), out = [];
+    for (let s = 2; s <= 45; s *= 1.12) {
+      const X = [c[0] + s * d[0], c[1] + s * d[1], c[2] + s * d[2]];
+      if (Math.abs(X[0]) <= PLAY_AREA.x && Math.abs(X[1]) <= PLAY_AREA.y && X[2] >= 0 && X[2] <= 8) out.push(X);
+    }
+    return out;
+  };
+  const A = along(o0), B = along(o1), cands = [];
+  for (const a of A) for (const b of B) {
+    const v = [(b[0] - a[0]) / T, (b[1] - a[1]) / T, (b[2] - a[2]) / T + 0.5 * G * T];
+    if (Math.hypot(...v) > 40) continue;
+    let ss = 0;
+    for (const o of obs) {
+      const tau = o.t - o0.t, X = [a[0] + v[0] * tau, a[1] + v[1] * tau, a[2] + v[2] * tau - 0.5 * G * tau * tau];
+      const uv = project(cam, X);
+      if (!uv) { ss = Infinity; break; }
+      ss += (uv[0] - o.u) ** 2 + (uv[1] - o.v) ** 2;
+    }
+    if (Number.isFinite(ss)) cands.push({ ss, a, v });
+  }
+  cands.sort((x, y) => x.ss - y.ss);
+  return cands.slice(0, nKeep).map(({ a, v }) => {
+    const dt = tref - o0.t;
+    return { p: [a[0] + v[0] * dt, a[1] + v[1] * dt, a[2] + v[2] * dt - 0.5 * G * dt * dt], v: [v[0], v[1], v[2] - G * dt] };
+  });
 }
 
 /** 擬合是否物理上合理：段內高度、速度、位置都在可能範圍，且在相機前方。 */
@@ -112,8 +210,33 @@ function plausible(fit, obs, cam) {
 }
 
 // ---- 影像上的短軌跡 ----
-function buildCandidates(frames, opts, fps) {
-  const C = frames.map((fr, f) => (fr.balls || []).map((b, i) => ({ f, i, t: fr.t, u: b.u, v: b.v, r: b.r, used: false, manual: false })));
+/**
+ * 靜止的假候選點：同一個位置（離第一次出現 ≤ staticPx）連續出現 ≥ staticFrames 格（中間最多漏 2 格）的候選點，
+ * 多半是記分板、燈、牆上的圖案，不是飛行中的球（飛行中的球 8 格內一定移動超過幾個像素）。回傳要丟掉的 Set(f*1024+i)。
+ */
+export function staticCandidates(frames, staticPx = 3, staticFrames = 8) {
+  const clusters = [], out = new Set();
+  frames.forEach((fr, f) => {
+    (fr.balls || []).forEach((b, i) => {
+      let best = null, bd = staticPx;
+      for (const c of clusters) {
+        if (f - c.lastF > 3 || c.lastF === f) continue;
+        const d = Math.hypot(b.u - c.u, b.v - c.v);
+        if (d <= bd) { bd = d; best = c; }
+      }
+      if (best) { best.members.push(f * 1024 + i); best.lastF = f; } else clusters.push({ u: b.u, v: b.v, f0: f, lastF: f, members: [f * 1024 + i] });
+    });
+    // 太久沒出現的群集移出，免得越積越多
+    if (f % 50 === 0) for (let k = clusters.length - 1; k >= 0; k--) if (f - clusters[k].lastF > 3) { const c = clusters[k]; if (c.lastF - c.f0 + 1 >= staticFrames) for (const m of c.members) out.add(m); clusters.splice(k, 1); }
+  });
+  for (const c of clusters) if (c.lastF - c.f0 + 1 >= staticFrames) for (const m of c.members) out.add(m);
+  return out;
+}
+
+function buildCandidates(frames, opts, fps, P) {
+  const stat = P.staticFrames > 0 ? staticCandidates(frames, P.staticPx, P.staticFrames) : new Set();
+  const C = frames.map((fr, f) => (fr.balls || []).map((b, i) => ({ f, i, t: fr.t, u: b.u, v: b.v, r: b.r, score: b.score, used: false, manual: false })).filter(c => !stat.has(c.f * 1024 + c.i)));
+  C.nStatic = stat.size;
   // 使用者點的球位置：放到最近的一格，該格其他候選點移除（使用者說球在這裡）
   for (const bp of opts.ballPoints || []) {
     let f = Math.round(bp.t * fps);
@@ -212,7 +335,7 @@ function quickFit(obs, cam, k) {
 // 一串觀測若一條彈道擬合不好，就找最佳切點分成兩段（遞迴）；回傳擬合良好的段（已做 LM）
 function splitFit(pts, cam, P, depth = 0) {
   const obs = pts.map(c => ({ t: c.t, u: c.u, v: c.v, w: (c.manual ? P.manualWeight : 1) / P.pxSigma, c }));
-  const good = (f, o) => f && f.rmsPx < 2.2 * P.pxSigma && maxRes(f, o) < 5 * P.pxSigma && plausible(f, o, cam);
+  const good = (f, o) => f && f.rmsPx < 2.2 * P.pxSigma && maxRes(f, o) < 5 * P.pxSigma && plausible(f, o, cam) && fitInArea(f, o, cam);
   const q = quickFit(obs, cam, P.k);
   if (q && q.rmsPx < 3 * P.pxSigma) {
     const fit = fitSegment(obs, cam, P.k);
@@ -321,12 +444,14 @@ function segmentUncertainty(seg, cov, cam, extraRel = 0) {
   return { sigmaPos: Math.hypot(sigmaPos, extraRel * 10), sigmaDepth, relSpeed: Math.hypot(relSpeed, extraRel), relSpeedData: relSpeed, speed0: s0 };
 }
 
-export const CONF_RULES = { highRel: 0.04, highPos: 0.10, highObs: 10, medRel: 0.10, medPos: 0.30, chi2Max: 2.5 };
+export const CONF_RULES = { highRel: 0.04, highPos: 0.10, highObs: 10, medRel: 0.10, medPos: 0.30, chi2Max: 2.5, dragRelMax: 0.10 };
 
 function confidenceOf(u, seg, P) {
   const R = CONF_RULES;
   const dof = Math.max(1, 2 * seg.obs.length - 6);
   const chiOk = seg.chi2 / dof < R.chi2Max;
+  // 阻力模型誤差：k 在 kRange 範圍內重擬合時速度變化超過 10%，速度就不可信，最多 low（審查 S4）
+  if ((u.relSpeedDrag ?? 0) > R.dragRelMax) return 'low';
   // 高信心：資料本身（不含先驗）就把速度定住，而且擬合殘差正常
   if (chiOk && seg.obs.length >= R.highObs && u.relSpeed <= R.highRel && u.sigmaPos <= R.highPos && (u.relSpeedNoPrior ?? u.relSpeed) <= 1.5 * R.highRel) return 'high';
   if (chiOk && u.relSpeed <= R.medRel && u.sigmaPos <= R.medPos) return 'medium';
@@ -355,11 +480,15 @@ function rayAnchor(cam, uv, players, zMin = -0.2, zMax = REACH_MAX + 0.2) {
  * params：覆寫 BALL_DEFAULTS。
  */
 export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
-  const P = { ...BALL_DEFAULTS, ...params };
+  // 候選點若是在縮小的影像上找的（raw.meta.ballWidth），座標放大回原尺寸後量化誤差也跟著放大：雜訊估計依比例調大
+  const P = { ...BALL_DEFAULTS, ...(ctx.pxSigma ? { pxSigma: ctx.pxSigma } : {}), ...params };
+  P.width = ctx.width || cam.width || 1280; P.height = ctx.height || cam.height || 720;
+  P.clipStart = ctx.clipStart ?? (frames.length ? frames[0].t : 0);
   const fps = ctx.fps || estimateFps(frames);
   const netH = ctx.netHeight ?? NET_HEIGHT.men;
   const playersAt = ctx.playersAt || (() => []);
-  const C = buildCandidates(frames, opts, fps);
+  const C = buildCandidates(frames, opts, fps, P);
+  const personFrames = frames.filter(f => Array.isArray(f.persons) && f.persons.length);
 
   // 1. 影像短軌跡 → 2. 彈道分段
   const tracklets = findTracklets(C, P);
@@ -368,7 +497,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
   // 除錯用：params.debug 給一個陣列時，記下選段前的 tracklet 與各段
   if (P.debug) P.debug.push({ tracklets: tracklets.map(tl => tl.map(c => [c.f, c.i])), segs: segs.map(s => s.obs.map(o => [o.c.f, o.c.i])), rms: segs.map(s => s.fit.rmsPx) });
   // 3. 同一時間只有一顆球：在時間上互不重疊的段裡，選總分最大的組合（見 selectSegments）
-  for (const s of segs) s.rGood = radiusConsistent(s, cam);
+  for (const s of segs) s.wSel = selectionWeight(s, cam, P.useScore);
   segs = selectSegments(segs, cam, P, fps);
   for (const row of C) for (const c of row) c.used = false;
   const owner = new Array(C.length).fill(null);
@@ -377,6 +506,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
   segs = kept.sort((a, b) => a.obs[0].t - b.obs[0].t);
   for (const s of segs) extend3D(s, C, cam, P, owner);
   segs = mergeCollinear(segs, cam, P);
+  segs = bridgeOutOfFrame(segs, cam, P);
 
   // 4. 使用者：新增觸球（在該時刻把段切開）、刪除觸球（把前後兩段併成一段）
   for (const t of opts.contactsAdd || []) {
@@ -411,16 +541,18 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
       const last = chs[chs.length - 1], prev = last && last[last.length - 1];
       if (prev && P.useChain && linkable(prev, s, cam, P)) last.push(s); else chs.push([s]);
     }
+    for (const ch of chs) ch[0].entry = isEntry(ch[0], cam, P, playersAt);
     for (let k = 0; k < chs.length; k++) {
       const ch = chs[k];
       refineChain(ch, cam, P, playersAt, fps);
       // 保險：聯合精修後某段的重投影誤差明顯變差（連續條件把它拉歪了），就在它兩側斷開，各自重算
       if (ch.length < 2) continue;
       const worse = ch.map(s => s.rmsPx > Math.max(1.6 * s.fit0.rmsPx, s.fit0.rmsPx + 1.2, 1.6 * P.pxSigma));
+      if (P.debug) P.debug.push({ chainSplit: ch.map((s, j) => ({ t0: +s.obs[0].t.toFixed(2), rms: +s.rmsPx.toFixed(2), rms0: +s.fit0.rmsPx.toFixed(2), worse: worse[j] })) });
       if (!worse.some(Boolean)) continue;
       const parts = [[ch[0]]];
       for (let j = 1; j < ch.length; j++) { if (worse[j] || worse[j - 1]) parts.push([ch[j]]); else parts[parts.length - 1].push(ch[j]); }
-      for (const part of parts) for (const s of part) s.fit = s.fit0;
+      for (const part of parts) { for (const s of part) s.fit = s.fit0; part[0].entry = isEntry(part[0], cam, P, playersAt); }
       chs.splice(k, 1, ...parts);
       k--;
       if (parts.length === 1) { refineChain(parts[0], cam, P, playersAt, fps); k++; }
@@ -428,6 +560,11 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     for (const ch of chs) for (const s of ch) {
       const u = segmentUncertainty(s, s.cov, cam, calRel);
       if (s.covNoPrior) u.relSpeedNoPrior = segmentUncertainty(s, s.covNoPrior, cam, calRel).relSpeedData;
+      // 阻力模型誤差：k 在 kRange 範圍內各自重擬合，起點球速的變化併入不確定度
+      const dr = dragRange(s, cam, P, u);
+      u.speedRangeK = dr.range; u.relSpeedDrag = dr.rel; u.relSpeedNoDrag = u.relSpeed;
+      u.relSpeed = Math.hypot(u.relSpeed, dr.rel);
+      if (u.relSpeedNoPrior != null) u.relSpeedNoPrior = Math.hypot(u.relSpeedNoPrior, dr.rel);
       s.unc = u;
       s.confidence = confidenceOf(u, s, P);
     }
@@ -441,7 +578,10 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     for (const s of ch) if (!saneSegment(s) && !s.manualMerge && !s.manualSplit) bad.add(s);
     const manual = ch.some(s => s.manualMerge || s.manualSplit || s.obs.some(o => o.c.manual));
     if (!manual && ch.every(s => s.confidence === 'low') && ch.reduce((a, s) => a + s.obs.length, 0) < 20) for (const s of ch) bad.add(s);
+    // 黏在某個人身上（頭、手、膝蓋）一起移動的低信心段：真球會相對於人移動
+    if (!manual && P.bodyReject) for (const s of ch) if (s.confidence === 'low' && bodyLike(s, personFrames)) bad.add(s);
   }
+  if (P.debug) P.debug.push({ selected: segs.map(s => ({ ch: chains.findIndex(c => c.includes(s)), rms: +s.rmsPx?.toFixed(2), rms0: +s.fit0.rmsPx.toFixed(2), t0: s.obs[0].t, t1: s.obs[s.obs.length - 1].t, n: s.obs.length, conf: s.confidence, sane: saneSegment(s), bad: bad.has(s), sp: s.unc.sigmaPos, rs: s.unc.relSpeed })) });
   if (bad.size) { segs = segs.filter(s => !bad.has(s)); chains = buildChains(segs); }
   const segments = chains.flat();
   const contacts = [], landings = [], crossings = [];
@@ -451,11 +591,16 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
       if (!prev) {
         const t = s.tStart;
         const X = evalSeg(s, t);
-        contacts.push(makeContact({ key: s.key, t, p: X.p, vIn: null, vOut: X.v, kind: 'start', segIn: null, segOut: s }, playersAt));
+        // 鏈的起點：有證據是觸球（有球員在視線附近、可觸及的高度）才算 start；從畫面外飛進來、影片一開始就在飛、
+        // 或附近沒有球員的，算 entry（球從這裡開始被看到，不是觸球）
+        contacts.push(makeContact({ key: s.key, t, p: X.p, vIn: null, vOut: X.v, kind: s.entry ? 'entry' : 'start', segIn: null, segOut: s, sigmaP: posSigmaAt(s, t) }, playersAt));
       } else {
         const t = s.tStart, A = evalSeg(prev, t), B = evalSeg(s, t);
         const p = [(A.p[0] + B.p[0]) / 2, (A.p[1] + B.p[1]) / 2, (A.p[2] + B.p[2]) / 2];
-        contacts.push(makeContact({ key: s.key, t, p, vIn: A.v, vOut: B.v, kind: 'touch', segIn: prev, segOut: s }, playersAt));
+        const sa = posSigmaAt(prev, t), sb = posSigmaAt(s, t);
+        // 兩側段的估計合併
+        const sigmaP = sa.map((x, i) => 1 / Math.sqrt(1 / (x * x) + 1 / (sb[i] * sb[i])));
+        contacts.push(makeContact({ key: s.key, t, p, vIn: A.v, vOut: B.v, kind: 'touch', segIn: prev, segOut: s, sigmaP }, playersAt));
       }
       crossings.push(...netCrossings(s, netH));
     });
@@ -470,7 +615,8 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
   for (let i = contacts.length - 1; i >= 0; i--) {
     const c = contacts[i];
     if (c.kind !== 'touch') continue;
-    const floor = c.p[2] < 0.3 && c.vIn[2] < 0 && c.vOut[2] > 0 && (!c.player || c.p[2] < 0.2 || c.playerDist > 1.0);
+    // 落地反彈：觸球點貼地、而且高度夠準（不準的段貼地多半只是深度錯）
+    const floor = c.p[2] < 0.3 && c.vIn[2] < 0 && c.vOut[2] > 0 && (!c.player || c.p[2] < 0.2 || c.playerDist > 1.0) && c.sigmaP[2] < 0.3;
     if (floor) {
       landings.push(makeLanding({ key: c.key, t: c.t, p: [c.p[0], c.p[1], BALL_R], v: c.vIn, extrapolated: 0, seg: c.segIn, bounce: true }));
       c.kind = 'floor';
@@ -486,7 +632,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     landings, crossings, chains: chains.map(ch => ch.map(s => s.key)),
     inliers: [...inlierSet].map(x => ({ f: Math.floor(x / 64), i: x % 64 })),
     evalAt: (t) => { for (const s of segments) if (t >= s.tStart - 1e-9 && t <= s.tEnd + 1e-9) return evalSeg(s, t); return null; },
-    params: P,
+    params: P, staticCandidates: C.nStatic,
   };
 }
 
@@ -497,7 +643,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
  */
 function selectSegments(segs, cam, P, fps) {
   // 權重：像素半徑和擬合深度相符的觀測算 1，不相符的算 0.25
-  const S = segs.map(s => ({ s, a: s.obs[0].c.f, b: s.obs[s.obs.length - 1].c.f, w: (s.rGood ?? s.obs.length) + 0.25 * (s.obs.length - (s.rGood ?? s.obs.length)) })).sort((x, y) => x.b - y.b || x.a - y.a);
+  const S = segs.map(s => ({ s, a: s.obs[0].c.f, b: s.obs[s.obs.length - 1].c.f, w: s.wSel ?? s.obs.length })).sort((x, y) => x.b - y.b || x.a - y.a);
   const n = S.length, best = new Array(n).fill(0), from = new Array(n).fill(-1);
   const prefBest = new Array(n).fill(0), prefArg = new Array(n).fill(-1);   // 前 i+1 段中 best 的最大值
   const maxGapF = P.contactGap * fps;
@@ -543,17 +689,45 @@ const OVERLAP = 6;
  * 半徑一致性：依擬合的 3D 位置算每個觀測的深度，球應有的像素半徑 f·R/深度；
  * 偵測到的半徑在 0.6–1.7 倍之間算相符（動態模糊會讓半徑偏大）。沒有半徑的候選點一律算相符。回傳相符的觀測數。
  */
-function radiusConsistent(s, cam) {
+function selectionWeight(s, cam, useScore = true) {
   const { P: X } = trajectory(s.fit.p, s.fit.v, s.fit.tref, s.obs.map(o => o.t), s.fit.k);
-  let n = 0;
+  let w = 0;
   s.obs.forEach((o, i) => {
-    if (!(o.c.r > 0) || o.c.manual) { n++; return; }
+    // 偵測分數（有的話）：0.5 + score，平均約 1
+    const sc = o.c.manual ? 1.5 : useScore && Number.isFinite(o.c.score) ? 0.5 + o.c.score : 1;
+    if (!(o.c.r > 0) || o.c.manual) { w += sc; return; }
     const d = cam.R[2][0] * X[i][0] + cam.R[2][1] * X[i][1] + cam.R[2][2] * X[i][2] + cam.t[2];
     if (d <= 0) return;
     const ratio = o.c.r / (cam.f * BALL_R / d);
-    if (ratio >= 0.6 && ratio <= 1.7) n++;
+    w += (ratio >= 0.6 && ratio <= 1.7 ? 1 : 0.25) * sc;
   });
-  return n;
+  return w;
+}
+
+// 候選點相對於最近的人框（以框高正規化、以框頂中點為原點）的位置；不在任何框附近時回傳 null
+function offsetToBox(o, personFrames) {
+  let lo = 0, hi = personFrames.length - 1;
+  if (hi < 0) return null;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (personFrames[m].t <= o.t) lo = m; else hi = m; }
+  const fr = Math.abs(personFrames[lo].t - o.t) <= Math.abs(personFrames[hi].t - o.t) ? personFrames[lo] : personFrames[hi];
+  if (Math.abs(fr.t - o.t) > 0.15) return null;
+  let best = null, bd = Infinity;
+  for (const b of fr.persons) {
+    const du = (o.u - (b.x + b.w / 2)) / b.h, dv = (o.v - b.y) / b.h;
+    if (Math.abs(du) > 0.6 || dv < -0.5 || dv > 1.0) continue;
+    const d = Math.hypot(du, dv - 0.25);
+    if (d < bd) { bd = d; best = [du, dv]; }
+  }
+  return best;
+}
+// 段內幾乎每個觀測都落在同一個人框附近，而且相對位置幾乎不變（標準差 < 0.12 框高）：是身體部位，不是球
+function bodyLike(s, personFrames) {
+  if (!personFrames.length) return false;
+  const off = s.obs.map(o => offsetToBox(o, personFrames));
+  const ok = off.filter(Boolean);
+  if (ok.length < 0.85 * off.length || ok.length < 5) return false;
+  const sd = (k) => { const m = ok.reduce((a, q) => a + q[k], 0) / ok.length; return Math.sqrt(ok.reduce((a, q) => a + (q[k] - m) ** 2, 0) / ok.length); };
+  return sd(0) < 0.12 && sd(1) < 0.12;
 }
 
 function saneSegment(s) {
@@ -561,7 +735,7 @@ function saneSegment(s) {
   const n = 8, ts = Array.from({ length: n + 1 }, (_, i) => s.tStart + (s.tEnd - s.tStart) * i / n);
   const { P, V } = trajectory(s.fit.p, s.fit.v, s.fit.tref, ts, s.fit.k);
   for (let i = 0; i <= n; i++) if (!(P[i][2] > -0.5 && P[i][2] < 16 && Math.hypot(...V[i]) < 45 && Math.abs(P[i][0]) < 26 && Math.abs(P[i][1]) < 20)) return false;
-  return s.unc.sigmaPos < 3 && s.unc.relSpeed < 0.5;
+  return s.unc.sigmaPos < 3 && (s.unc.relSpeedNoDrag ?? s.unc.relSpeed) < 0.5;
 }
 
 function estimateFps(frames) {
@@ -632,17 +806,50 @@ function refineChain(ch, cam, P, playersAt, fps) {
     const ca = closestApproach(a, b, cam);
     lims.push({ lo: lo - 0.4 * half, hi: hi + 0.4 * half, init: Math.min(hi, Math.max(lo, ca.t)) });
   }
+  // 接點重設初值：單段擬合的深度可能錯（短而快的段尤其如此），聯合 LM 會卡在局部解。
+  // 用較長的鄰段在觸球時刻的位置當作錨點重擬合；資料仍擬合得好、而且接點差距明顯變小時，改用這個初值
+  if (P.junctionInit) {
+    const reinit = (j, from, tc) => {
+      const s = ch[j], nb = ch[from];
+      if (nb.obs.length < s.obs.length) return;
+      const pJ = evalSegFit(nb.fit, tc).p;
+      const gap0 = Math.hypot(...sub3(evalSegFit(s.fit, tc).p, pJ));
+      if (gap0 < 0.5) return;
+      const ex = (p, v) => { const X = trajectory(p, v, s.fit.tref, [tc], s.fit.k).P[0]; return [(X[0] - pJ[0]) / 0.15, (X[1] - pJ[1]) / 0.15, (X[2] - pJ[2]) / 0.15]; };
+      const inits = [{ p: s.fit.p, v: s.fit.v }];
+      // 另一個初值：起點放在錨點，速度由前兩個觀測方向的線性解給
+      const lin = linearBallistic(s.obs, cam, s.fit.tref, s.fit.k);
+      if (lin) inits.push(lin);
+      let best = null;
+      for (const init of inits) {
+        const f = refineBallistic(s.obs, cam, s.fit.tref, init, s.fit.k, ex);
+        if (f.p.every(Number.isFinite) && (!best || f.cost < best.cost)) best = f;
+      }
+      if (!best) return;
+      const f = { ...best, tref: s.fit.tref, k: s.fit.k };
+      const gap1 = Math.hypot(...sub3(evalSegFit(f, tc).p, pJ));
+      if (P.debug) P.debug.push({ reinit: { t0: +s.obs[0].t.toFixed(2), from, gap0: +gap0.toFixed(2), gap1: +gap1.toFixed(2), rms0: +s.fit.rmsPx.toFixed(2), rms1: +f.rmsPx.toFixed(2) } });
+      if (f.rmsPx < Math.max(1.3 * s.fit.rmsPx, s.fit.rmsPx + 0.5, 1.5 * P.pxSigma) && gap1 < 0.5 * gap0) s.fit = f;
+    };
+    for (let j = 1; j < nS; j++) reinit(j, j - 1, lims[j - 1].init);
+    for (let j = nS - 2; j >= 0; j--) reinit(j, j + 1, lims[j].init);
+  }
   const toTheta = (l, t) => { const { lo, hi } = lims[l]; const a = Math.min(0.999, Math.max(0.001, (t - lo) / (hi - lo))); return Math.log(a / (1 - a)); };
   const fromTheta = (l, th) => { const { lo, hi } = lims[l]; return lo + (hi - lo) / (1 + Math.exp(-th)); };
   // 先驗：短段才加
   const priors = ch.map((s, j) => {
-    if (!P.usePriors || s.obs.length > P.shortObs) return null;
-    const pr = { start: null, end: null };
+    if (!P.usePriors) return null;
+    const short = s.obs.length <= P.shortObs;
     const o0 = s.obs[0], o1 = s.obs[s.obs.length - 1];
     const tS = j > 0 ? lims[j - 1].init : o0.t - half;
+    // 鏈的第一段若是「從畫面外飛進來」（entry），起點不是觸球，不加起點先驗
+    if (j === 0 && s.entry) return null;
     const aS = rayAnchor(cam, [o0.u, o0.v], playersAt(tS));
-    pr.start = { anchor: aS ? [aS.player.x, aS.player.y] : null, playerId: aS?.player.id };
-    if (j === nS - 1) {
+    // 長段：只有在視線附近有球員時才加（很弱的）起點先驗。
+    // 鏈中段（j > 0）的起點已由前一段的連續條件定住：只加弱先驗（強先驗在找錯球員時會把正確的接點拉歪）
+    if (!short && !aS) return null;
+    const pr = { start: { anchor: aS ? [aS.player.x, aS.player.y] : null, playerId: aS?.player.id, sigma: short && j === 0 ? P.priorH : P.priorHLong }, end: null, short };
+    if (short && j === nS - 1) {
       // 沒有下一段：終點在地面或另一位球員附近，挑代價小的假設
       const tE = o1.t + half;
       const aE = rayAnchor(cam, [o1.u, o1.v], playersAt(tE), 0.2);
@@ -664,6 +871,7 @@ function refineChain(ch, cam, P, playersAt, fps) {
   for (let l = 0; l < nL; l++) p0.push(toTheta(l, lims[l].init));
   const unpack = (q, j) => ({ p: [q[6 * j], q[6 * j + 1], q[6 * j + 2]], v: [q[6 * j + 3], q[6 * j + 4], q[6 * j + 5]] });
   const tcOf = (q, l) => fromTheta(l, q[6 * nS + l]);
+  const segWalls = (q, j) => { const s = ch[j], { p, v } = unpack(q, j); const { P: X } = trajectory(p, v, s.fit.tref, [s.obs[0].t, s.obs[s.obs.length - 1].t], s.fit.k); return [...wallRes(X[0], cam), ...wallRes(X[1], cam)]; };
 
   const blockSeg = (q, j, withPrior) => {
     const s = ch[j], { p, v } = unpack(q, j);
@@ -683,6 +891,8 @@ function refineChain(ch, cam, P, playersAt, fps) {
       if (pr.end) r.push(...endPriorRes(s, p, v, pr.end, tE - half, P));
       else r.push(0, 0, 0);
     }
+    // 半徑當深度量測（放在最後；共變異數「不含先驗」時保留這些列）
+    if (FIT_OPTS.radius) r.push(...radiusRes(s.obs, X, cam));
     return r;
   };
   let cs = P.contSigma;
@@ -691,13 +901,17 @@ function refineChain(ch, cam, P, playersAt, fps) {
     const A = unpack(q, l), B = unpack(q, l + 1);
     const [pa] = propagate(A.p, A.v, t - a.fit.tref, a.fit.k);
     const [pb] = propagate(B.p, B.v, t - b.fit.tref, b.fit.k);
-    return [(pa[0] - pb[0]) / cs, (pa[1] - pb[1]) / cs, (pa[2] - pb[2]) / cs];
+    // 觸球點必須碰得到：高度 0–REACH_MAX（硬約束，懲罰項）
+    const z = (pa[2] + pb[2]) / 2, rz = z > REACH_MAX + 0.1 ? (z - REACH_MAX - 0.1) / P.reachSigma : z < 0 ? -z / P.reachSigma : 0;
+    return [(pa[0] - pb[0]) / cs, (pa[1] - pb[1]) / cs, (pa[2] - pb[2]) / cs, rz];
   };
   const run = (withPrior, init, maxIter = 40) => {
     const blocks = (q) => {
       const segR = ch.map((_, j) => blockSeg(q, j, withPrior));
       const linkR = [];
       for (let l = 0; l < nL; l++) linkR.push([...blockLink(q, l), (q[6 * nS + l] - p0[6 * nS + l]) / 4]);
+      // 每段觀測頭尾的位置在比賽區內（硬約束）
+      ch.forEach((s, j) => linkR.push(segWalls(q, j)));
       return { segR, linkR };
     };
     // 觸球時間參數（θ，經 sigmoid 對應到間隔內）加很弱的先驗，避免飽和時 JᵀJ 奇異
@@ -720,8 +934,9 @@ function refineChain(ch, cam, P, playersAt, fps) {
         if (c < 6 * nS) {
           const j = Math.floor(c / 6);
           put(offS[j], B0.segR[j], blockSeg(q2, j, withPrior), c, h);
-          if (j > 0) put(offL[j - 1], B0.linkR[j - 1], [...blockLink(q2, j - 1), B0.linkR[j - 1][3]], c, h);
-          if (j < nL) put(offL[j], B0.linkR[j], [...blockLink(q2, j), B0.linkR[j][3]], c, h);
+          if (j > 0) put(offL[j - 1], B0.linkR[j - 1], [...blockLink(q2, j - 1), B0.linkR[j - 1][4]], c, h);
+          if (j < nL) put(offL[j], B0.linkR[j], [...blockLink(q2, j), B0.linkR[j][4]], c, h);
+          put(offL[nL + j], B0.linkR[nL + j], segWalls(q2, j), c, h);
         } else {
           const l = c - 6 * nS;
           put(offL[l], B0.linkR[l], [...blockLink(q2, l), (q2[c] - p0[c]) / 4], c, h);
@@ -750,8 +965,10 @@ function refineChain(ch, cam, P, playersAt, fps) {
     const rowsKeep = [];
     let o = 0;
     ch.forEach((s, j) => {
-      const len = 2 * s.obs.length + (priors[j] ? 6 : 0);
+      const nRad = FIT_OPTS.radius ? radiusRes(s.obs, s.obs.map(() => [0, 0, 1e3]), cam).length : 0;
+      const nPr = priors[j] ? 6 : 0, len = 2 * s.obs.length + nPr + nRad;
       for (let i = 0; i < 2 * s.obs.length; i++) rowsKeep.push(o + i);
+      for (let i = 0; i < nRad; i++) rowsKeep.push(o + 2 * s.obs.length + nPr + i);
       o += len;
     });
     for (let i = o; i < sol.J.length; i++) rowsKeep.push(i);
@@ -777,6 +994,80 @@ function refineChain(ch, cam, P, playersAt, fps) {
   });
 }
 
+/** 段在時刻 t 的位置標準差 [σx, σy, σz]（由參數共變異數傳播）。 */
+function posSigmaAt(s, t) {
+  const f = s.fit, h = 1e-4, base = evalSeg(s, t).p, J = [];
+  for (let j = 0; j < 6; j++) {
+    const q = [...f.p, ...f.v]; q[j] += h;
+    const { P: X } = trajectory(q.slice(0, 3), q.slice(3), f.tref, [t], f.k);
+    J.push([(X[0][0] - base[0]) / h, (X[0][1] - base[1]) / h, (X[0][2] - base[2]) / h]);
+  }
+  const out = [0, 0, 0];
+  for (let r = 0; r < 3; r++) { let v = 0; for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) v += J[a][r] * s.cov[a][b] * J[b][r]; out[r] = Math.sqrt(Math.max(v, 1e-6)); }
+  return out;
+}
+
+/**
+ * 鏈的起點是不是「球開始被看到」而不是觸球：影片開頭 0.25 秒內就在飛、往回外推 0.12 秒已經在畫面外
+ * （從上緣或兩側飛進來）、或有球員資料但沒有任何球員在起點視線附近可觸及的高度。
+ */
+function isEntry(s, cam, P, playersAt) {
+  const o0 = s.obs[0];
+  if (o0.t - P.clipStart < 0.25) return true;
+  const back = evalSeg(s, o0.t - 0.12).p, uv = project(cam, back);
+  if (!uv || uv[0] < 0 || uv[0] > P.width || uv[1] < 0 || uv[1] > P.height) return true;
+  const pl = playersAt(o0.t);
+  if (pl && pl.length && !rayAnchor(cam, [o0.u, o0.v], pl)) return true;
+  return false;
+}
+
+/** 阻力係數在 k·kRange 範圍內各自重擬合（這段自己的觀測），回傳起點球速的範圍與相對變化（相對於目前的值）。 */
+function dragRange(s, cam, P, u) {
+  const t0 = s.tStart, s0 = Math.hypot(...evalSeg(s, t0).v);
+  let lo = s0, hi = s0;
+  // 重擬合時把 tref 的位置用目前估計的不確定度綁住（資料定不住深度的段，不讓它因為換 k 而漂到別的解）
+  const tie = Math.max(0.2, u.sigmaPos);
+  for (const m of P.kRange) {
+    const k = s.fit.k * m;
+    if (!(k > 0)) continue;
+    const f = refineBallistic(s.obs, cam, s.fit.tref, { p: s.fit.p, v: s.fit.v }, k, (p) => [(p[0] - s.fit.p[0]) / tie, (p[1] - s.fit.p[1]) / tie, (p[2] - s.fit.p[2]) / tie]);
+    if (!f.p.every(Number.isFinite) || !f.v.every(Number.isFinite)) continue;
+    const [, V] = propagate(f.p, f.v, t0 - s.fit.tref, k);
+    const sp = Math.hypot(...V);
+    if (Number.isFinite(sp)) { lo = Math.min(lo, sp); hi = Math.max(hi, sp); }
+  }
+  return { range: [lo, hi], rel: s0 > 0 ? Math.max(s0 - lo, hi - s0) / s0 : 0 };
+}
+
+/**
+ * 球飛出畫面（上緣或兩側）又回來：前一段往後外推在間隔內出了畫面、後一段往前回推也在畫面外，
+ * 間隔 ≤ bridgeGap 秒，兩段的觀測合起來用一條彈道擬合得好 → 合成一段（不是觸球）。
+ */
+function bridgeOutOfFrame(segs, cam, P) {
+  const out = [];
+  const outside = (s, t) => { const uv = project(cam, evalSegFit(s.fit, t).p); return !uv || uv[0] < -5 || uv[0] > P.width + 5 || uv[1] < -5 || uv[1] > P.height + 5; };
+  for (const s of segs) {
+    const prev = out[out.length - 1];
+    if (prev) {
+      const ta = prev.obs[prev.obs.length - 1].t, tb = s.obs[0].t, gap = tb - ta;
+      if (gap > 0.08 && gap <= P.bridgeGap) {
+        const tm = (ta + tb) / 2;
+        if (outside(prev, tm) || outside(s, tm)) {
+          const obs = [...prev.obs, ...s.obs];
+          const fit = fitSegment(obs, cam, P.k);
+          if (fit && fit.rmsPx < 2.2 * P.pxSigma && maxRes(fit, obs) < 5 * P.pxSigma && plausible(fit, obs, cam) && outside({ fit }, tm)) {
+            out[out.length - 1] = { obs, fit, bridged: true };
+            continue;
+          }
+        }
+      }
+    }
+    out.push(s);
+  }
+  return out;
+}
+function evalSegFit(fit, t) { const { P, V } = trajectory(fit.p, fit.v, fit.tref, [t], fit.k); return { p: P[0], v: V[0] }; }
+
 // 加一點相對的對角正則化再求逆：某一段幾乎不受約束（奇異）時，數值誤差不會擴散到整條鏈的其他段
 function regInverse(M) {
   const n = M.length;
@@ -791,7 +1082,7 @@ function regInverse(M) {
 function startPriorRes(s, p, v, pr, tS, P) {
   const [X] = propagate(p, v, tS - s.fit.tref, s.fit.k);
   const r = [];
-  if (pr && pr.anchor) r.push((X[0] - pr.anchor[0]) / P.priorH, (X[1] - pr.anchor[1]) / P.priorH);
+  if (pr && pr.anchor) r.push((X[0] - pr.anchor[0]) / (pr.sigma || P.priorH), (X[1] - pr.anchor[1]) / (pr.sigma || P.priorH));
   else r.push(0, 0);
   r.push(X[2] > REACH_MAX ? (X[2] - REACH_MAX) / 0.1 : X[2] < 0 ? X[2] / 0.1 : 0);
   return r;
@@ -843,13 +1134,14 @@ function publicSegment(s) {
     nObs: s.obs.length, rmsPx: s.rmsPx, confidence: s.confidence, cov: s.cov,
     sigmaPos: s.unc.sigmaPos, sigmaDepth: s.unc.sigmaDepth, relSpeed: s.unc.relSpeed, relSpeedNoPrior: s.unc.relSpeedNoPrior ?? null,
     speed0: s.unc.speed0, prior: s.prior ? { start: s.prior.start?.playerId ?? null, end: s.prior.end?.kind ?? null } : null,
-    obs: s.obs.map(o => ({ f: o.c.f, i: o.c.i, t: o.t, u: o.u, v: o.v, manual: o.c.manual })),
+    obs: s.obs.map(o => ({ f: o.c.f, i: o.c.i, t: o.t, u: o.u, v: o.v, r: o.c.r ?? null, manual: o.c.manual })),
     manual: !!(s.manualSplit || s.manualMerge),
+    entry: !!s.entry, bridged: !!s.bridged, relSpeedDrag: s.unc.relSpeedDrag, speedRangeK: s.unc.speedRangeK,
   };
 }
 function publicContact(c) {
   const conf = (s) => (s ? s.confidence : null);
-  return { key: c.key, t: c.t, p: c.p, vIn: c.vIn, vOut: c.vOut, kind: c.kind, player: c.player, playerTeam: c.playerTeam, playerDist: c.playerDist, confIn: conf(c.segIn), confOut: conf(c.segOut), segIn: c.segIn ? c.segIn.key : null, segOut: c.segOut ? c.segOut.key : null };
+  return { key: c.key, t: c.t, p: c.p, sigmaP: c.sigmaP, vIn: c.vIn, vOut: c.vOut, kind: c.kind, player: c.player, playerTeam: c.playerTeam, playerDist: c.playerDist, confIn: conf(c.segIn), confOut: conf(c.segOut), segIn: c.segIn ? c.segIn.key : null, segOut: c.segOut ? c.segOut.key : null };
 }
 
 /** 在擬合的段上取時刻 t 的狀態（給統計與 viewer）。 */
