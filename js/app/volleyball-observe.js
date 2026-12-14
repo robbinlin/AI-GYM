@@ -78,7 +78,7 @@ export async function observeVideo(video, opts = {}) {
   const pool = net ? Array.from({ length: NET_SEQ + 1 }, () => new Float32Array(NET_W * NET_H)) : [];
   let poolI = 0; const recent = []; let pending = 0;
   const tm = { draw: 0, ballClassical: 0, persons: 0, ballNet: 0 };
-  let decoded = 0, dups = 0, personFrames = 0, nextPersonT = t0;
+  let decoded = 0, dups = 0, personFrames = 0, lastBucket = -1;
   const kx = W / bw, nkx = W / NET_W, nky = H / NET_H;
   const toFullDiff = (c) => ({ u: (c.u + 0.5) * kx - 0.5, v: (c.v + 0.5) * kx - 0.5, r: c.r * kx, score: c.score });
   const toFullNet = (c) => ({ u: (c.u + 0.5) * nkx - 0.5, v: (c.v + 0.5) * nky - 0.5, r: c.r * Math.sqrt(nkx * nky), score: c.score });
@@ -117,12 +117,14 @@ export async function observeVideo(video, opts = {}) {
       if (r && idx > 0) diffC[idx - 1] = r.cands.map(toFullDiff);
       meter.push(grey, bw, bh, fr.t);
       tm.ballClassical += performance.now() - ta;
-      // 球員：時間到了才做。偵測是同步的，畫面仍是這一格
-      if (fr.t + 0.5 / fps >= nextPersonT) {
+      // 球員：依格號分組，每 fps/personFps 格做一次（25 fps、每秒 10 格 → 每 2、3 格交替）。片段第一格一定做。
+      // 該做的格剛好是重複格時，順延到下一個不重複的格
+      const bucket = Math.floor((decoded - 1) * personFps / fps + 1e-6);
+      if (bucket !== lastBucket) {
         ta = performance.now();
         frames[idx].persons = detector.detect(video, { roi, tiling });
         personFrames++;
-        nextPersonT = Math.max(nextPersonT + 1 / personFps, fr.t + 0.5 / personFps);
+        lastBucket = bucket;
         tm.persons += performance.now() - ta;
       }
       if (net) {

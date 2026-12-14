@@ -101,6 +101,10 @@ test('合併：重複框去掉、被包含的半身框去掉、不同的人保�
   assert.equal(m.length, 2);
   assert.ok(m.includes(a) && m.includes(other));
   assert.equal(nms([a, dup], 0.5).length, 1);
+  // 同一塊裡被大框包住的小框是另一個（被擋住的）人，要保留；不同塊才當成切開的半身框丟掉
+  const front = { x: 100, y: 100, w: 60, h: 160, score: 0.9, tile: 0 }, behind = { x: 110, y: 110, w: 25, h: 50, score: 0.5, tile: 0 };
+  assert.equal(mergeTiles([front, behind]).length, 2);
+  assert.equal(mergeTiles([front, { ...behind, tile: 1 }]).length, 1);
   assert.ok(iou(a, a) > 0.999 && iou(a, other) === 0);
 });
 

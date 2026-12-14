@@ -52,8 +52,8 @@ export async function createPersonDetector({ model = 'lite2', delegate = 'GPU', 
       const tl = tiling || chooseTiling(r, { inputSize: spec.inputSize });
       const tiles = makeTiles(W, H, r, tl);
       const all = [];
-      for (const t of tiles) {
-        const lb = letterbox(t);
+      for (let ti = 0; ti < tiles.length; ti++) {
+        const t = tiles[ti], lb = letterbox(t);
         if (tileCv.width !== lb.side || tileCv.height !== lb.side) { tileCv.width = lb.side; tileCv.height = lb.side; }
         tctx.fillStyle = `rgb(${LETTERBOX_FILL},${LETTERBOX_FILL},${LETTERBOX_FILL})`;
         tctx.fillRect(0, 0, lb.side, lb.side);
@@ -65,7 +65,7 @@ export async function createPersonDetector({ model = 'lite2', delegate = 'GPU', 
           if (!c || c.score < PERSON_MIN_SCORE) continue;
           const b = { x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height, score: c.score };
           if (!insideTileContent(b, t, lb)) continue;
-          all.push(fromLetterbox(b, t, lb));
+          all.push({ ...fromLetterbox(b, t, lb), tile: ti });
         }
       }
       info.calls++;

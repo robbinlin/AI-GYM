@@ -25,10 +25,13 @@ export function nms(boxes, thr = 0.5) {
 /**
  * 合併各塊的偵測結果：NMS 0.5，再丟掉大半落在分數更高的框裡面的框
  * （人被塊的邊界切到時，一塊給半身框、另一塊給全身框，兩者 IoU 不高，NMS 去不掉）。
+ * 框有 tile（塊的編號）時，「被包含就丟掉」只用在不同塊的兩個框之間：同一塊裡一個框在另一個框裡面，
+ * 是偵測器自己分開的兩個人（後排的人被前排的人擋住一部分），不能丟。沒有 tile 的框一律比較。
  */
 export function mergeTiles(boxes) {
   const k = nms(boxes, 0.5), out = [];
-  for (const b of k) if (!out.some(o => interOverMin(o, b) > 0.75)) out.push(b);
+  const sameTile = (a, b) => a.tile != null && b.tile != null && a.tile === b.tile;
+  for (const b of k) if (!out.some(o => !sameTile(o, b) && interOverMin(o, b) > 0.75)) out.push(b);
   return out;
 }
 
@@ -122,7 +125,7 @@ export function fuseTileSplits(boxes, tiles, roi, tol = 4) {
       const horSplit = nearV(a) && nearV(b) && yo > 0.6 && (b.x <= a.x + a.w + 0.1 * a.w && a.x <= b.x + b.w + 0.1 * b.w) && xo < 0.8;
       if (vertSplit || horSplit) {
         const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), x1 = Math.max(a.x + a.w, b.x + b.w), y1 = Math.max(a.y + a.h, b.y + b.h);
-        bs[i] = { ...a, x: x0, y: y0, w: x1 - x0, h: y1 - y0, score: Math.max(a.score, b.score) };
+        bs[i] = { ...a, x: x0, y: y0, w: x1 - x0, h: y1 - y0, score: Math.max(a.score, b.score), tile: undefined };
         bs.splice(j, 1); changed = true; break outer;
       }
     }
