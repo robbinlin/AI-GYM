@@ -45,6 +45,11 @@ export const EVENT_DEFAULTS = {
   depthFloorMin: 0.3,   // ……至少這麼大（m）
   depthCheckMin: 6,
   preServeGap: 4.0,     // 發球前這麼多秒內、沒看到發球的短「回合」是拿球、拍球
+  entryServe: true,     // 球第一次被看到時已經在發球的飛行中（擊球那一下沒偵測到）：往回外推到端線，補成發球
+  entryServeMinX: 4.5,  // ……第一次看到時球還在發球方的後半場（離網這麼遠，m）
+  entryServeBack: 0.6,  // ……往回外推到端線不超過這麼久（s）
+  entryServeZ: [1.0, 4.5], // ……外推到端線時的高度範圍（m；單一鏡頭的高度隨深度誤差變動，所以放寬）
+  entryServeMaxRx: 0.7, // ……相機到球的水平視線在 x 方向的分量不超過這麼大才用（端線機位時 x 就是深度，不可信，不用這條）
   minInProgressContacts: 2, // 前一回合結束後、沒看到發球的「回合」至少要有這麼多個觸球才輸出     // 至少這麼多個觸球才估，不然用 depthFloorMin
 };
 
@@ -179,13 +184,14 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   for (const c of contacts) if (c.segOut != null) startContactOf.set(c.segOut, c);
   // 而且：之前 quietGap 秒都沒有比賽中的飛行，或球員在發球前幾乎站著（發球前兩隊站好位置；比賽中球員一直在移動）
   const quietBefore = (t, serverId = null) => quietFor(t, serverId, P.serveQuiet) && (quietFor(t, serverId, P.quietGap) || playersSlow(Math.max(clipStart, t - 2), t));
-  const quietFor = (t, serverId, gap) => {
+  const quietFor = (t, serverId, gap, skip = null) => {
     if (ball.crossings.some(x => x.t > t - gap && x.t < t - 0.05 && !(segBy.get(x.segKey) && offCourt(segBy.get(x.segKey))))) return false;
     for (const s of ball.segments || []) {
       if (!(s.tEnd > t - gap && s.tStart < t - 0.05)) continue;
       const c0 = startContactOf.get(s.key);
       if (!c0) continue;
       if (offCourt(s)) continue;
+      if (skip && skip(s)) continue;
       if (serverId != null && candOf(c0).some(q => q.id === serverId && q.score >= P.serverMinScore)) continue;
       return false;
     }
@@ -264,6 +270,40 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     const p = X[0], v = V[0], tl = (v[2] + Math.sqrt(v[2] * v[2] + 2 * 9.81 * Math.max(0, p[2]))) / 9.81;
     return Math.abs(p[0] + v[0] * tl) <= HALF_LEN + P.blindLandX && Math.abs(p[1] + v[1] * tl) <= HALF_WID + P.blindLandY;
   };
+  // 水平速度裡影像看得出來的分量（垂直於相機到球的水平視線）。單一鏡頭對沿視線的速度幾乎沒有約束，
+  // 鉛直的拋球常被擬合成沿視線飛（側面機位時是 y 方向），所以拋球的「水平慢」只看這個分量。
+  const lateralSpeed = (c, v) => {
+    if (!cam || !cam.C) return Math.hypot(v[0], v[1]);
+    const dx = c.p[0] - cam.C[0], dy = c.p[1] - cam.C[1], n = Math.hypot(dx, dy);
+    return n > 1e-6 ? Math.abs(v[0] * dy - v[1] * dx) / n : Math.hypot(v[0], v[1]);
+  };
+  // 球第一次被看到時已經在飛（擊球那一下沒偵測到：球在發球員手上、身體前面時常常抓不到）：
+  // 往對方飛、第一次看到時還在發球方後半場、往回外推不到 entryServeBack 秒就到端線、之前球沒在比賽中飛而且球員幾乎站著、
+  // 之後真的看到過網 → 補一個發球，時間與位置用外推到端線的值。x 方向不可信（端線機位）時不用。
+  const entryServe = (c) => {
+    if (!P.entryServe || !cam || !cam.C) return null;
+    const s = segBy.get(c.segOut), v = c.vOut;
+    if (!s || !v || Math.abs(v[0]) < P.serveMinVx) return null;
+    const lx = c.p[0] - cam.C[0], ly = c.p[1] - cam.C[1];
+    if (Math.abs(lx) > P.entryServeMaxRx * Math.hypot(lx, ly)) return null;
+    const team = v[0] > 0 ? 'A' : 'B', sgn = team === 'A' ? -1 : 1;
+    const ax = sgn * c.p[0];
+    if (ax < P.entryServeMinX) return null;
+    const dt = Math.max(0, (HALF_LEN - ax) / Math.abs(v[0]));
+    if (dt > P.entryServeBack) return null;
+    const tb = c.t - dt;
+    if (contacts.some(n => n !== c && n.t >= tb - 0.05 && n.t < c.t)) return null;
+    const { P: X, V } = trajectory(s.p, s.v, s.tref, [tb], s.k);
+    const p = X[0];
+    if (!(p[2] >= P.entryServeZ[0] && p[2] <= P.entryServeZ[1])) return null;
+    // 之前 blindQuiet 秒沒有比賽中的飛行：發球員自己拿球、拍球、拋球的段（整段都在發球方後場、沒有過網）不算
+    const held = (g) => { const { P: Y } = trajectory(g.p, g.v, g.tref, [g.tStart, (g.tStart + g.tEnd) / 2, g.tEnd], g.k); return g.tEnd <= c.t && Y.every(q => sgn * q[0] >= P.entryServeMinX); };
+    if (!quietFor(tb, null, P.blindQuiet, held)) return null;
+    const sp = playersSpeed(Math.max(clipStart, tb - 2), tb);
+    if (!(sp != null && sp < P.slowSpeed)) return null;
+    if (!overOK(c, { team, id: null, x: p[0], blind: true })) return null;
+    return { ...c, kind: 'start', t: tb, p, vOut: V[0], inferred: 'entry_serve', serveTeam: team };
+  };
   const tossOf = new Map();   // 拋球觸球 key → 發球觸球
   const serveKeys = new Set(), serveTeamOf = new Map();
   for (let i = 0; i < contacts.length; i++) {
@@ -272,7 +312,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     // 先看是不是拋球：下一個觸球在同一條鏈上、球往上、水平慢（或同一人），拋球那段沒有過網，下一個觸球符合發球
     const n = contacts[i + 1];
     if (n && n.kind === 'touch' && n.segIn === c.segOut && (!lab || lab === 'toss')) {
-      const v = c.vOut, hs = v ? Math.hypot(v[0], v[1]) : 99;
+      const v = c.vOut, hs = v ? lateralSpeed(c, v) : 99;
       // 發球員：擊球那一下的觸球者；沒找到時用拋球那一下的（同一個人拋、同一個人打，拋球時球還在他手邊，比較好認）
       const svC = serverOf(n) ? null : serverOf(c);
       const sv = serverOf(n) || svC || (c.kind === 'start' ? blindServer(n) : null);
@@ -284,7 +324,13 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
         continue;
       }
     }
-    // 拋球可以從「球回到畫面」開始（近端拋高，球從上緣出去再回來），但球回到畫面本身不會是發球
+    // 拋球可以從「球回到畫面」開始（近端拋高，球從上緣出去再回來），但球回到畫面本身不會是發球；
+    // 例外是 entryServe：第一次看到時已經在發球的飛行中
+    if (c.kind === 'entry' && !lab && !serveKeys.has(c.key)) {
+      const pe = entryServe(c);
+      if (P.debugServe) P.debugServe.push({ t: c.t, kind: 'entry', entryServe: pe ? { t: pe.t, team: pe.serveTeam, p: pe.p } : null });
+      if (pe) { contacts[i] = pe; serveKeys.add(pe.key); serveTeamOf.set(pe.key, pe.serveTeam); continue; }
+    }
     if (serveKeys.has(c.key) || c.kind === 'entry') continue;
     if (lab === 'serve') { serveKeys.add(c.key); continue; }
     if (lab || c.kind === 'end') continue;
@@ -400,7 +446,8 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     }
     const path = decodeRally(seq, servedFirst, { P, netH, cam: ctx.cam, playersAt, ball, all, segBy, candOf, serveTeam, sx });
     if (out.length && path.length) out[0].team = path[0].team;
-    path.forEach((st, k) => out.push({ c: seq[k], team: st.team, n: st.n, type: st.type, reason: st.reason, margin: st.margin }));
+    path.forEach((st, k) => out.push({ c: seq[k], team: st.team, n: st.n, type: st.type, margin: st.margin,
+      reason: st.type === 'serve' && seq[k].inferred === 'entry_serve' ? '發球：擊球那一下沒看到，從之後的飛行往回外推到端線' : st.reason }));
     // 使用者修正類型
     for (const e of out) if (labels[e.c.key] && e.type !== labels[e.c.key]) { e.typeAuto = e.type; e.type = labels[e.c.key]; e.reason = '使用者修正'; }
     // 沒有任何指派給隊伍的觸球、也沒有過網的「回合」（例如發球前拿球、撿球）不輸出
@@ -656,7 +703,7 @@ function mkEvent(c, type, typeAuto, team, r, reason, margin) {
   // 觸球高度（球心）：低於地面或高於可觸及範圍＋0.3 m 物理上不可能，表示深度擬合錯了 → height 為 null、信心 low（不夾值）
   const z = c.p ? c.p[2] : null;
   const heightOk = Number.isFinite(z) && z >= HEIGHT_MIN && z <= REACH_MAX + 0.3;
-  if (!heightOk) conf = 0;
+  if (!heightOk || c.inferred) conf = 0;   // 外推補上的觸球（沒有實際看到）一律 low
   const confidence = ['low', 'medium', 'high'][conf];
   return {
     key: c.key, t: c.t, type, typeAuto, name: EVENT_NAME[type], team, player: c.player, playerDist: c.playerDist,

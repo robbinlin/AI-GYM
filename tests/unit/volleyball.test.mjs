@@ -818,3 +818,27 @@ test('段尾觸球（實拍）：可以刪除；改的類型在同一段新增�
   }
   assert.ok(!/NaN|undefined/.test(JSON.stringify(base.stats)));
 });
+
+// ---------------------------------------------------------------- 側面機位：沒看到擊球的發球
+
+test('發球（模擬，側面機位，擊球前後 0.25 s 沒有球的觀測）：往回外推補上的發球隊伍都對、信心 low、沒有假發球', () => {
+  // 實測（種子 1–3，各 6 回合，共 18 個發球）：修正前找到 9 個，修正後 12 個（其中 3 個是外推補上的）；假發球 0
+  let hit = 0, inferred = 0, total = 0;
+  for (const seed of [1, 2, 3]) {
+    const { truth, raw } = simulateMatch({ seed, camera: 'side', rallies: 6, jumps: false, det: { occlusion: false } });
+    const cam = estimatedCamera(truth.camera, seed);
+    const serves = truth.contacts.filter(c => c.type === 'serve');
+    const frames = raw.frames.map(f => serves.some(s => f.t > s.t - 1.5 && f.t < s.t + 0.25) ? { ...f, balls: [] } : f);
+    const res = analyzeVolleyball({ ...raw, frames }, cam, {}, {});
+    total += serves.length;
+    for (const e of res.events.filter(e => e.type === 'serve')) {
+      const s = serves.find(s => Math.abs(e.t - s.t) < 0.3);
+      assert.ok(s, `種子 ${seed}：${e.t.toFixed(2)} s 的發球不是真的`);
+      assert.equal(e.team, s.team, `種子 ${seed}：發球隊伍`);
+      hit++;
+      if (/外推/.test(e.reason || '')) { inferred++; assert.equal(e.confidence, 'low'); assert.ok(Math.abs(e.t - s.t) < 0.2, `外推的發球時間差 ${(e.t - s.t).toFixed(2)} s`); }
+    }
+  }
+  assert.ok(inferred >= 3, `外推補上的發球 ${inferred}`);
+  assert.ok(hit >= 11, `發球 ${hit}/${total}`);
+});
