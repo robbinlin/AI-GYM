@@ -374,12 +374,12 @@ export function createResults(ctx) {
     const segBy = new Map(st.res.ball.segments.map(s => [s.key, s]));
     const rows = ev.map(e => {
       const sel = h('select', { 'aria-label': '事件類型', 'data-key': e.key }, ...EVENT_TYPES.filter(k => k !== 'receive' || e.type === 'receive').map(k => h('option', { value: k, selected: k === e.type }, EVENT_NAME[k])));
-      sel.addEventListener('change', () => edit({ type: 'label', key: e.key, value: sel.value === e.typeAuto ? '' : sel.value }));
+      sel.addEventListener('change', () => edit({ type: 'label', key: e.key, value: sel.value }));
       const so = segBy.get(e.segOut), vo = e.vOut ? Math.hypot(...e.vOut) : NaN, low = e.confidence === 'low';
       return h('tr', { class: low ? 'low' : '', 'data-key': e.key },
         h('td', {}, h('button', { type: 'button', class: 'linkish mono', onclick: () => { pause(); seek(e.t); } }, fmtTime(e.t))),
         h('td', { text: String(e.rally + 1) }),
-        h('td', {}, h('span', { class: `vb-glyph team-${e.team}`, 'aria-hidden': 'true', text: EVENT_GLYPH[e.type] }), sel, e.type !== e.typeAuto ? h('span', { class: 'unit', text: ' 已改' }) : null),
+        h('td', {}, h('span', { class: `vb-glyph team-${e.team}`, 'aria-hidden': 'true', text: EVENT_GLYPH[e.type] }), sel, st.history.opts.labels?.[e.key] ? h('span', { class: 'unit', text: ' 已改', title: '你改過這個事件的類型' }) : null),
         h('td', { text: `${e.team} 隊` }),
         h('td', { class: 'name', text: nameOf(e.player) }),
         h('td', { text: `${fx(e.p[2], 2)} m` }),
