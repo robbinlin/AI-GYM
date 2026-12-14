@@ -26,7 +26,7 @@ function check(name, ok, detail = '') {
 // 檢查的是核心的行為（介面不該繞過去修）：失敗照樣算失敗，但另外標出來，交給核心修正
 function checkCore(name, ok, detail = '') {
   if (!ok) coreWait++;
-  return check(`【等核心修正】${name}`, ok, detail);
+  return check(name, ok, detail);
 }
 
 async function run(W, H) {
@@ -571,6 +571,6 @@ async function run(W, H) {
 (async () => {
   const t0 = Date.now();
   for (const [W, H] of VIEWPORTS) await run(W, H);
-  log(`\n${failures ? `${failures} 項失敗${coreWait ? `（其中 ${coreWait} 項標為「等核心修正」）` : ''}` : '全部通過'}（${((Date.now() - t0) / 1000).toFixed(0)} 秒）`);
+  log(`\n${failures ? `${failures} 項失敗${coreWait ? `（其中 ${coreWait} 項是示範資料和模擬真值不一致）` : ''}` : '全部通過'}（${((Date.now() - t0) / 1000).toFixed(0)} 秒）`);
   process.exit(failures ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

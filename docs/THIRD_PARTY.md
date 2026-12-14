@@ -13,6 +13,17 @@
 | VballNetFastV1（`VballNetFastV1_seq9_grayscale_233_h288_w512.onnx`） | 上游提交 c3864156a4dfbd5af3f00f427ab0fc4bfe7af5b5 | MIT（上游的 LICENSE 明文涵蓋 `models/` 裡的 ONNX 權重） | Copyright (c) 2025 Alexander Sigatchov | https://github.com/asigatchov/fast-volleyball-tracking-inference （下載自 https://raw.githubusercontent.com/asigatchov/fast-volleyball-tracking-inference/c3864156a4dfbd5af3f00f427ab0fc4bfe7af5b5/models/） | 排球的學習式球偵測（可選；載不到時只用傳統方法） | `vendor/models/vballnet/VballNetFastV1_seq9_grayscale_233_h288_w512.onnx`、授權全文 `vendor/models/vballnet/LICENSE` |
 | three.js | r160（0.160.0） | MIT | Copyright 2010-2023 Three.js Authors | https://www.npmjs.com/package/three（下載自 https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js） | 3D 檢視 | `vendor/three/three.module.min.js` |
 
+## 測試資料的出處（不隨網站發布）
+
+`tests/fixtures/volleyball/` 裡的排球實拍測試資料是**衍生資料**：只有從影片算出來的偵測結果（座標、半徑、分數、顏色直方圖）與人工標註，沒有任何影片或影格。
+
+- 原始影片：“Tekma za 3. mesto 2016-17 OK Hoče 0-3 OK Triglav Kranj”，作者 Žan Beravs，Wikimedia Commons：
+  <https://commons.wikimedia.org/wiki/File:Tekma_za_3._mesto_2016-17_OK_Ho%C4%8De_0-3_OK_Triglav_Kranj.webm>
+- 授權：Creative Commons 姓名標示 3.0（CC BY 3.0）<https://creativecommons.org/licenses/by/3.0/>
+- 變更：擷取五個片段、重新編碼後跑偵測器，只保留偵測輸出與標註。這些衍生資料同樣以 CC BY 3.0 釋出。細節見該資料夾的 `README.md`。
+
+這些檔案只用在測試，`tools/build_dist.sh` 不會把 `tests/` 複製進發布的網站。
+
 說明：
 
 - 固定版本的檔案（onnxruntime-web、VballNetFastV1 與其授權檔）由 `tools/fetch_vendor.sh` 核對 SHA-256，不符就停止。
