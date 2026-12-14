@@ -161,6 +161,7 @@ function printTable(rows) {
 }
 function fmtV(v, unit) {
   if (typeof v === 'string') return v;
+  if (typeof v === 'number' && Number.isNaN(v)) return '—';
   if (unit === 'raw') return String(v);
   if (!Number.isFinite(v)) return '—';
   if (unit === '') return `${(v * 100).toFixed(1)}%`;
