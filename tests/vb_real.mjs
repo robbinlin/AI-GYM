@@ -14,7 +14,8 @@ export function loadReal(name) {
   return { raw: { ...raw, netHeight: pts.netHeight ?? 2.43 }, points: pts.points, truth };
 }
 
-// 同一場比賽的 4 個短片段（各從發球前 2–5 s 開始）。沒有 _v2 的是舊版觀測層的偵測結果，_v2 是最終版觀測層（網頁實際會產生的）。
+// 同一場比賽的 4 個短片段（各從發球前 2–5 s 開始）。沒有 _v2 的是舊版觀測層的偵測結果，_v2 是最終版觀測層。網頁每次實跑的偵測結果都會和這些檔案差一點（影片解碼的時間點、裁切範圍），
+// 而分析結果對這種小差異很敏感，見 tests/vb_robust.mjs。
 // 這些片段在調整發球與段尾觸球規則時都用過，不是盲測。
 export const DEV_CLIPS = ['tekma_r2', 'tekma_r3', 'tekma_r4', 'tekma_r5', 'tekma_r2_v2', 'tekma_r3_v2', 'tekma_r4_v2', 'tekma_r5_v2'];
 /** 短片段：raw、標點、標註。 */
@@ -45,8 +46,10 @@ export function scoreDev(name, { opts = {}, params = {} } = {}) {
  * 評分。真值的觸球和程式的事件一對一配對（時間差 ≤ TOL，最近的優先）；真值標為 unknown 的時段裡，程式的事件不算多、也不拿來配對。
  * sideOk／sideN：配到的裡面隊伍正確的；typeOk／typeN：配到的裡面事件類型也正確的（reception 和 receive 視為同一類）。
  */
-export function scoreReal(name, { opts = {}, params = {} } = {}) {
-  const { raw, points, truth } = loadReal(name);
+export function scoreReal(name, { opts = {}, params = {}, mapFrames = null } = {}) {
+  const L = loadReal(name);
+  const { points, truth } = L;
+  const raw = mapFrames ? { ...L.raw, frames: mapFrames(L.raw.frames) } : L.raw;   // mapFrames：穩定性測試用（對偵測結果做小擾動）
   const t0 = Date.now();
   const res = analyzeVolleyball(raw, { points }, opts, params);
   const ms = Date.now() - t0;
