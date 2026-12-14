@@ -133,7 +133,8 @@ async function run(W, H) {
   }
   // 從疊圖點選球員
   await R(() => window.__motionlab.state.volleyball.results.select(null));
-  const hit = await R(() => { const s = window.__motionlab.state.volleyball.results.state, h = s.hits.find(h => h.id != null); const c = document.querySelector('#vb-overlay'), r = c.getBoundingClientRect(); return h && { id: h.id, x: r.left + h.u / c.width * r.width, y: r.top + h.v / c.height * r.height }; });
+  await page.locator('#vb-overlay').scrollIntoViewIfNeeded();
+  const hit = await R(() => { const s = window.__motionlab.state.volleyball.results.state, h = s.hits.find(h => h.id != null); const c = document.querySelector('#vb-overlay'), r = c.getBoundingClientRect(); return h && { id: h.id, x: r.left + h.foot[0] / c.width * r.width, y: r.top + (h.foot[1] - 2) / c.height * r.height }; });
   if (check('疊圖：有可點選的球員', !!hit)) {
     await page.mouse.click(hit.x, hit.y);
     await page.waitForTimeout(200);
@@ -241,12 +242,14 @@ async function run(W, H) {
   await page.selectOption(`#vb-events-table select[data-key="${k2}"]`, 'dig'); await idle();
   const fpExport = await fp();
   const optsExport = await R(() => JSON.stringify(window.__motionlab.state.volleyball.results.state.history.opts));
-  const dl = async (sel) => { const [d] = await Promise.all([page.waitForEvent('download'), page.click(sel)]); const f = path.join(OUT, `${tag}-${d.suggestedFilename()}`); await d.saveAs(f); return f; };
-  const jsonFile = await dl('#vb-dl-json');
-  const posFile = await dl('#vb-dl-pos');
-  const evFile = await dl('#vb-dl-ev');
+  const names = {};
+  const dl = async (sel, ext) => { const [d] = await Promise.all([page.waitForEvent('download'), page.click(sel)]); names[sel] = d.suggestedFilename(); const f = path.join(OUT, `${tag}-${sel.slice(4)}.${ext}`); await d.saveAs(f); return f; };
+  const jsonFile = await dl('#vb-dl-json', 'json');
+  const posFile = await dl('#vb-dl-pos', 'csv');
+  const evFile = await dl('#vb-dl-ev', 'csv');
+  check('匯出：檔名各自不同且副檔名正確', /\.json$/.test(names['#vb-dl-json']) && /\.csv$/.test(names['#vb-dl-pos']) && /\.csv$/.test(names['#vb-dl-ev']) && names['#vb-dl-pos'] !== names['#vb-dl-ev'], JSON.stringify(names));
   const exp = JSON.parse(fs.readFileSync(jsonFile, 'utf8'));
-  check('匯出 JSON：包含 raw、校正點、opts、版本', !!(exp.raw && exp.calibPoints?.length && exp.opts && exp.appVersion != null), Object.keys(exp).join(','));
+  check('匯出 JSON：包含 raw、校正點、opts、版本', !!(exp.raw?.frames?.length && exp.calib?.points?.length && exp.opts && exp.appVersion), Object.keys(exp).join(','));
   const posRows = fs.readFileSync(posFile, 'utf8').trim().split('\n');
   const evRows = fs.readFileSync(evFile, 'utf8').trim().split('\n');
   const counts = await R(() => { const s = window.__motionlab.state.volleyball.results.state; return { frames: s.replay.times.length, events: s.res.events.length }; });
@@ -279,8 +282,8 @@ async function run(W, H) {
     const f = path.join(OUT, `${tag}-bad.json`); fs.writeFileSync(f, '{"kind":"something-else"}');
     await page.setInputFiles('#vb-import2', f);
     await page.waitForSelector('#view-home:not([hidden])', { timeout: 10000 }).catch(() => {});
-    const msg = await R(() => document.querySelector('#home-error, .home-error, [data-home-error]')?.textContent || document.querySelector('#view-home')?.textContent || '');
-    check('匯入壞檔：回到首頁並說明', await page.isVisible('#view-home') && /分析檔|檔案|格式/.test(msg));
+    const msg = await R(() => document.querySelector('#home-error')?.textContent || '');
+    check('匯入壞檔：回到首頁並說明', await page.isVisible('#view-home') && await page.isVisible('#home-error') && msg.length > 4, msg);
   }
 
   // ---------- 練習校正（用模擬相機的地標投影點） ----------
@@ -292,7 +295,7 @@ async function run(W, H) {
     const truth = await R(async () => {
       const { project } = await import('./js/sports/volleyball/calib.js');
       const { landmarks } = await import('./js/sports/volleyball/court.js');
-      const d = window.__motionlab.state.volleyball.state?.practice?.demo || window.__motionlab.state.volleyball.practice?.demo;
+      const d = window.__motionlab.state.volleyball.practice.demo;
       const cam = d.truth.camera;
       return landmarks(d.truth.netHeight).map(l => ({ id: l.id, p: project(cam, l.p) })).filter(x => x.p && x.p[0] >= 0 && x.p[1] >= 0 && x.p[0] <= cam.width && x.p[1] <= cam.height);
     });
@@ -320,7 +323,7 @@ async function run(W, H) {
   const nOk = await practice(false);
   const cal = await R(async () => {
     const { projectCourt } = await import('./js/sports/volleyball/ui-calib.js');
-    const vb = window.__motionlab.state.volleyball, s = vb.calibUI.getState(), d = vb.state.practice.demo;
+    const vb = window.__motionlab.state.volleyball, s = vb.calibUI.getState(), d = vb.practice.demo;
     const truthLines = projectCourt(d.truth.camera, d.truth.netHeight), lines = vb.calibUI.lines;
     let worst = lines.length === truthLines.length ? 0 : Infinity;
     for (let i = 0; i < Math.min(lines.length, truthLines.length); i++) for (const k of ['a', 'b']) worst = Math.max(worst, Math.hypot(lines[i][k][0] - truthLines[i][k][0], lines[i][k][1] - truthLines[i][k][1]));
@@ -348,7 +351,8 @@ async function run(W, H) {
   await page.setViewportSize({ width: W, height: H });
   await page.waitForTimeout(400);
   const glBefore = await R(() => document.querySelectorAll('#vb-3d canvas').length);
-  await page.click('[data-sport-btn="tennis"]').catch(async () => { await page.click('#btn-home, .brand'); await page.click('[data-sport-btn="tennis"]'); });
+  await page.click('#btn-home');
+  await page.click('[data-sport-btn="tennis"]');
   await page.waitForTimeout(300);
   const left = await R(() => ({ viewer: window.__motionlab.state.volleyball.results.state.viewer, canvases: document.querySelectorAll('#vb-3d canvas').length, res: window.__motionlab.state.volleyball.results.state.res }));
   check('離開排球：釋放 3D 與結果', left.viewer === null && left.canvases === 0 && left.res === null, JSON.stringify({ glBefore, ...left, viewer: !!left.viewer, res: !!left.res }));

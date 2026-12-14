@@ -320,6 +320,8 @@ export function createResults(ctx) {
     );
   }
 
+  // 點球工具打開時，把影片捲到看得到的位置（手機上修正面板在影片下方很遠）
+  function revealStage() { const r = stage.getBoundingClientRect(); if (r.top < 0 || r.bottom > window.innerHeight) stage.scrollIntoView({ block: r.height > window.innerHeight ? 'start' : 'center' }); }
   // ---------- 修正 ----------
   function renderEdit() {
     if (!st.res?.ok) return;
@@ -354,7 +356,7 @@ export function createResults(ctx) {
       h('p', { class: 'vb-tools-head' }, '在目前時間 ', h('b', { class: 'mono', id: 'vb-tool-time', text: fmtTime(st.t) })),
       h('div', { class: 'transport wrap' },
         h('button', { type: 'button', class: 'btn small', id: 'vb-add-contact', onclick: () => edit({ type: 'contactAdd', t: st.t }) }, '新增觸球'),
-        h('button', { type: 'button', class: `btn small toggle`, id: 'vb-ball-tool', 'aria-pressed': String(st.tool === 'ball'), onclick: () => { st.tool = st.tool === 'ball' ? null : 'ball'; pause(); renderEdit(); drawFrame(true); } }, st.tool === 'ball' ? '結束點球' : '在影片上點球的位置'),
+        h('button', { type: 'button', class: `btn small toggle`, id: 'vb-ball-tool', 'aria-pressed': String(st.tool === 'ball'), onclick: () => { st.tool = st.tool === 'ball' ? null : 'ball'; pause(); renderEdit(); drawFrame(true); if (st.tool) revealStage(); } }, st.tool === 'ball' ? '結束點球' : '在影片上點球的位置'),
         h('span', { class: 'vb-inline' }, winner, h('button', { type: 'button', class: 'btn small', id: 'vb-rally-end', onclick: () => edit({ type: 'rallyEnd', t: st.t, winner: winner.value || undefined }) }, '在這裡結束回合'))),
       st.tool === 'ball' ? h('p', { class: 'fine vb-tool-hint', text: '點影片上球的中心（紫色圈是自動找到的候選點）。每點一次會重新計算；用「下一格」換格繼續點。' }) : null);
     // 手動加入的東西（可清除）
@@ -501,21 +503,27 @@ export function createResults(ctx) {
   }
 
   // ---------- 匯出 ----------
+  // 下載檔名只用 ASCII：部分瀏覽器遇到非 ASCII 檔名會改成「download」而沒有副檔名
+  function safeBase(s) {
+    if (s.simulated) return 'volleyball-demo';
+    const b = (s.source || '').replace(/（.*$/, '').replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+    return b ? `volleyball-${b}` : 'volleyball';
+  }
   function exportJson() {
     const s = st.session;
     return JSON.stringify(makeExport({ raw: s.raw, calibPoints: s.calibPoints, netHeight: s.netHeight, opts: st.history.opts, appVersion: APP_VERSION, simulated: s.simulated, source: s.source }));
   }
   function renderExport() {
-    const host = $('#vb-export'), base = (st.session.source || 'volleyball').replace(/\.[^.]+$/, '');
+    const host = $('#vb-export'), base = safeBase(st.session);
     const text = h('textarea', { class: 'mono', rows: '7', readonly: true, hidden: true, 'aria-label': '匯出內容', id: 'vb-export-text' });
     const show = (s) => { text.hidden = false; text.value = s; };
     const file = h('input', { type: 'file', accept: '.json,application/json', class: 'visually-hidden', id: 'vb-import2' });
     file.addEventListener('change', () => { const f = file.files?.[0]; file.value = ''; if (f) ctx.onImportFile?.(f); });
     host.replaceChildren(
       h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'btn', id: 'vb-dl-json', onclick: () => downloadText(`${base}-排球分析.json`, exportJson(), 'application/json') }, '下載分析檔（JSON）'),
-        h('button', { type: 'button', class: 'btn', id: 'vb-dl-pos', onclick: () => downloadText(`${base}-逐格位置.csv`, '﻿' + positionsCsv(st.replay), 'text/csv') }, '逐格位置 CSV'),
-        h('button', { type: 'button', class: 'btn', id: 'vb-dl-ev', onclick: () => downloadText(`${base}-事件.csv`, '﻿' + eventsCsv(st.res, (id) => (id == null ? '' : nameOf(id))), 'text/csv') }, '事件表 CSV'),
+        h('button', { type: 'button', class: 'btn', id: 'vb-dl-json', onclick: () => downloadText(`${base}-analysis.json`, exportJson(), 'application/json') }, '下載分析檔（JSON）'),
+        h('button', { type: 'button', class: 'btn', id: 'vb-dl-pos', onclick: () => downloadText(`${base}-positions.csv`, '﻿' + positionsCsv(st.replay), 'text/csv') }, '逐格位置 CSV'),
+        h('button', { type: 'button', class: 'btn', id: 'vb-dl-ev', onclick: () => downloadText(`${base}-events.csv`, '﻿' + eventsCsv(st.res, (id) => (id == null ? '' : nameOf(id))), 'text/csv') }, '事件表 CSV'),
         h('label', { class: 'btn ghost', for: 'vb-import2' }, '載入分析檔'), file),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn small ghost', onclick: () => show(eventsCsv(st.res, (id) => (id == null ? '' : nameOf(id)))) }, '顯示事件表文字'),
