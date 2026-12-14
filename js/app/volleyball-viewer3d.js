@@ -168,7 +168,7 @@ export function createVbViewer(host, opts) {
       const fov = 40, d = Math.max(spanV / 2, spanU / 2 / aspect) / Math.tan(fov * Math.PI / 360);
       camera.position.set(0, d, 0.0001); camera.lookAt(0, 0, 0); fitFov(fov);
     } else if (preset === 'end') { camera.position.copy(T(-HALF_LEN - 8, 0, 4.2)); camera.lookAt(T(0, 0, 1)); fitFov(aspect < 0.9 ? 60 : 44); }
-    else if (preset === 'side') { camera.position.copy(T(0, -HALF_WID - 13, 5.5)); camera.lookAt(T(0, 0, 0.8)); fitFov(aspect < 0.9 ? 70 : 42); }
+    else if (preset === 'side') { camera.position.copy(T(0, -HALF_WID - 11, 8.5)); camera.lookAt(T(0, 0, 0.4)); fitFov(aspect < 0.9 ? 72 : 46); }
     else if (preset === 'follow') {
       const t = follow.target;
       camera.position.set(t.x - 6.5, t.y + 3.2, t.z + 6.5); camera.lookAt(t); fitFov(aspect < 0.9 ? 62 : 46);

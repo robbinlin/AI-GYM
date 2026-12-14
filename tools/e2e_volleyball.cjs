@@ -72,6 +72,26 @@ async function run(W, H) {
   const ovStd = await R(() => { const c = document.querySelector('#vb-overlay'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n / (d.length / 4); });
   check('疊圖：有畫出內容', ovStd > 0.005, `覆蓋 ${(ovStd * 100).toFixed(2)}%`);
 
+  // 疊圖的腳點：在畫布上，校正相機投影的地面位置那一格要是該隊的顏色（像素級對位）
+  const foot = await R(async () => {
+    const { project } = await import('./js/sports/volleyball/calib.js');
+    const s = window.__motionlab.state.volleyball.results.state, rp = s.replay, T = rp.times;
+    let i = 0; while (i + 1 < T.length && T[i + 1] <= s.t + 1e-6) i++;
+    const j = Math.min(T.length - 1, i + 1), a = T[j] > T[i] ? Math.max(0, Math.min(1, (s.t - T[i]) / (T[j] - T[i]))) : 0;
+    const c = document.querySelector('#vb-overlay'), g = c.getContext('2d');
+    const col = { A: [0xEE, 0x6C, 0x4D], B: [0x2F, 0xAF, 0xC0] };
+    let n = 0, ok = 0;
+    for (const p of rp.players) {
+      let x = p.x[i], y = p.y[i]; if (!Number.isFinite(x)) continue;
+      if (Number.isFinite(p.x[j])) { x += (p.x[j] - x) * a; y += (p.y[j] - y) * a; }
+      const q = project(s.res.calib, [x, y, 0]); if (!q || q[0] < 2 || q[1] < 2 || q[0] > c.width - 2 || q[1] > c.height - 2) continue;
+      n++;
+      const d = g.getImageData(Math.round(q[0]), Math.round(q[1]), 1, 1).data, k = col[p.team];
+      if (d[3] > 200 && Math.abs(d[0] - k[0]) + Math.abs(d[1] - k[1]) + Math.abs(d[2] - k[2]) < 60) ok++;
+    }
+    return { n, ok };
+  });
+  check('疊圖：球員腳點畫在校正相機投影的位置', foot.n > 3 && foot.ok >= 0.8 * foot.n, JSON.stringify(foot));
   // 時間軸：點事件 → 跳到該時間
   const ev0 = await R(() => window.__motionlab.state.volleyball.results.state.res.events[1] || window.__motionlab.state.volleyball.results.state.res.events[0]);
   await page.click(`#vb-timeline .vb-tl-ev[data-key="${ev0.key}"]`);
@@ -287,6 +307,22 @@ async function run(W, H) {
   }
 
   // ---------- 練習校正（用模擬相機的地標投影點） ----------
+  // 疊圖線的獨立真值：直接用核心的場線 3D 座標（加上網柱）和真實相機投影，不經過介面的 projectCourt
+  const installLineErr = () => page.evaluate(() => {
+    window.__vbLineErr = async (lines, cam, nh) => {
+      const { project } = await import('./js/sports/volleyball/calib.js');
+      const { courtLines, HALF_WID } = await import('./js/sports/volleyball/court.js');
+      const segs = [...courtLines(nh), { a: [0, -HALF_WID - 1, 0], b: [0, -HALF_WID - 1, nh] }, { a: [0, HALF_WID + 1, 0], b: [0, HALF_WID + 1, nh] }];
+      const truth = segs.map(s => [project(cam, s.a), project(cam, s.b)]).filter(q => q[0] && q[1]);
+      const d = (l, q) => Math.max(Math.hypot(l.a[0] - q[0][0], l.a[1] - q[0][1]), Math.hypot(l.b[0] - q[1][0], l.b[1] - q[1][1]));
+      if (truth.length !== lines.length) return Infinity;
+      let worst = 0;
+      for (const q of truth) worst = Math.max(worst, Math.min(...lines.map(l => d(l, q))));
+      for (const l of lines) worst = Math.max(worst, Math.min(...truth.map(q => d(l, q))));
+      return worst;
+    };
+  });
+  await installLineErr();
   await page.click('#btn-demo');
   await page.waitForFunction(() => window.__motionlab.state.volleyball?.results?.state?.res?.ok, null, { timeout: 60000 });
   async function practice(mirror) {
@@ -322,13 +358,10 @@ async function run(W, H) {
   // 2) 正確點
   const nOk = await practice(false);
   const cal = await R(async () => {
-    const { projectCourt } = await import('./js/sports/volleyball/ui-calib.js');
     const vb = window.__motionlab.state.volleyball, s = vb.calibUI.getState(), d = vb.practice.demo;
-    const truthLines = projectCourt(d.truth.camera, d.truth.netHeight), lines = vb.calibUI.lines;
-    let worst = lines.length === truthLines.length ? 0 : Infinity;
-    for (let i = 0; i < Math.min(lines.length, truthLines.length); i++) for (const k of ['a', 'b']) worst = Math.max(worst, Math.hypot(lines[i][k][0] - truthLines[i][k][0], lines[i][k][1] - truthLines[i][k][1]));
+    const worst = await window.__vbLineErr(vb.calibUI.lines, d.truth.camera, d.truth.netHeight);
     const cam = s.assessment.cam, tc = d.truth.camera;
-    return { level: s.assessment.level, rms: cam.rmsPx, worst, n: lines.length, dC: Math.hypot(cam.C[0] - tc.C[0], cam.C[1] - tc.C[1], cam.C[2] - tc.C[2]), dF: Math.abs(cam.f - tc.f) / tc.f };
+    return { level: s.assessment.level, rms: cam.rmsPx, worst, n: vb.calibUI.lines.length, dC: Math.hypot(cam.C[0] - tc.C[0], cam.C[1] - tc.C[1], cam.C[2] - tc.C[2]), dF: Math.abs(cam.f - tc.f) / tc.f };
   });
   check('校正：點在地標投影位置 → 還原相機（RMS < 1 px）', cal.rms < 1 && cal.level === 'good', `${nOk} 點 RMS ${cal.rms.toExponential(2)} px，位置差 ${cal.dC.toFixed(4)} m，焦距差 ${(cal.dF * 100).toFixed(3)}%`);
   check('校正：疊圖線和真實投影重合', cal.worst < 1, `${cal.n} 條線，最大差 ${cal.worst.toFixed(3)} px`);
@@ -336,10 +369,8 @@ async function run(W, H) {
   await page.click('#vb-calib-go');
   await page.waitForFunction(() => window.__motionlab.state.volleyball.results.state.session?.practice, null, { timeout: 60000 });
   const pr = await R(async () => {
-    const { projectCourt } = await import('./js/sports/volleyball/ui-calib.js');
-    const s = window.__motionlab.state.volleyball.results.state, tl = projectCourt(s.session.truth.camera, s.session.netHeight), L = s.ov.lines;
-    let worst = L.length === tl.length ? 0 : Infinity;
-    for (let i = 0; i < Math.min(L.length, tl.length); i++) for (const k of ['a', 'b']) worst = Math.max(worst, Math.hypot(L[i][k][0] - tl[i][k][0], L[i][k][1] - tl[i][k][1]));
+    const s = window.__motionlab.state.volleyball.results.state;
+    const worst = await window.__vbLineErr(s.ov.lines, s.session.truth.camera, s.session.netHeight);
     return { ok: s.session.practice.ok, worst, notice: document.querySelector('#vb-notices').textContent.includes('練習校正的結果') };
   });
   check('練習校正：結果頁說明並用新校正重算（疊圖線與真實重合）', pr.ok && pr.notice && pr.worst < 1, JSON.stringify(pr));
