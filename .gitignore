@@ -1,6 +1,10 @@
 # 大型二進位檔不進版本庫，用 tools/fetch_vendor.sh 下載
 vendor/mediapipe/wasm/*.wasm
 vendor/models/*.task
+vendor/models/*.tflite
+vendor/models/vballnet/*.onnx
+vendor/ort/*.wasm
+*.part
 # 測試用的暫存檔
 tests/.synth_part_*.json
 node_modules/
