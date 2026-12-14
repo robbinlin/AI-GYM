@@ -3,7 +3,7 @@
 //    球暫時沒看到（飛出畫面、偵測漏掉）不算回合結束，只有看到落地、外推落地之後球死掉、使用者強制、或影片結束才算。
 // 2. 觸球隊伍與第幾觸：整個回合一起用動態規劃（Viterbi）決定。規則：每隊最多 3 觸、換邊一定要過網、攔網不計次；
 //    證據是觸球點的位置（依深度不確定度加權）、觸球視線附近兩隊球員的距離、前後兩個觸球之間球有沒有過網。
-import { BALL_R, HALF_LEN, NET_HEIGHT, REACH_MAX, otherTeam } from './court.js';
+import { BALL_R, HALF_LEN, HALF_WID, NET_HEIGHT, REACH_MAX, otherTeam } from './court.js';
 import { project, imageRay } from './calib.js';
 import { trajectory } from './physics.js';
 
@@ -13,6 +13,7 @@ export const EVENT_TYPES = Object.keys(EVENT_NAME);
 export const EVENT_DEFAULTS = {
   blockX: 1.0,          // 攔網：離網 |x| < 1.0 m（依深度不確定度算機率）
   blockDt: 0.6,         // 攔網：對方攻擊後這麼短的時間內
+  tossHSpeedServer: 5.0, // 拋球那一下的觸球者就是端線後的發球員時，水平速度放寬到這個值（跳發的拋球往前丟）
   tossHSpeed: 3.0,      // 拋球：水平速度小於 3 m/s、往上
   serveX: 8.3,          // 發球：觸球點 |x| 大於這個值（端線附近或後方）
   deadGap: 1.5,         // 回合結束後這麼久內的觸球（撿球、反彈）不算新回合
@@ -20,6 +21,12 @@ export const EVENT_DEFAULTS = {
   longDead: 4.0,        // 外推落地後超過這麼久沒有球、而且球員幾乎停下來 → 回合結束
   slowSpeed: 1.2,       // 「球員停下來」：平均水平速度 < 這個值（m/s）
   backX: 6.5,           // 後場（|x| 大於這個值）：沒看到拋球時的發球證據之一
+  offCourtX: 1.5,       // 整段飛行都在端線外這麼遠（m）……
+  offCourtY: 6.5,       // ……或離中線這麼遠（m）：不算比賽中的飛行
+  blindMinFlight: 0.6,  // ……那一段飛行至少看到這麼久（s；發球飛行 0.8 s 以上，假軌跡多半很短）
+  blindLandX: 7.0,      // ……而且外推的落點離端線不超過這麼遠（m；端線低機位的深度可以差 2–3 m，所以放寬）
+  blindLandY: 4.0,      // ……離邊線不超過這麼遠（m）
+  blindQuiet: 2.0,      // 發球員沒被追到時：之前要這麼久沒有比賽中的飛行，而且球員幾乎站著，才把往對方過網的第一球當發球
   serveQuiet: 0.6,      // 發球（或拋球）前球至少這麼久沒有比賽中的飛行（發球員自己拍球、接住丟回來的球之後）
   minSigmaX: 0.15,      // 位置不確定度下限（m）
   playerSigma: 0.8,
@@ -163,11 +170,21 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       if (!(s.tEnd > t - gap && s.tStart < t - 0.05)) continue;
       const c0 = startContactOf.get(s.key);
       if (!c0) continue;
+      if (offCourt(s)) continue;
       if (serverId != null && candOf(c0).some(q => q.id === serverId && q.score >= P.serverMinScore)) continue;
       return false;
     }
     return true;
   };
+  // 整段都在場外很遠的飛行（球僮丟球、球滾在場邊）不算比賽中的飛行
+  const offCourtCache = new Map();
+  function offCourt(s) {
+    if (!offCourtCache.has(s.key)) {
+      const { P: X } = trajectory(s.p, s.v, s.tref, [s.tStart, (s.tStart + s.tEnd) / 2, s.tEnd], s.k);
+      offCourtCache.set(s.key, X.every(p => Math.abs(p[0]) > HALF_LEN + P.offCourtX || Math.abs(p[1]) > P.offCourtY));
+    }
+    return offCourtCache.get(s.key);
+  }
   function serverOf(c) {
     const cs = candOf(c);
     // 任何一個可觸及分數夠高的候選站在端線後（依腳點不確定度），或是本隊離網最遠的人而且在後場：
@@ -205,6 +222,33 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     const xl = p[0] + v[0] * tl;
     return sideOfX(xl) === other && Math.abs(v[0]) >= P.serveMinVx;
   }
+  // 發球員沒被追到、擬合的觸球點也不在端線後（低機位時深度很不準）時的退路：只看不依賴深度的證據——
+  // 之前 blindQuiet 秒都沒有比賽中的飛行、兩隊球員幾乎站著（發球前站好位置）、這一球接著往對方過網。
+  // 隊伍用球的水平方向（整段發球飛行的方向比單點深度可靠）。影片開頭 1 秒內量不到球員速度，不用這條退路。
+  const blindServer = (c) => {
+    const v = c.vOut;
+    if (!v || Math.abs(v[0]) < P.serveMinVx) return null;
+    return { team: v[0] > 0 ? 'A' : 'B', id: null, x: c.p[0], blind: true };
+  };
+  const blindOK = (t) => {
+    if (!quietFor(t, null, P.blindQuiet)) return false;
+    const sp = playersSpeed(Math.max(clipStart, t - 2), t);
+    return sp != null && sp < P.slowSpeed;
+  };
+  const quietOK = (t, sv) => (sv.blind ? blindOK(t) : quietBefore(t, sv.id));
+  // 退路的「往對方過網」要更嚴：真的看到過網（不只外推）、那一段飛行看得夠久、外推的落點在球場附近
+  // （假的球軌跡——場邊的東西被當成球——通常很短，而且「飛」到場外十幾公尺）
+  const overOK = (c, sv) => {
+    if (!servedOver(c, sv.team)) return false;
+    if (!sv.blind) return true;
+    const other = otherTeam(sv.team);
+    if (!ball.crossings.some(x => x.t > c.t && x.t <= c.t + P.serveCrossMax && x.toward === other)) return false;
+    const s = segBy.get(c.segOut);
+    if (!s || s.tEnd - s.tStart < P.blindMinFlight) return false;
+    const { P: X, V } = trajectory(s.p, s.v, s.tref, [s.tEnd], s.k);
+    const p = X[0], v = V[0], tl = (v[2] + Math.sqrt(v[2] * v[2] + 2 * 9.81 * Math.max(0, p[2]))) / 9.81;
+    return Math.abs(p[0] + v[0] * tl) <= HALF_LEN + P.blindLandX && Math.abs(p[1] + v[1] * tl) <= HALF_WID + P.blindLandY;
+  };
   const tossOf = new Map();   // 拋球觸球 key → 發球觸球
   const serveKeys = new Set(), serveTeamOf = new Map();
   for (let i = 0; i < contacts.length; i++) {
@@ -214,11 +258,13 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     const n = contacts[i + 1];
     if (n && n.kind === 'touch' && n.segIn === c.segOut && (!lab || lab === 'toss')) {
       const v = c.vOut, hs = v ? Math.hypot(v[0], v[1]) : 99;
-      const sv = serverOf(n);
+      // 發球員：擊球那一下的觸球者；沒找到時用拋球那一下的（同一個人拋、同一個人打，拋球時球還在他手邊，比較好認）
+      const svC = serverOf(n) ? null : serverOf(c);
+      const sv = serverOf(n) || svC || (c.kind === 'start' ? blindServer(n) : null);
       const crossesInToss = ball.crossings.some(x => x.t > c.t && x.t < n.t);
-      const same = sv && candOf(c).length && candOf(c)[0].id === sv.id;
-      if (P.debugServe && sv) P.debugServe.push({ toss: c.t, t: n.t, sv, quiet: quietBefore(c.t, sv.id), over: servedOver(n, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
-      if (lab === 'toss' || (sv && v && v[2] > 0 && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same) && quietBefore(c.t, sv.id) && servedOver(n, sv.team))) {
+      const same = sv && sv.id != null && candOf(c).length && candOf(c)[0].id === sv.id;
+      if (P.debugServe && sv) P.debugServe.push({ toss: c.t, t: n.t, sv, quiet: quietOK(c.t, sv), over: servedOver(n, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
+      if (lab === 'toss' || (sv && v && v[2] > 0 && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same || (svC && hs < P.tossHSpeedServer)) && quietOK(c.t, sv) && overOK(n, sv))) {
         tossOf.set(c.key, n); serveKeys.add(n.key); if (sv) serveTeamOf.set(n.key, sv.team);
         continue;
       }
@@ -227,9 +273,13 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     if (serveKeys.has(c.key) || c.kind === 'entry') continue;
     if (lab === 'serve') { serveKeys.add(c.key); continue; }
     if (lab) continue;
-    const sv = serverOf(c);
-    if (P.debugServe && sv) P.debugServe.push({ t: c.t, sv, quiet: quietBefore(c.t, sv.id), over: servedOver(c, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
-    if (sv && quietBefore(c.t, sv.id) && servedOver(c, sv.team)) { serveKeys.add(c.key); serveTeamOf.set(c.key, sv.team); }
+    const sv = serverOf(c) || (c.kind === 'start' ? blindServer(c) : null);
+    if (P.debugServe) {
+      const dirTeam = c.vOut ? (c.vOut[0] > 0 ? 'A' : 'B') : null;
+      P.debugServe.push({ t: c.t, kind: c.kind, sv, quiet: sv ? quietOK(c.t, sv) : null, q15: quietFor(c.t, sv ? sv.id : null, 1.5), q2: quietFor(c.t, sv ? sv.id : null, 2), over: sv ? servedOver(c, sv.team) : null,
+        dirTeam, overDir: dirTeam ? servedOver(c, dirTeam) : null, speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t), speed1: playersSpeed(Math.max(clipStart, c.t - 1.2), c.t), p: c.p, vOut: c.vOut });
+    }
+    if (sv && quietOK(c.t, sv) && overOK(c, sv)) { serveKeys.add(c.key); serveTeamOf.set(c.key, sv.team); }
   }
   const isServeStart = (c) => serveKeys.has(c.key) || tossOf.has(c.key);
 
