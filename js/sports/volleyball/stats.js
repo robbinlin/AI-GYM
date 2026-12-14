@@ -30,7 +30,7 @@ export function playerStats(tracks, events = []) {
     const mine = events.filter(e => e.player === tr.id);
     const counts = {};
     for (const e of mine) counts[e.type] = (counts[e.type] || 0) + 1;
-    const heights = mine.filter(e => e.confidence !== 'low').map(e => e.p[2]);
+    const heights = mine.filter(e => e.confidence !== 'low' && e.height != null).map(e => e.height);
     out.push({
       id: tr.id, name: tr.name, team: tr.team, distance: dist, time, avgSpeed: time > 0 ? dist / time : 0, maxSpeed: vmax,
       heat: { cell: HEAT_CELL, nx, ny, x0: -HALF_LEN - 2, y0: -HALF_WID - 2, values: heat },
@@ -68,9 +68,9 @@ export function ballStats(ball, events, netH) {
   }
   for (const c of ball.crossings) {
     const s = segBy.get(c.segKey);
-    netCross.push({ ...c, height: c.z, confidence: s ? s.confidence : 'low' });
+    netCross.push({ ...c, height: c.z, confidence: c.implausible ? 'low' : (s ? s.confidence : 'low') });
   }
-  const avg = (list, key) => { const ok = list.filter(x => x.confidence !== 'low'); return ok.length ? mean(ok.map(x => x[key])) : null; };
+  const avg = (list, key) => { const ok = list.filter(x => x.confidence !== 'low' && Number.isFinite(x[key])); return ok.length ? mean(ok.map(x => x[key])) : null; };
   return {
     serves, attacks, setApex, netCrossings: netCross,
     serveSpeedMean: avg(serves, 'speed'), attackSpeedMean: avg(attacks, 'speed'), setApexMean: avg(setApex, 'apex'), netClearanceMean: avg(netCross, 'clearance'),

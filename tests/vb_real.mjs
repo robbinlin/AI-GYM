@@ -14,6 +14,28 @@ export function loadReal(name) {
   return { raw: { ...raw, netHeight: pts.netHeight ?? 2.43 }, points: pts.points, truth };
 }
 
+export const DEV_CLIPS = ['tekma_r2', 'tekma_r5'];
+/** 開發集短片段（從發球前開始）：raw、標點、標註。 */
+export function loadDev(name) {
+  const raw = JSON.parse(zlib.gunzipSync(fs.readFileSync(DIR + name + '.json.gz')).toString('utf8'));
+  const pts = JSON.parse(fs.readFileSync(DIR + 'tekma_points.json', 'utf8'));
+  const truth = JSON.parse(fs.readFileSync(DIR + 'tekma_dev_truth.json', 'utf8')).clips[name];
+  return { raw: { ...raw, netHeight: pts.netHeight ?? 2.43 }, points: pts.points, truth };
+}
+/** 開發集評分：發球（時間 ±0.35 s、隊伍）、接發球召回、回合數。 */
+export function scoreDev(name, { opts = {}, params = {} } = {}) {
+  const { raw, points, truth } = loadDev(name);
+  const res = analyzeVolleyball(raw, { points }, opts, params);
+  const serves = res.events.filter(e => e.type === 'serve');
+  const s0 = truth.serve;
+  const serveHit = serves.find(e => Math.abs(e.t - s0.t) <= 0.35);
+  const recv = truth.contacts.find(c => c.kind === 'receive');
+  const recvHit = recv ? res.events.find(e => e.type !== 'serve' && Math.abs(e.t - recv.t) <= 0.35) : null;
+  return { res, truth, rallies: res.rallies.length, serves: serves.length, serveFound: !!serveHit, serveTeamOk: !!serveHit && serveHit.team === s0.side,
+    serveDt: serveHit ? serveHit.t - s0.t : null, receiveFound: !!recvHit, receiveTeamOk: !!recvHit && recvHit.team === recv.side,
+    extra: res.events.filter(e => e !== serveHit && e !== recvHit).length, events: res.events.map(e => `${e.t.toFixed(2)}${e.team ?? '?'}:${e.type}`) };
+}
+
 /** 評分（和審查者的 real_score.mjs 同一套定義）。 */
 export function scoreReal(name, { opts = {}, params = {} } = {}) {
   const { raw, points, truth } = loadReal(name);

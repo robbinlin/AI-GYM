@@ -19,6 +19,7 @@ export const BALL_DEFAULTS = {
   priorHLong: 1.5,       // 長段起點的水平先驗（m）：資料通常已經把深度定住，先驗只在深度很不準時起作用
   reachSigma: 0.05,      // 觸球點高度必須在 0–REACH_MAX（越界的懲罰，m）
   bridgeGap: 1.6,        // 球飛出畫面（上緣或兩側）又回來：間隔在這個秒數內就試著當成同一條彈道
+  bridgeBack: 3,         // 接回時往回找幾段（中間夾的段在球飛出畫面的時段裡，不是球）
   bodyReject: true,
   junctionInit: true,    // 聯合精修前，用較長鄰段的接點位置重設短段的初值      // 丟掉黏在人框上一起移動的低信心段
   kRange: [0.6, 1.5],    // 阻力係數的不確定範圍（倍數）：球速的不確定度要包含阻力模型誤差
@@ -577,7 +578,8 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     // 使用者手動合併／切開的段不丟（照使用者的意思保留，信心等級會反映擬合得好不好）
     for (const s of ch) if (!saneSegment(s) && !s.manualMerge && !s.manualSplit) bad.add(s);
     const manual = ch.some(s => s.manualMerge || s.manualSplit || s.obs.some(o => o.c.manual));
-    if (!manual && ch.every(s => s.confidence === 'low') && ch.reduce((a, s) => a + s.obs.length, 0) < 20) for (const s of ch) bad.add(s);
+    // 接回畫面外的段（飛出上緣又回來、前後兩段在同一條彈道上）本身就是真球的強證據，不算孤立的假段
+    if (!manual && !ch.some(s => s.bridged) && ch.every(s => s.confidence === 'low') && ch.reduce((a, s) => a + s.obs.length, 0) < 20) for (const s of ch) bad.add(s);
     // 黏在某個人身上（頭、手、膝蓋）一起移動的低信心段：真球會相對於人移動
     if (!manual && P.bodyReject) for (const s of ch) if (s.confidence === 'low' && bodyLike(s, personFrames)) bad.add(s);
   }
@@ -1047,22 +1049,23 @@ function bridgeOutOfFrame(segs, cam, P) {
   const out = [];
   const outside = (s, t) => { const uv = project(cam, evalSegFit(s.fit, t).p); return !uv || uv[0] < -5 || uv[0] > P.width + 5 || uv[1] < -5 || uv[1] > P.height + 5; };
   for (const s of segs) {
-    const prev = out[out.length - 1];
-    if (prev) {
+    let done = false;
+    // 往回找（最多 bridgeBack 段）：中間夾著的段若在「球在畫面外」的時段裡卻在畫面內，就不是球（同一時間只有一顆球），接起來時一併丟掉
+    for (let back = 1; back <= Math.min(P.bridgeBack, out.length) && !done; back++) {
+      const prev = out[out.length - back];
       const ta = prev.obs[prev.obs.length - 1].t, tb = s.obs[0].t, gap = tb - ta;
-      if (gap > 0.08 && gap <= P.bridgeGap) {
-        const tm = (ta + tb) / 2;
-        if (outside(prev, tm) || outside(s, tm)) {
-          const obs = [...prev.obs, ...s.obs];
-          const fit = fitSegment(obs, cam, P.k);
-          if (fit && fit.rmsPx < 2.2 * P.pxSigma && maxRes(fit, obs) < 5 * P.pxSigma && plausible(fit, obs, cam) && outside({ fit }, tm)) {
-            out[out.length - 1] = { obs, fit, bridged: true };
-            continue;
-          }
-        }
-      }
+      if (!(gap > 0.08 && gap <= P.bridgeGap)) continue;
+      const tm = (ta + tb) / 2;
+      if (!(outside(prev, tm) || outside(s, tm))) continue;
+      const obs = [...prev.obs, ...s.obs];
+      const fit = fitSegment(obs, cam, P.k);
+      if (!(fit && fit.rmsPx < 2.2 * P.pxSigma && maxRes(fit, obs) < 5 * P.pxSigma && plausible(fit, obs, cam) && outside({ fit }, tm))) continue;
+      const between = out.slice(out.length - back + 1);
+      if (!between.every(b => b.obs.every(o => outside({ fit }, o.t)))) continue;
+      out.splice(out.length - back, back, { obs, fit, bridged: true });
+      done = true;
     }
-    out.push(s);
+    if (!done) out.push(s);
   }
   return out;
 }
@@ -1124,7 +1127,11 @@ function netCrossings(s, netH) {
     if ((P[i - 1][0] < 0) === (P[i][0] < 0)) continue;
     const a = P[i - 1][0] / (P[i - 1][0] - P[i][0]);
     const y = P[i - 1][1] + a * (P[i][1] - P[i - 1][1]), z = P[i - 1][2] + a * (P[i][2] - P[i - 1][2]);
-    out.push({ t: ts[i - 1] + a * (ts[i] - ts[i - 1]), y, z, clearance: z - BALL_R - netH, outsideAntenna: Math.abs(y) > HALF_WID, toward: P[i][0] > 0 ? 'B' : 'A', segKey: s.key });
+    // 過網高度：球的下緣減網頂。在標誌桿之間過網卻低於網頂（負值）物理上不可能（會打到網），
+    // 表示這段的深度擬合錯了：輸出 null 並標 implausible，不夾成 0 也不輸出負數
+    const cl = z - BALL_R - netH, outsideAntenna = Math.abs(y) > HALF_WID;
+    const implausible = !outsideAntenna && cl < 0;
+    out.push({ t: ts[i - 1] + a * (ts[i] - ts[i - 1]), y, z, clearance: implausible ? null : cl, implausible, outsideAntenna, toward: P[i][0] > 0 ? 'B' : 'A', segKey: s.key });
   }
   return out;
 }

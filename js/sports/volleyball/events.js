@@ -87,6 +87,7 @@ export function reachCandidates(cam, uv, players, params = {}, fitted = null) {
 }
 
 const LOG0 = -1e9;
+const HEIGHT_MIN = 0;   // 觸球時球心高度下限（m）
 const lg = (p) => (p > 0 ? Math.log(p) : LOG0);
 // 標準常態累積分佈（Abramowitz–Stegun 7.1.26）
 function Phi(z) {
@@ -573,10 +574,14 @@ function mkEvent(c, type, typeAuto, team, r, reason, margin) {
   let conf = known.length ? Math.min(...known) : 0;
   if (c.player == null) conf = Math.min(conf, 1);
   if (margin != null && margin < 1) conf = Math.min(conf, 1);   // 隊伍的證據不夠明確
+  // 觸球高度（球心）：低於地面或高於可觸及範圍＋0.3 m 物理上不可能，表示深度擬合錯了 → height 為 null、信心 low（不夾值）
+  const z = c.p ? c.p[2] : null;
+  const heightOk = Number.isFinite(z) && z >= HEIGHT_MIN && z <= REACH_MAX + 0.3;
+  if (!heightOk) conf = 0;
   const confidence = ['low', 'medium', 'high'][conf];
   return {
     key: c.key, t: c.t, type, typeAuto, name: EVENT_NAME[type], team, player: c.player, playerDist: c.playerDist,
     p: c.p, sigmaP: c.sigmaP ?? null, vIn: c.vIn, vOut: c.vOut, rally: r.index, confidence, reason, segIn: c.segIn, segOut: c.segOut,
-    teamMargin: margin ?? null,
+    teamMargin: margin ?? null, height: heightOk ? z : null, implausible: !heightOk,
   };
 }

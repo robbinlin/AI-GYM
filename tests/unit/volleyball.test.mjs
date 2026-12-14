@@ -8,14 +8,14 @@ import { readFileSync } from 'node:fs';
 import { solve, inverse, hungarian, lm, rodrigues, orthonormalize, det3 } from '../../js/sports/volleyball/linalg.js';
 import { landmarks, inCourt, DRAG_K, G, NET_HEIGHT } from '../../js/sports/volleyball/court.js';
 import { propagate, trajectory, shoot, untilHeight } from '../../js/sports/volleyball/physics.js';
-import { cameraFromPose, project, imageToGround, groundSigmaOf, calibrate, homographyDLT } from '../../js/sports/volleyball/calib.js';
+import { cameraFromPose, project, imageToGround, groundSigmaOf, calibrate, homographyDLT, withGroundSigma } from '../../js/sports/volleyball/calib.js';
 import { simulateMatch, simCamera, simCalibClicks, makeRng, countCrossings, CAMERAS, IDS_8_2 } from '../../js/sports/volleyball/sim.js';
 import { trackPlayers, measurementOf, playersAt, trackAt } from '../../js/sports/volleyball/tracker.js';
 import { solveBall, fitSegment, linearBallistic, CONF_RULES, staticCandidates } from '../../js/sports/volleyball/ball.js';
-import { buildEvents } from '../../js/sports/volleyball/events.js';
+import { buildEvents, reachCandidates } from '../../js/sports/volleyball/events.js';
 import { analyzeVolleyball, sanitizeFrames } from '../../js/sports/volleyball/session.js';
 import { RELABELINGS } from '../../js/sports/volleyball/court.js';
-import { scoreReal, REAL_DUMPS } from '../vb_real.mjs';
+import { scoreReal, REAL_DUMPS, scoreDev, DEV_CLIPS } from '../vb_real.mjs';
 import { caseCalib, caseTracking, caseMatch, estimatedCamera, evalTracking, summarize } from '../vb_eval.mjs';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} 得到 ${a}，預期 ${b} ±${tol}`);
@@ -669,3 +669,91 @@ for (const n of REAL_DUMPS) {
     assert.ok(r.sideOk >= 0.8 * r.sideN, `隊伍 ${r.sideOk}/${r.sideN}`);
   });
 }
+
+// ---------------------------------------------------------------- 審查第 2 輪
+
+test('可觸及候選：視線經過球員可觸及範圍才是候選；擬合深度只在可信時（下限小）有作用', () => {
+  const cam = withGroundSigma(cameraFromPose({ position: [-16, 0, 3], lookAt: [0, 0, 1] }));
+  const pl = [{ id: 1, team: 'A', x: -4, y: 1 }, { id: 2, team: 'B', x: 4, y: -2 }];
+  const uv = project(cam, [-4, 1.3, 2.5]);
+  const cs = reachCandidates(cam, uv, pl);
+  assert.equal(cs[0].id, 1);
+  assert.ok(cs[0].miss < 0.4 && Math.abs(cs[0].z - 2.5) < 0.3, JSON.stringify(cs[0]));
+  assert.ok(!cs.some(c => c.id === 2), '視線離 B 球員 3 m：不是候選');
+  // 側向偏 2 m：沒有候選
+  assert.equal(reachCandidates(cam, project(cam, [-4, 3.3, 2.5]), pl).length, 0);
+  // 太高（視線在他那裡 5 m 高）：不是候選
+  assert.equal(reachCandidates(cam, project(cam, [-4, 1, 5.5]), pl).filter(c => c.id === 1).length, 0);
+  // 擬合深度：擬合點在 9 m 外，下限 0.3 m（深度可信）→ 分數幾乎是 0；下限 5 m（深度不可信）→ 幾乎不受影響
+  const far = { p: [5, 1.3, 2.5], sigmaP: [0.1, 0.1, 0.1] };
+  const tight = reachCandidates(cam, uv, pl, {}, { ...far, floor: 0.3 }).find(c => c.id === 1);
+  const loose = reachCandidates(cam, uv, pl, {}, { ...far, floor: 5 }).find(c => c.id === 1);
+  assert.ok(!tight || tight.score < 0.01, `深度可信時應排除：${tight && tight.score}`);
+  assert.ok(loose && loose.score > 0.1 && loose.score > 0.1 * cs[0].score, `深度不可信時應保留：${loose && loose.score}`);
+});
+
+// 開發集（審查者提供，從發球前 2–5 s 開始的短片段）：發球要找到、隊伍要對，不能多出發球前拿球的「回合」。
+// 實測：r2 發球 2.14 s（標註 2.2，B）、r5 4.86 s（標註 4.75，A）；兩支的接發球（3.8、5.9 s）都沒有對應的球段（球段在那之前就斷了），見報告。
+for (const n of DEV_CLIPS) {
+  test(`實拍開發集（${n}）：找到發球（±0.35 s）而且隊伍正確、只有一個回合、沒有多的發球`, () => {
+    const r = scoreDev(n);
+    console.log(`# ${n}：${r.events.join(' ')}`);
+    assert.ok(r.serveFound, `沒找到發球：${r.events.join(' ')}`);
+    assert.ok(r.serveTeamOk, '發球隊伍錯');
+    assert.equal(r.serves, 1);
+    assert.equal(r.rallies, 1, `回合數 ${r.rallies}（發球前拿球、拍球不是回合）`);
+  });
+}
+
+test('發球（模擬，種子 1）：真值發球以正確隊伍標成發球的比例 ≥ 90%，假發球 ≤ 1', () => {
+  // 實測（種子 1–2）：端線 19/20、18/20（假 0、2），側面 20/20、19/20（假 0、0）
+  for (const camera of CAMS) {
+    const r = match(camera);
+    const ts = r.truth.contacts.filter(c => c.type === 'serve');
+    const hit = ts.filter(s => r.res.events.some(e => e.type === 'serve' && Math.abs(e.t - s.t) < 0.2 && e.team === s.team)).length;
+    const fake = r.res.events.filter(e => e.type === 'serve' && !ts.some(s => Math.abs(e.t - s.t) < 0.2)).length;
+    assert.ok(hit >= 0.9 * ts.length, `${camera} 發球 ${hit}/${ts.length}`);
+    assert.ok(fake <= 1, `${camera} 假發球 ${fake}`);
+  }
+});
+
+test('物理上不可能的值輸出 null（不夾值）：觸球高度 < 0 或 > 3.9 m → height null、信心 low；標誌桿內過網低於網頂 → clearance null', () => {
+  const cases = [...REAL_DUMPS.map(n => real(n).res), ...CAMS.map(c => match(c).res)];
+  let nNullH = 0, nNullC = 0;
+  for (const res of cases) {
+    for (const e of res.events) {
+      if (e.height == null) { nNullH++; assert.equal(e.confidence, 'low'); assert.equal(e.implausible, true); }
+      else assert.ok(e.height >= 0 && e.height <= 3.9, `高度 ${e.height}`);
+    }
+    for (const c of res.ball.crossings) {
+      if (c.clearance == null) { nNullC++; assert.ok(c.implausible); }
+      else if (!c.outsideAntenna) assert.ok(c.clearance >= 0, `過網高度 ${c.clearance}`);
+    }
+    for (const x of res.stats.ball.netCrossings) if (x.clearance == null) assert.equal(x.confidence, 'low');
+    for (const p of res.stats.players) for (const h of p.contactHeights) assert.ok(Number.isFinite(h) && h >= 0);
+  }
+  // 這些資料裡確實有不合理的值（實拍 26.90 s 的觸球高度 −0.17 m、模擬端線的過網），測試才有意義
+  assert.ok(nNullH >= 1 && nNullC >= 1, `null 高度 ${nNullH}、null 過網 ${nNullC}`);
+});
+
+test('typeAuto：沒有修正時 type 一律等於 typeAuto；改類型只改那一個事件的 type', () => {
+  for (const res of [...REAL_DUMPS.map(n => real(n).res), ...CAMS.map(c => match(c).res)]) {
+    assert.ok(res.events.every(e => e.type === e.typeAuto), res.events.filter(e => e.type !== e.typeAuto).map(e => `${e.t}:${e.type}/${e.typeAuto}`).join(' '));
+  }
+  const r = match('side');
+  const ev = r.res.events.find(e => e.type === 'set');
+  const res2 = analyzeVolleyball(r.raw, r.cam, { labels: { [ev.key]: 'attack' } });
+  const diff = res2.events.filter(e => e.type !== e.typeAuto);
+  assert.equal(diff.length, 1); assert.equal(diff[0].key, ev.key); assert.equal(diff[0].typeAuto, 'set');
+});
+
+test('實拍：每隊任何時刻最多 6 條可見追蹤', () => {
+  for (const n of REAL_DUMPS) {
+    const res = real(n).res;
+    const t0 = Math.min(...res.tracks.map(t => t.start)), t1 = Math.max(...res.tracks.map(t => t.end));
+    for (let t = t0; t <= t1; t += 0.05) for (const team of ['A', 'B']) {
+      const k = res.tracks.filter(tr => tr.visible && tr.team === team && trackAt(tr, t, 0)).length;
+      assert.ok(k <= 6, `${n} ${team} 在 ${t.toFixed(2)} s 有 ${k} 條`);
+    }
+  }
+});

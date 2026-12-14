@@ -1,0 +1,7 @@
+{ "how": "by eye from 4 fps contact sheets; times +-0.3 s from each clip's start; A = near half (x<0), B = far half; same camera and calibration points as the tekma rally (m5/tekma_points.json)",
+  "clips": {
+    "tekma_r2": { "dur": 11, "rallies": 1, "serve": { "t": 2.2, "side": "B" }, "end": { "t": 5.2, "why": "reception shanked out of play to the side", "winner": "B" },
+      "contacts": [ { "t": 2.2, "side": "B", "kind": "serve" }, { "t": 3.8, "side": "A", "kind": "receive" } ] },
+    "tekma_r5": { "dur": 8.4, "rallies": 1, "serve": { "t": 4.75, "side": "A", "note": "jump serve from behind the near end line; toss visible from 4.25" }, "end": null,
+      "contacts": [ { "t": 4.75, "side": "A", "kind": "serve" }, { "t": 5.9, "side": "B", "kind": "receive" } ] }
+  } }
