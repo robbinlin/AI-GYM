@@ -492,10 +492,17 @@ export function createResults(ctx) {
     const figs = rs.map(r => {
       const f = r.formation, s = courtSvg('vb-recv-svg');
       s.setAttribute('aria-label', `第 ${r.index + 1} 回合接發球站位`);
+      // 標籤避開彼此和點：依序試上、下、右、左，都撞到就放上方
+      const FS = 0.95, boxes = f.players.map(p => ({ x: p.x - 0.45, y: -p.y - 0.45, w: 0.9, h: 0.9 }));
+      const hits = (b) => boxes.filter(r => b.x < r.x + r.w && b.x + b.w > r.x && b.y < r.y + r.h && b.y + b.h > r.y).length;
+      for (const p of f.players) s.append(svg('circle', { cx: p.x, cy: -p.y, r: 0.42, fill: TEAM_COLOR[f.team], stroke: '#0E1A24', 'stroke-width': 0.12 }));
       for (const p of f.players) {
-        const tr = trackById(p.id);
-        s.append(svg('circle', { cx: p.x, cy: -p.y, r: 0.42, fill: TEAM_COLOR[f.team], stroke: '#0E1A24', 'stroke-width': 0.12 }));
-        s.append(svg('text', { x: p.x, y: -p.y - 0.75, class: 'lbl' }, tr ? playerLabel(tr) : `#${p.id}`));
+        const tr = trackById(p.id), text = tr ? playerLabel(tr) : `#${p.id}`;
+        const w = [...text].reduce((a, c) => a + (c.charCodeAt(0) > 255 ? FS : FS * 0.58), 0), x = p.x, y = -p.y;
+        const cands = [[x - w / 2, y - 0.6 - FS, 'middle', x, y - 0.6], [x - w / 2, y + 0.6, 'middle', x, y + 0.6 + FS * 0.8], [x + 0.6, y - FS / 2, 'start', x + 0.6, y + FS * 0.35], [x - 0.6 - w, y - FS / 2, 'end', x - 0.6, y + FS * 0.35], [x + 0.3, y - 0.6 - FS, 'start', x + 0.3, y - 0.6], [x - 0.3 - w, y - 0.6 - FS, 'end', x - 0.3, y - 0.6], [x + 0.3, y + 0.6, 'start', x + 0.3, y + 0.6 + FS * 0.8], [x - 0.3 - w, y + 0.6, 'end', x - 0.3, y + 0.6 + FS * 0.8]];
+        const c = cands.map(k => [hits({ x: k[0], y: k[1], w, h: FS }), k]).reduce((m, q) => (q[0] < m[0] ? q : m))[1];
+        boxes.push({ x: c[0], y: c[1], w, h: FS });
+        s.append(svg('text', { x: c[3], y: c[4], class: 'lbl', 'text-anchor': c[2] }, text));
       }
       return h('figure', { class: 'vb-recv-fig' }, s, h('figcaption', {}, h('button', { type: 'button', class: 'linkish', onclick: () => { pause(); seek(f.t); } }, `第 ${r.index + 1} 回合・${fmtTime(f.t)}`), `・${f.team} 隊接發（${f.players.length} 人）`));
     });
