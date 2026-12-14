@@ -445,7 +445,27 @@ function segmentUncertainty(seg, cov, cam, extraRel = 0) {
   return { sigmaPos: Math.hypot(sigmaPos, extraRel * 10), sigmaDepth, relSpeed: Math.hypot(relSpeed, extraRel), relSpeedData: relSpeed, speed0: s0 };
 }
 
-export const CONF_RULES = { highRel: 0.04, highPos: 0.10, highObs: 10, medRel: 0.10, medPos: 0.30, chi2Max: 2.5, dragRelMax: 0.10 };
+export const CONF_RULES = { highRel: 0.04, highPos: 0.10, highObs: 10, medRel: 0.10, medPos: 0.30, chi2Max: 2.5, dragRelMax: 0.10, profileDepth: 0.5, profileHigh: 9, profileLow: 1 };
+
+/**
+ * 深度剖面：把段中間時刻的球沿視線前後移 profileDepth（m）、其他參數重擬合（只用像素觀測，不含先驗），
+ * 回傳兩側 χ² 增加量的較小值。局部共變異數若正確（σ ≤ highPos），移 5σ 時 Δχ² 應遠大於 profileHigh。
+ */
+function depthProfileDchi2(s, cam, pxSigma) {
+  const f = s.fit, C = cam.C, R = CONF_RULES;
+  const obs = s.obs.map(o => ({ t: o.t, u: o.u, v: o.v, w: 1 / pxSigma }));
+  const base = refineBallistic(obs, cam, f.tref, { p: f.p, v: f.v }, f.k);
+  const X = base.p, d0 = Math.hypot(X[0] - C[0], X[1] - C[1], X[2] - C[2]);
+  let best = Infinity;
+  for (const del of [R.profileDepth, -R.profileDepth]) {
+    const sc = (d0 + del) / d0;
+    const init = { p: X.map((x, i) => C[i] + sc * (x - C[i])), v: base.v.map(v => v * sc) };
+    const pin = (p) => [(Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) - (d0 + del)) / 0.005];
+    const g = refineBallistic(obs, cam, f.tref, init, f.k, pin);
+    best = Math.min(best, g.chi2 - base.chi2);
+  }
+  return Number.isFinite(best) ? best : 0;
+}
 
 function confidenceOf(u, seg, P) {
   const R = CONF_RULES;
@@ -568,6 +588,13 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
       if (u.relSpeedNoPrior != null) u.relSpeedNoPrior = Math.hypot(u.relSpeedNoPrior, dr.rel);
       s.unc = u;
       s.confidence = confidenceOf(u, s, P);
+      // high 還要通過深度剖面檢查：共變異數只看局部曲率，沿視線方向的 χ² 若很平（例如近處幾乎垂直的拋球），
+      // 局部 σ 會嚴重低估（實例：端線種子 5 拋球，σ 0.07 m、實際誤差 3 m、深度移 0.5 m 時 Δχ² 只有 0.2）
+      if (s.confidence === 'high') {
+        u.depthDchi2 = depthProfileDchi2(s, cam, P.pxSigma);
+        if (u.depthDchi2 < CONF_RULES.profileLow) s.confidence = 'low';
+        else if (u.depthDchi2 < CONF_RULES.profileHigh) s.confidence = 'medium';
+      }
     }
     return chs;
   };
@@ -1143,7 +1170,7 @@ function publicSegment(s) {
     speed0: s.unc.speed0, sigmaPosNoPrior: s.unc.sigmaPosNoPrior ?? null, prior: s.prior ? { start: s.prior.start?.playerId ?? null, end: s.prior.end?.kind ?? null } : null,
     obs: s.obs.map(o => ({ f: o.c.f, i: o.c.i, t: o.t, u: o.u, v: o.v, r: o.c.r ?? null, manual: o.c.manual })),
     manual: !!(s.manualSplit || s.manualMerge),
-    entry: !!s.entry, bridged: !!s.bridged, relSpeedDrag: s.unc.relSpeedDrag, speedRangeK: s.unc.speedRangeK,
+    entry: !!s.entry, bridged: !!s.bridged, relSpeedDrag: s.unc.relSpeedDrag, speedRangeK: s.unc.speedRangeK, depthDchi2: s.unc.depthDchi2 ?? null,
   };
 }
 function publicContact(c) {

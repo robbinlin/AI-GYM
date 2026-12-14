@@ -401,6 +401,19 @@ for (const camera of CAMS) {
   });
 }
 
+// 信心校準的反例（審查第 2 輪 P5）：端線種子 5 有一段近處、幾乎垂直的拋球（10 個觀測），局部共變異數給位置 σ 0.07 m，
+// 實際 3D 誤差 3.1 m、初速誤差 34%：沿視線方向的 χ² 幾乎是平的。加了深度剖面檢查（移 0.5 m 的 Δχ² < 9 就不給 high）後，
+// 這一段的 Δχ² = 0.2 → low；其他 high 段最小 Δχ² 17.8（種子 1、3、5 量的）。
+test('信心校準（端線種子 5）：high 段都在保證內、深度剖面平的段不會是 high', () => {
+  const r = caseMatch(5, 'endline', { rallies: 20 });
+  const hi = r.ball.segs.filter(s => s.conf === 'high' && s.trueFrac >= 0.8);
+  assert.ok(hi.length >= 20, `high ${hi.length} 段`);
+  const bad = hi.filter(s => s.v0Err >= 0.10 || s.rmse3d >= 0.35);
+  assert.equal(bad.length, 0, `high 但誤差超標：${JSON.stringify(bad.map(s => [s.type, s.nObs, s.v0Err.toFixed(3), s.rmse3d.toFixed(3)]))}`);
+  const segs = r.res.ball.segments;
+  assert.ok(segs.filter(s => s.confidence === 'high').every(s => s.depthDchi2 >= CONF_RULES.profileHigh));
+});
+
 // 驗收：阻力模型。同一組觀測（每個輸出的段）分別用含阻力與不含阻力重擬合，比較起點球速誤差。
 // 用中位數比較：不含阻力的擬合在少數段會發散（端線最差到 10⁵ 倍），平均值沒有意義。實測（中位數／p90）見 vb_report。
 for (const camera of CAMS) {
@@ -645,7 +658,7 @@ test('追蹤：補空檔把片段接起來（片段變少），而且不因此�
 // 實拍回歸（審查 S1／S2）：tekma 片段，一個進行中的回合、沒有發球、球沒落地（衍生資料與授權見 tests/fixtures/volleyball/README.md）。
 // 實測（兩份偵測結果）：回合 1、發球 0、位置不合理 0、可見追蹤 17、場外 0、覆蓋 0.89、多出事件 1；
 // 可見追蹤 17 而不是 16：補空檔拒絕會造成明顯跨網的配對（拿掉這條規則是 15 條，但其中幾條追蹤跨網，身分是錯的）。
-// 觸球召回（high+med）14/21 與 13/21、隊伍正確 5/14 與 4/13。
+// 觸球召回（high+med）：第 1 輪 14/21 與 13/21、隊伍正確 5/14 與 4/13；第 2 輪（可觸及候選、深度可信度、畫面外接回）15/21 與 14/21、隊伍 7/14 與 7/13。
 const realCache = new Map();
 const real = (n) => { if (!realCache.has(n)) realCache.set(n, scoreReal(n)); return realCache.get(n); };
 for (const n of REAL_DUMPS) {
@@ -659,10 +672,11 @@ for (const n of REAL_DUMPS) {
     assert.ok(r.coverage >= 0.85, `覆蓋 ${r.coverage}`);
     assert.ok(r.extra <= 4, `多出事件 ${r.extra}`);
     assert.ok(r.res.ball.staticCandidates > 0 || r.res.quality.staticCandidates > 0, '核心的靜止點過濾仍在作用（(1192,336) 附近的漂移點）');
-    // 回歸下限（現況，不是目標）：召回 high+med ≥ 13/21
-    assert.ok(r.recallHM >= 13, `召回 ${r.recallHM}/${r.nHM}`);
+    // 回歸下限（現況，不是目標）：召回 high+med ≥ 14/21、隊伍正確 ≥ 7（第 2 輪實測 15・14／21、7/14・7/13）
+    assert.ok(r.recallHM >= 14, `召回 ${r.recallHM}/${r.nHM}`);
+    assert.ok(r.sideOk >= 7, `隊伍 ${r.sideOk}/${r.sideN}`);
   });
-  test(`實拍目標（${n}）：觸球召回 high+med ≥ 17/21、隊伍正確 ≥ 80%、可見追蹤 ≤ 16`, { todo: '未達標：召回 13–14/21、隊伍 4–5/13–14、可見追蹤 17；見報告' }, () => {
+  test(`實拍目標（${n}）：觸球召回 high+med ≥ 17/21、隊伍正確 ≥ 80%、可見追蹤 ≤ 16`, { todo: '未達標：召回 14–15/21、隊伍 7/13–14、可見追蹤 17；見報告' }, () => {
     const r = real(n);
     assert.ok(r.visibleTracks <= 16, `可見追蹤 ${r.visibleTracks}`);
     assert.ok(r.recallHM >= 17, `召回 ${r.recallHM}/${r.nHM}`);
