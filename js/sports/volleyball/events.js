@@ -5,6 +5,7 @@
 //    證據是觸球點的位置（依深度不確定度加權）、觸球視線附近兩隊球員的距離、前後兩個觸球之間球有沒有過網。
 import { BALL_R, HALF_LEN, NET_HEIGHT, REACH_MAX, otherTeam } from './court.js';
 import { project, imageRay } from './calib.js';
+import { trajectory } from './physics.js';
 
 export const EVENT_NAME = { toss: '拋球', serve: '發球', reception: '接發球', dig: '防守', receive: '接球', set: '舉球', attack: '攻擊', block: '攔網' };
 export const EVENT_TYPES = Object.keys(EVENT_NAME);
@@ -19,7 +20,7 @@ export const EVENT_DEFAULTS = {
   longDead: 4.0,        // 外推落地後超過這麼久沒有球、而且球員幾乎停下來 → 回合結束
   slowSpeed: 1.2,       // 「球員停下來」：平均水平速度 < 這個值（m/s）
   backX: 6.5,           // 後場（|x| 大於這個值）：沒看到拋球時的發球證據之一
-  serveQuiet: 2.0,      // 沒看到拋球時，發球前球至少這麼久沒在飛（而且球員幾乎停著）
+  serveQuiet: 0.6,      // 發球（或拋球）前球至少這麼久沒有比賽中的飛行（發球員自己拍球、接住丟回來的球之後）
   minSigmaX: 0.15,      // 位置不確定度下限（m）
   playerSigma: 0.8,
   useImageEvidence: true,  // 隊伍證據用影像上的球位置與像素半徑（不依賴深度估計）
@@ -29,10 +30,12 @@ export const EVENT_DEFAULTS = {
   posMix: 0.1,          // 'reach'：沒有候選球員時，退回觸球點在哪一側的權重
   serverMinScore: 0.3,  // 發球員：最可能的觸球者的可觸及分數至少這麼高
   serveCrossMax: 2.5,   // 發球後這麼多秒內要往對方過網
+  serveMinVx: 4,        // 球在過網前就看不到時，外推要用的最小水平速度（m/s）
   reach: {},            // reachCandidates 的參數覆寫
   depthFloorScale: 1.48, // 深度不確定度下限＝觸球點與可觸及候選距離的中位數 × 這個值
   depthFloorMin: 0.3,   // ……至少這麼大（m）
   depthCheckMin: 6,
+  preServeGap: 4.0,     // 發球前這麼多秒內、沒看到發球的短「回合」是拿球、拍球
   minInProgressContacts: 2, // 前一回合結束後、沒看到發球的「回合」至少要有這麼多個觸球才輸出     // 至少這麼多個觸球才估，不然用 depthFloorMin
 };
 
@@ -116,6 +119,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     return candCache.get(c.key);
   };
   const sideOfX = (x) => (x < 0 ? 'A' : 'B');
+  const clipStart = ctx.clipStart ?? (contacts.length ? contacts[0].t - 1 : 0);
   // ---- 深度的可信度（整段影片一個值）----
   // 擬合的共變異數只含像素雜訊，不含校正誤差、模型誤差、選錯局部解；實拍時觸球點沿視線常常錯好幾公尺而 σ 只有 0.1 m。
   // 用影片本身量：每個觸球，「只看側向」最可能的觸球者和擬合觸球點的水平距離，取中位數 × depthFloorScale 當沿視線的不確定度下限。
@@ -141,19 +145,21 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   };
 
   // ---- 拋球與發球的證據 ----
-  // 發球＝回合的第一個觸球（之前 quietGap 秒內球沒在飛；影片開頭之前視為沒有），
+  // 發球＝回合的第一個觸球（之前 serveQuiet 秒內球沒在比賽中飛；影片開頭之前視為沒有），
   //       觸球者站在端線後（依腳點不確定度），或是本隊離網最遠的人而且在後場，
   //       而且之後的飛行（球的水平方向沒有折返之前）往對方過網。
   // 觸球者用可觸及候選（腳點＋視線），不用球的擬合深度（端線機位、低相機時深度很不準）。
   const pBehind = (c) => Phi((Math.abs(c.p[0]) - P.serveX) / sx(c));
-  // 球在 t 之前 quietGap 秒內有沒有「比賽中的飛行」：發球員自己拍球、拋球不算（那段的起點觸球者候選裡有他，而且沒有過網）；
+  // 球在 t 之前 serveQuiet 秒內有沒有「比賽中的飛行」：發球員自己拍球、拋球不算（那段的起點觸球者候選裡有他，而且沒有過網）；
   // 從地板反彈開始的段（起點不是觸球）也不算。影片開頭之前視為沒有。
   const startContactOf = new Map();
   for (const c of contacts) if (c.segOut != null) startContactOf.set(c.segOut, c);
-  const quietBefore = (t, serverId = null) => {
-    if (ball.crossings.some(x => x.t > t - P.quietGap && x.t < t - 0.05)) return false;
+  // 而且：之前 quietGap 秒都沒有比賽中的飛行，或球員在發球前幾乎站著（發球前兩隊站好位置；比賽中球員一直在移動）
+  const quietBefore = (t, serverId = null) => quietFor(t, serverId, P.serveQuiet) && (quietFor(t, serverId, P.quietGap) || playersSlow(Math.max(clipStart, t - 2), t));
+  const quietFor = (t, serverId, gap) => {
+    if (ball.crossings.some(x => x.t > t - gap && x.t < t - 0.05)) return false;
     for (const s of ball.segments || []) {
-      if (!(s.tEnd > t - P.quietGap && s.tStart < t - 0.05)) continue;
+      if (!(s.tEnd > t - gap && s.tStart < t - 0.05)) continue;
       const c0 = startContactOf.get(s.key);
       if (!c0) continue;
       if (serverId != null && candOf(c0).some(q => q.id === serverId && q.score >= P.serverMinScore)) continue;
@@ -187,7 +193,16 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       if (n.t >= tStop) break;
       if (n.kind !== 'touch' || !n.vIn || !n.vOut || Math.sign(n.vIn[0]) !== Math.sign(n.vOut[0])) { tStop = n.t; break; }
     }
-    return ball.crossings.some(x => x.t > c.t && x.t <= tStop && x.toward === other);
+    if (ball.crossings.some(x => x.t > c.t && x.t <= tStop && x.toward === other)) return true;
+    // 球在過網前就看不到了（飛出畫面、漏偵測）：從這條鏈最後看到的狀態往前外推（不含阻力，偏保守）落地點在對方場區
+    let s = segBy.get(c.segOut), guard = 0;
+    while (s && guard++ < 10) { const nx = contacts.find(n => n.segIn === s.key && n.t < tStop); if (!nx) break; s = segBy.get(nx.segOut); }
+    if (!s || s.tEnd > tStop) return false;
+    const { P: X, V } = trajectory(s.p, s.v, s.tref, [s.tEnd], s.k);
+    const p = X[0], v = V[0], disc = v[2] * v[2] + 2 * 9.81 * Math.max(0, p[2]);
+    const tl = (v[2] + Math.sqrt(disc)) / 9.81;
+    const xl = p[0] + v[0] * tl;
+    return sideOfX(xl) === other && Math.abs(v[0]) >= P.serveMinVx;
   }
   const tossOf = new Map();   // 拋球觸球 key → 發球觸球
   const serveKeys = new Set(), serveTeamOf = new Map();
@@ -201,6 +216,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       const sv = serverOf(n);
       const crossesInToss = ball.crossings.some(x => x.t > c.t && x.t < n.t);
       const same = sv && candOf(c).length && candOf(c)[0].id === sv.id;
+      if (P.debugServe && sv) P.debugServe.push({ toss: c.t, t: n.t, sv, quiet: quietBefore(c.t, sv.id), over: servedOver(n, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
       if (lab === 'toss' || (sv && v && v[2] > 0 && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same) && quietBefore(c.t, sv.id) && servedOver(n, sv.team))) {
         tossOf.set(c.key, n); serveKeys.add(n.key); if (sv) serveTeamOf.set(n.key, sv.team);
         continue;
@@ -211,6 +227,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     if (lab === 'serve') { serveKeys.add(c.key); continue; }
     if (lab) continue;
     const sv = serverOf(c);
+    if (P.debugServe && sv) P.debugServe.push({ t: c.t, sv, quiet: quietBefore(c.t, sv.id), over: servedOver(c, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
     if (sv && quietBefore(c.t, sv.id) && servedOver(c, sv.team)) { serveKeys.add(c.key); serveTeamOf.set(c.key, sv.team); }
   }
   const isServeStart = (c) => serveKeys.has(c.key) || tossOf.has(c.key);
@@ -221,15 +238,16 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   for (const l of ball.landings) items.push({ kind: 'landing', t: l.t, l });
   for (const f of forced) items.push({ kind: 'forced', t: f.t, f });
   items.sort((a, b) => a.t - b.t || (a.kind === 'forced' ? -1 : 0));
-  function playersSlow(t0, t1) {
-    if (!playersAt || !(t1 - t0 > 1)) return false;
+  function playersSpeed(t0, t1) {
+    if (!playersAt || !(t1 - t0 > 1)) return null;
     let sum = 0, n = 0;
     for (let t = t0 + 0.5; t + 0.5 <= t1; t += 0.5) {
       const a = playersAt(t), b = playersAt(t + 0.5);
       for (const p of a) { const q = b.find(x => x.id === p.id); if (q) { sum += Math.hypot(q.x - p.x, q.y - p.y) / 0.5; n++; } }
     }
-    return n > 0 && sum / n < P.slowSpeed;
+    return n > 0 ? sum / n : null;
   }
+  function playersSlow(t0, t1) { const v = playersSpeed(t0, t1); return v != null && v < P.slowSpeed; }
   const rallies = [];
   let cur = null, lastActT = -Infinity, lastEndT = -Infinity, pending = null;
   const close = (endT, reason, landing, winnerOverride) => {
@@ -270,14 +288,13 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     else close(Math.min(lastActT, clipEnd), clipEnd - lastActT < 1.0 ? 'clip_end' : 'lost', null);
   }
 
-  // 發球前在端線後運球（拍地、接住）：全部觸球都在同一條端線後、最多 2 個觸球、而且之後 4 秒內就有發球 → 不是回合
+  // 發球前的拿球、拍球、把球丟給發球員：沒看到發球、最多 2 個觸球、而且之後 preServeGap 秒內就是有發球的回合 → 不是回合
+  // （回合結束到下一次發球通常 8 秒以上，比賽中的回合不會這麼快接著另一個發球）
   for (let i = rallies.length - 2; i >= 0; i--) {
     const r = rallies[i], nx = rallies[i + 1];
-    const cs = r.contacts;
-    if (!cs.length || cs.length > 2 || r.winnerOverride) continue;
-    const side = Math.sign(cs[0].p[0]);
-    if (!cs.every(c => Math.sign(c.p[0]) === side && pBehind(c) > 0.5)) continue;
-    if (!nx.contacts.length || !isServeStart(nx.contacts[0]) || nx.start - r.end > 4) continue;
+    const cs = r.contacts.filter(c => c.kind !== 'entry');
+    if (!r.inProgress || cs.length > 2 || r.winnerOverride) continue;
+    if (!nx.contacts.length || nx.inProgress || nx.start - r.end > P.preServeGap) continue;
     rallies.splice(i, 1);
   }
   rallies.forEach((r, i) => { r.index = i; });
