@@ -46,6 +46,26 @@ async function run(W, H) {
   check('首頁：排球設定表單可見', await page.isVisible('#vb-settings'));
   check('首頁：沒有水平捲動', (await overflow()) <= 0, `${await overflow()} px`);
 
+  // ---------- 片段上限（用 ffmpeg 產生 70 秒的測試影片；沒有 ffmpeg 就略過） ----------
+  const longClip = path.join(OUT, 'long70.mp4');
+  if (!fs.existsSync(longClip)) { try { require('child_process').execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10', '-t', '70', '-pix_fmt', 'yuv420p', longClip]); } catch { /* 沒有 ffmpeg */ } }
+  if (fs.existsSync(longClip)) {
+    await page.setInputFiles('#file-input', longClip);
+    await page.waitForSelector('#vb-seg-card:not([hidden])');
+    await page.waitForFunction(() => /秒/.test(document.querySelector('#vb-seg-msg').textContent), null, { timeout: 30000 });
+    const first = await R(() => ({ t1: document.querySelector('#vb-seg-t1').textContent, next: document.querySelector('#vb-seg-next').disabled }));
+    await R(() => { const v = document.querySelector('#vb-seg-video'); v.currentTime = 69; });
+    await page.waitForTimeout(500);
+    await page.click('#vb-seg-set1');
+    const over = await R(() => ({ msg: document.querySelector('#vb-seg-msg').textContent, next: document.querySelector('#vb-seg-next').disabled, bad: document.querySelector('#vb-seg-bar i').classList.contains('bad') }));
+    check('片段：預設不超過 60 秒', first.t1.startsWith('1:00') && !first.next, JSON.stringify(first));
+    check('片段：超過 60 秒時說明並不能繼續', over.next && over.bad && /超過上限 60 秒/.test(over.msg), over.msg);
+    check('片段：沒有水平捲動', (await overflow()) <= 0);
+    await shot('segment-too-long', false);
+    await page.click('#vb-seg-cancel');
+    await page.waitForSelector('#view-home:not([hidden])');
+  } else log('NOTE  沒有 ffmpeg：略過 60 秒上限的檢查');
+
   // ---------- 示範 ----------
   const t0 = Date.now();
   await page.click('#btn-demo');
