@@ -445,6 +445,14 @@ function trimOver(tr, others, cap) {
   const busy = (t) => others.filter(o => trackAt(o, t, 0.3)).length >= cap;
   const keep = tr.t.map(t => !busy(t));
   const n = tr.t.length;
+  // 剪掉的區段記成 holes：trackAt 在洞裡一律回傳 null（不內插、不延伸）
+  tr.holes = tr.holes || [];
+  for (let i = 0; i < n; i++) {
+    if (keep[i]) continue;
+    let j = i; while (j + 1 < n && !keep[j + 1]) j++;
+    tr.holes.push([i > 0 ? tr.t[i - 1] : -Infinity, j + 1 < n ? tr.t[j + 1] : Infinity]);
+    i = j;
+  }
   for (const k of Object.keys(tr)) if (Array.isArray(tr[k]) && tr[k].length === n && k !== 'meas') tr[k] = tr[k].filter((_, i) => keep[i]);
   tr.n = tr.t.length;
   if (tr.n) { tr.start = tr.t[0]; tr.end = tr.t[tr.n - 1]; }
@@ -454,6 +462,7 @@ function trimOver(tr, others, cap) {
 export function trackAt(tr, t, pad = 0) {
   const n = tr.n;
   if (t < tr.start - pad || t > tr.end + pad) return null;
+  if (tr.holes && tr.holes.some(h => t > h[0] && t < h[1])) return null;
   if (t <= tr.start) return [tr.x[0], tr.y[0]];
   if (t >= tr.end) return [tr.x[n - 1], tr.y[n - 1]];
   let lo = 0, hi = n - 1;

@@ -205,7 +205,7 @@ export function caseTracking(seed, camera, { occlusion = false, duration = 30, d
   const meanOff = vis.filter(t => { const n = t.x.length, mx = t.x.reduce((a, b) => a + b, 0) / n, my = t.y.reduce((a, b) => a + b, 0) / n; return Math.abs(mx) > 11 || Math.abs(my) > 6.5; }).length;
   // 同一側同時可見的最多條數
   let maxSide = 0;
-  for (let t = 0; t < duration; t += 0.25) for (const sd of [-1, 1]) { const n = vis.filter(tr => tr.start <= t && tr.end >= t && Math.sign(tr.x[Math.min(tr.x.length - 1, Math.max(0, tr.t.findIndex(x => x >= t)))]) === sd).length; maxSide = Math.max(maxSide, n); }
+  for (let t = 0; t < duration; t += 0.25) for (const team of ['A', 'B']) { const n = vis.filter(tr => tr.team === team && trackAt(tr, t, 0.3)).length; maxSide = Math.max(maxSide, n); }
   const cover = vis.reduce((a, t) => a + (t.end - t.start), 0) / (12 * duration);
   return { ...ev, crossings: countCrossings(truth.detFrames), nTracks: vis.length, meanOff, maxSide, cover };
 }

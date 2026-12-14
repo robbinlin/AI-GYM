@@ -162,9 +162,14 @@ function realisticDets(vis, rr, flick, D, hists) {
     let h = a.bx.h * (1 + rr.normal(0, 0.04)), w = 0.42 * h, fu = a.bx.foot[0], fv = a.bx.foot[1];
     if (other && rr.chance(0.3)) { used.add(other.id); w = Math.abs(other.bx.foot[0] - fu) + 0.42 * h; fu = (fu + other.bx.foot[0]) / 2; }
     // 腳點誤差：對數常態，中位數 4.5% 框高、p90 約 22%；多半是框切在腳上方（腳點偏高）
-    const e = h * Math.exp(Math.log(0.045) + 1.24 * rr.normal(0, 1));
-    fv += (rr.chance(0.8) ? -1 : 1) * Math.min(e, 0.6 * h);
-    fu += rr.normal(0, 0.3 * Math.min(e, 0.6 * h)) + rr.normal(0, D.sigma);
+    // 誤差在時間上高度相關（實拍的逐格抖動只有約 1% 框高，但相對真值的偏差大）：每人一個 AR(1) 狀態（相關 0.9／偵測格）
+    const key = 'b' + a.id, prevB = flick.get(key) || { z: rr.normal(0, 1), sgn: rr.chance(0.8) ? -1 : 1 };
+    const z = 0.9 * prevB.z + Math.sqrt(1 - 0.81) * rr.normal(0, 1);
+    flick.set(key, { z, sgn: prevB.sgn });
+    const e = Math.min(h * Math.exp(Math.log(0.045) + 1.24 * z), 0.6 * h);
+    fv += prevB.sgn * e;
+    fu += 0.3 * e * Math.sign(z) + rr.normal(0, D.sigma);
+    fv += rr.normal(0, D.sigma);
     used.add(a.id);
     out.push({ x: fu - w / 2, y: fv - h, w, h, score: rr.uniform(0.4, 0.98), hist: histOf(a.id) });
     // 切框：3% 機會多一個只有上半身的框
@@ -187,7 +192,7 @@ function realisticDets(vis, rr, flick, D, hists) {
  *   netHeight、k（阻力係數）、jumps（是否模擬跳躍，預設 true）、
  *   ball：{ sigma 1.5 px, miss 0.15, nFalse 5, falseMix:[clutter, body, static] }，
  *   det：{ fps 12, sigma 2 px（腳點）, miss 0.10, falseMax 2, offCourt 2（場外人員數）, occlusion true,
- *          realistic false：真實偵測器的毛病（閃爍漏檢、框切掉腳造成腳點誤差（中位數約 4.5% 框高、p90 約 22%）、
+ *          realistic false：真實偵測器的毛病（閃爍漏檢、框切掉腳造成腳點誤差（中位數約 4.5% 框高、p90 約 22%，時間上高度相關）、
  *          一人被切成兩框、靠近的兩人併成一框、每個框附顏色直方圖 hist）。用獨立的亂數序列，關掉時結果和舊版完全相同 }。
  * 回傳 { truth, raw, camera }。
  */
