@@ -5,7 +5,7 @@ import { simulateMatch, simCalibClicks, simCamera, IDS_8_2, IDS_CORNERS, makeRng
 import { project } from '../../js/sports/volleyball/calib.js';
 import { landmarks, NET_HEIGHT, BALL_R } from '../../js/sports/volleyball/court.js';
 import { analyzeVolleyball } from '../../js/sports/volleyball/session.js';
-import { diagramPoints, DIAGRAM_LAYOUTS, CLICK_ORDER, nextLandmark, swapSides, assessCalibration, cameraSide, projectCourt, projectSegment, remainingLandmarks } from '../../js/sports/volleyball/ui-calib.js';
+import { diagramPoints, DIAGRAM_LAYOUTS, CLICK_ORDER, nextLandmark, swapSides, assessCalibration, relabelPoints, RELABEL_TEXT, cameraSide, projectCourt, projectSegment, remainingLandmarks } from '../../js/sports/volleyball/ui-calib.js';
 import { buildReplay, applyEdit, createHistory, resultFingerprint, makeExport, parseImport, positionsCsv, eventsCsv, indexAt, describeEdit } from '../../js/sports/volleyball/ui-replay.js';
 
 const WH = { width: 1280, height: 720 };
@@ -39,26 +39,40 @@ test('點選順序涵蓋全部 12 個地標，nextLandmark 依序前進', () => 
   assert.equal(nextLandmark([], 'side', [CLICK_ORDER.side[0]]), CLICK_ORDER.side[1]);
 });
 
-test('校正判定：正確點 → good；少於 4 點 → none；左右對調 → bad 並建議對調，對調回來恢復', () => {
+test('校正判定：正確點 → good；少於 4 點 → none；點標反 → 核心自動換標，回傳改好的點且重算不再換標', () => {
   for (const camName of ['endline', 'side']) {
     const cam = simCamera(camName);
     const pts = simCalibClicks(cam, { ids: IDS_8_2, sigma: 0.5, rng: makeRng(3) });
     const ok = assessCalibration(pts, WH);
     assert.equal(ok.level, 'good', camName + ' ' + ok.title + ok.lines.join());
     assert.ok(ok.cam.rmsPx < 1.5);
-    assert.ok(!ok.mirrored);
+    assert.ok(!ok.relabeled && !ok.fixedPoints);
     assert.equal(assessCalibration(pts.slice(0, 3), WH).level, 'none');
-    const bad = assessCalibration(swapSides(pts), WH);
-    assert.equal(bad.level, 'bad', camName + ' mirrored: ' + bad.lines.join());
-    assert.ok(bad.mirrored, '應建議左右對調');
-    assert.equal(assessCalibration(swapSides(swapSides(pts)), WH).level, 'good');
+    // 左右點反：核心換標（mirrorY）救回來，判定可用，並說明已經對調
+    const mir = assessCalibration(swapSides(pts), WH);
+    assert.equal(mir.relabeled, 'mirrorY', camName + ' ' + mir.lines.join());
+    assert.ok(mir.level === 'good' || mir.level === 'ok', mir.level);
+    assert.equal(mir.lines[0], RELABEL_TEXT.mirrorY);
+    // 改好的點＝原本的點（id 一致），再判定不需要換標，相機相同
+    const byId = new Map(pts.map(p => [p.id, p]));
+    for (const p of mir.fixedPoints) assert.deepEqual([p.u, p.v], [byId.get(p.id).u, byId.get(p.id).v], p.id);
+    const again = assessCalibration(mir.fixedPoints, WH);
+    assert.ok(!again.relabeled);
+    for (let k = 0; k < 3; k++) assert.ok(Math.abs(again.cam.C[k] - mir.cam.C[k]) < 1e-6);
+    // 兩隊標反（A／B 對調）：鏡射無法成立，核心換標救回（mirrorY 或 mirrorX 在幾何上等價：等於鏡頭在另一端）
+    const ab = assessCalibration(relabelPoints(pts, 'mirrorX'), WH);
+    assert.ok(ab.relabeled && ab.fixedPoints, camName + ' ' + ab.lines.join());
+    assert.ok(ab.level === 'good' || ab.level === 'ok');
+    assert.equal(assessCalibration(ab.fixedPoints, WH).relabeled, undefined);
   }
-  // 只有地面四角也鏡射：DLT 仍能完美擬合，但相機會在地板下 → bad
+  // 只有地面四角也鏡射：核心同樣換標救回
   const cam = simCamera('endline');
   const four = simCalibClicks(cam, { ids: IDS_CORNERS, sigma: 0, rng: makeRng(1) });
   const m = assessCalibration(swapSides(four), WH);
-  assert.equal(m.level, 'bad');
-  assert.ok(m.lines.some(s => s.includes('地板')), m.lines.join());
+  assert.equal(m.relabeled, 'mirrorY', m.lines.join());
+  // 隨便亂點（點散在畫面上，不是球場）：不能用
+  const junk = ['cornerA-', 'cornerA+', 'cornerB-', 'cornerB+', 'center-'].map((id, i) => ({ id, u: 100 + 37 * i * i, v: 600 - 90 * i }));
+  assert.equal(assessCalibration(junk, WH).level, 'bad');
 });
 
 test('cameraSide：端線與側面機位', () => {
@@ -192,4 +206,57 @@ test('整合：每種修正改變結果、回到原 opts 結果完全相同；�
   assert.equal(csv[0].split(',').length, 6 + 2 * vis.length);
   const ecsv = eventsCsv(base).trim().split('\n');
   assert.equal(ecsv.length, base.events.length + 1);
+});
+
+test('數值規則：null、NaN、負的高度一律當量不到；平均只算信心不低而且有值的', async () => {
+  const { finite, nonNeg, summarize } = await import('../../js/sports/volleyball/ui-values.js');
+  assert.equal(finite(null), null); assert.equal(finite(NaN), null); assert.equal(finite('3'), null); assert.equal(finite(-2), -2);
+  assert.equal(nonNeg(-0.01), null); assert.equal(nonNeg(0), 0); assert.equal(nonNeg(undefined), null); assert.equal(nonNeg(2.5), 2.5);
+  const list = [{ v: 10, confidence: 'high' }, { v: 20, confidence: 'medium' }, { v: 99, confidence: 'low' }, { v: null, confidence: 'high' }, { v: -1, confidence: 'high' }];
+  assert.deepEqual(summarize(list, 'v', { nonNegative: true }), { mean: 15, used: 2, low: 1, missing: 2 });
+  assert.deepEqual(summarize(list, 'v'), { mean: 29 / 3, used: 3, low: 1, missing: 1 });
+  assert.deepEqual(summarize([], 'v'), { mean: null, used: 0, low: 0, missing: 0 });
+});
+
+test('回合與觸球：clip_end 不算分、entry 不是觸球、每個沒顯示的追蹤都有原因', async () => {
+  const { isTouch, touches, rallyOutcome, scoreOf, trackReason } = await import('../../js/sports/volleyball/ui-values.js');
+  assert.equal(isTouch({ type: 'serve' }), true);
+  assert.equal(isTouch({ type: 'dig', kind: 'entry' }), false);
+  assert.equal(isTouch({ type: 'entry' }), false);
+  assert.equal(touches({ events: [{ type: 'set' }, { kind: 'entry' }] }).length, 1);
+  const rs = [{ winner: 'A', endReason: 'in' }, { winner: 'B', endReason: 'out', inProgress: true }, { winner: 'A', endReason: 'clip_end', inProgress: true }, { winner: null, endReason: 'lost' }];
+  assert.deepEqual(scoreOf(rs), { A: 1, B: 1 });
+  assert.deepEqual(rallyOutcome(rs[2]), { open: true, startedBefore: true, winner: null });
+  assert.deepEqual(rallyOutcome(rs[1]), { open: false, startedBefore: true, winner: 'B' });
+  for (const t of [{ short: true, start: 0, end: 0.4 }, { offCourt: true }, { extra: true }, { hidden: true }, {}]) assert.ok(trackReason(t).length > 4, JSON.stringify(t));
+  assert.match(trackReason({ short: true, start: 1, end: 1.5 }), /太短（0\.5 秒）/);
+  assert.match(trackReason({ hidden: true, holes: [[1, 2], [3, 4]] }), /2 段/);
+});
+
+test('buildReplay：追蹤的洞（holes）裡沒有位置（NaN），洞外照常', () => {
+  const { truth, raw } = simulateMatch({ seed: 3, camera: 'endline', rallies: 1 });
+  const res = analyzeVolleyball(raw, { points: simCalibClicks(truth.camera, { ids: IDS_8_2, rng: makeRng(3) }) }, {});
+  assert.ok(res.ok);
+  const tr = res.tracks.find(t => t.visible && t.n > 20);
+  const tm = tr.t[Math.floor(tr.n / 2)];
+  const before = buildReplay(res, raw).players.find(p => p.id === tr.id);
+  tr.holes = [...(tr.holes || []), [tm - 0.5, tm + 0.5]];
+  const after = buildReplay(res, raw).players.find(p => p.id === tr.id);
+  const times = raw.frames.map(f => f.t);
+  let inHole = 0, outside = 0;
+  times.forEach((t, i) => {
+    if (t > tm - 0.5 && t < tm + 0.5) { inHole++; assert.ok(Number.isNaN(after.x[i]), `t=${t}`); }
+    else if (Number.isFinite(before.x[i])) { outside++; assert.equal(after.x[i], before.x[i]); }
+  });
+  assert.ok(inHole > 3 && outside > 10);
+});
+
+test('事件 CSV：entry 不列出、負的高度留空', () => {
+  const res = { events: [
+    { rally: 0, t: 1, type: 'serve', name: '發球', team: 'A', player: 1, p: [1, 2, -0.3], vOut: [1, 0, 0], confidence: 'high', reason: 'x' },
+    { rally: 0, t: 2, type: 'dig', kind: 'entry', name: '防守', team: 'B', player: 2, p: [1, 2, 1], vOut: null, confidence: 'low', reason: 'y' },
+  ] };
+  const lines = eventsCsv(res).trim().split('\n');
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1].split(',')[8], '');
 });
