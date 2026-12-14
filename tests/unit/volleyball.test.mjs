@@ -15,7 +15,7 @@ import { solveBall, fitSegment, linearBallistic, CONF_RULES, staticCandidates } 
 import { buildEvents, reachCandidates } from '../../js/sports/volleyball/events.js';
 import { analyzeVolleyball, sanitizeFrames } from '../../js/sports/volleyball/session.js';
 import { RELABELINGS } from '../../js/sports/volleyball/court.js';
-import { scoreReal, REAL_DUMPS, scoreDev, DEV_CLIPS } from '../vb_real.mjs';
+import { scoreReal, REAL_DUMPS, scoreDev, DEV_CLIPS, loadReal } from '../vb_real.mjs';
 import { caseCalib, caseTracking, caseMatch, estimatedCamera, evalTracking, summarize } from '../vb_eval.mjs';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} 得到 ${a}，預期 ${b} ±${tol}`);
@@ -789,4 +789,32 @@ test('實拍：每隊任何時刻最多 6 條可見追蹤', () => {
       assert.ok(k <= 6, `${n} ${team} 在 ${t.toFixed(2)} s 有 ${k} 條`);
     }
   }
+});
+
+test('段尾觸球（實拍）：可以刪除；改的類型在同一段新增觸球後還在；沒有後續飛行的攻擊列在統計裡但沒有數值', () => {
+  const { raw, points } = loadReal('tekma_lite2');
+  const run = (opts = {}) => analyzeVolleyball(raw, { points }, opts);
+  const base = run();
+  const ends = base.events.filter(e => String(e.key).startsWith('e'));
+  assert.ok(ends.length >= 2, `段尾觸球事件只有 ${ends.length} 個`);
+  const e = ends[1];
+  // 刪除
+  const rm = run({ contactsRemove: [e.key] });
+  assert.ok(!rm.events.some(x => x.key === e.key), '刪除後還在');
+  assert.equal(rm.events.length, base.events.length - 1);
+  // 改類型，再在同一段前面新增一個觸球：key 不變、類型還在
+  const other = e.typeAuto === 'set' ? 'dig' : 'set';
+  const lab = run({ labels: { [e.key]: other }, contactsAdd: [e.t - 0.6] });
+  const got = lab.events.find(x => x.key === e.key);
+  assert.ok(got, '新增觸球後段尾觸球的 key 變了');
+  assert.equal(got.type, other);
+  assert.equal(got.typeAuto, e.typeAuto);
+  // 統計：每個攻擊事件都列出來；段尾的沒有球速（null），不進平均
+  const attacks = base.events.filter(x => x.type === 'attack');
+  assert.equal(base.stats.ball.attacks.length, attacks.length);
+  for (const a of base.stats.ball.attacks) {
+    if (String(a.key).startsWith('e')) { assert.equal(a.speed, null); assert.equal(a.confidence, 'low'); }
+    else assert.ok(a.speed > 0);
+  }
+  assert.ok(!/NaN|undefined/.test(JSON.stringify(base.stats)));
 });

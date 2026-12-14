@@ -114,6 +114,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   const P = { ...EVENT_DEFAULTS, ...params };
   const netH = ctx.netHeight ?? NET_HEIGHT.men;
   const labels = opts.labels || {};
+  const removed = new Set((opts.contactsRemove || []).map(String));   // 段尾觸球（key 是字串 'e…'）的刪除在這一層處理
   const playersAt = ctx.playersAt || null;
   const forced = (opts.rallyEnds || []).map(e => (typeof e === 'number' ? { t: e } : e)).filter(e => Number.isFinite(e.t)).sort((a, b) => a.t - b.t);
   const segBy = new Map((ball.segments || []).map(s => [s.key, s]));
@@ -158,6 +159,9 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   for (let i = contacts.length - 1; i >= 0; i--) {
     const c = contacts[i];
     if (c.kind !== 'end') continue;
+    // 使用者刪掉的不用；使用者標過類型的一定用
+    if (removed.has(c.key)) { contacts.splice(i, 1); continue; }
+    if (labels[c.key]) continue;
     const q = P.endContacts ? candOf(c)[0] : null;
     if (!q || q.score < P.endMinScore) contacts.splice(i, 1);
   }
@@ -176,7 +180,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   // 而且：之前 quietGap 秒都沒有比賽中的飛行，或球員在發球前幾乎站著（發球前兩隊站好位置；比賽中球員一直在移動）
   const quietBefore = (t, serverId = null) => quietFor(t, serverId, P.serveQuiet) && (quietFor(t, serverId, P.quietGap) || playersSlow(Math.max(clipStart, t - 2), t));
   const quietFor = (t, serverId, gap) => {
-    if (ball.crossings.some(x => x.t > t - gap && x.t < t - 0.05)) return false;
+    if (ball.crossings.some(x => x.t > t - gap && x.t < t - 0.05 && !(segBy.get(x.segKey) && offCourt(segBy.get(x.segKey))))) return false;
     for (const s of ball.segments || []) {
       if (!(s.tEnd > t - gap && s.tStart < t - 0.05)) continue;
       const c0 = startContactOf.get(s.key);
@@ -226,7 +230,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     // 球在過網前就看不到了（飛出畫面、漏偵測）：從這條鏈最後看到的狀態往前外推（不含阻力，偏保守）落地點在對方場區
     let s = segBy.get(c.segOut), guard = 0;
     while (s && guard++ < 10) { const nx = contacts.find(n => n.segIn === s.key && n.t < tStop); if (!nx) break; s = segBy.get(nx.segOut); }
-    if (!s || s.tEnd > tStop) return false;
+    if (!s || s.tEnd > tStop + 0.05) return false;   // 段尾觸球的時間是最後一個觀測，比段的 tEnd 早半格
     const { P: X, V } = trajectory(s.p, s.v, s.tref, [s.tEnd], s.k);
     const p = X[0], v = V[0], disc = v[2] * v[2] + 2 * 9.81 * Math.max(0, p[2]);
     const tl = (v[2] + Math.sqrt(disc)) / 9.81;
@@ -281,9 +285,9 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       }
     }
     // 拋球可以從「球回到畫面」開始（近端拋高，球從上緣出去再回來），但球回到畫面本身不會是發球
-    if (serveKeys.has(c.key) || c.kind === 'entry' || c.kind === 'end') continue;
+    if (serveKeys.has(c.key) || c.kind === 'entry') continue;
     if (lab === 'serve') { serveKeys.add(c.key); continue; }
-    if (lab) continue;
+    if (lab || c.kind === 'end') continue;
     const sv = serverOf(c) || (c.kind === 'start' ? blindServer(c) : null);
     if (P.debugServe) {
       const dirTeam = c.vOut ? (c.vOut[0] > 0 ? 'A' : 'B') : null;
@@ -305,7 +309,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     const alive = n && !isServeStart(n) && n.t - c.landT <= P.longDead && !(n.t - c.landT > P.deadGap && playersSlow(c.landT, n.t));
     if (alive) continue;
     endSegs.delete(c.segIn);
-    if (c.nearFloor) contacts.splice(i, 1);
+    if (c.nearFloor && !labels[c.key]) contacts.splice(i, 1);
   }
 
   // ---- 回合切分 ----

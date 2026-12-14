@@ -665,7 +665,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
       const pl = playersAt(tl);
       if (!pl || !pl.length || !rayAnchor(cam, [oL.u, oL.v], pl)) { why('noPlayer'); continue; }
       why(nearFloor ? 'ok nearFloor' : 'ok');
-      contacts.push(makeContact({ key: `e${s.key}`, t: tl, p: E.p, vIn: E.v, vOut: null, kind: 'end', segIn: s, segOut: null, sigmaP: posSigmaAt(s, tl), nearFloor, landT: hit ? tl + hit.t : tl }, playersAt));
+      contacts.push(makeContact({ key: `e${oL.c.f}`, t: tl, p: E.p, vIn: E.v, vOut: null, kind: 'end', segIn: s, segOut: null, sigmaP: posSigmaAt(s, tl), nearFloor, landT: hit ? tl + hit.t : tl }, playersAt));
     }
     contacts.sort((a, b) => a.t - b.t);
   }

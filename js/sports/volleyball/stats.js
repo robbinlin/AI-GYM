@@ -54,7 +54,10 @@ export function ballStats(ball, events, netH) {
   for (const e of events) {
     if (e.type === 'serve' || e.type === 'attack') {
       const sp = speedAfter(e);
-      if (sp) (e.type === 'serve' ? serves : attacks).push({ key: e.key, t: e.t, team: e.team, player: e.player, speed: sp.v, kmh: sp.v * 3.6, confidence: sp.confidence });
+      // 觸球後沒有飛行段（段尾觸球：之後球沒再被偵測到）：列出來但沒有數值，介面顯示「量不到」
+      (e.type === 'serve' ? serves : attacks).push(sp
+        ? { key: e.key, t: e.t, team: e.team, player: e.player, speed: sp.v, kmh: sp.v * 3.6, confidence: sp.confidence }
+        : { key: e.key, t: e.t, team: e.team, player: e.player, speed: null, kmh: null, confidence: 'low' });
     }
     if (e.type === 'set') {
       const s = segBy.get(e.segOut);
@@ -63,7 +66,7 @@ export function ballStats(ball, events, netH) {
         const { P } = trajectory(s.p, s.v, s.tref, ts, s.k);
         const zmax = Math.max(...P.map(p => p[2]));
         setApex.push({ key: e.key, t: e.t, team: e.team, player: e.player, apex: zmax, confidence: s.confidence });
-      }
+      } else setApex.push({ key: e.key, t: e.t, team: e.team, player: e.player, apex: null, confidence: 'low' });
     }
   }
   for (const c of ball.crossings) {
