@@ -26,6 +26,8 @@ export const EVENT_DEFAULTS = {
   blindMinFlight: 0.6,  // ……那一段飛行至少看到這麼久（s；發球飛行 0.8 s 以上，假軌跡多半很短）
   blindLandX: 7.0,      // ……而且外推的落點離端線不超過這麼遠（m；端線低機位的深度可以差 2–3 m，所以放寬）
   blindLandY: 4.0,      // ……離邊線不超過這麼遠（m）
+  endContacts: true,    // 用不用飛行段結尾的觸球（球在球員手邊不見了）
+  endMinScore: 0.3,     // ……視線上最可能的球員的可觸及分數至少這麼高
   blindQuiet: 2.0,      // 發球員沒被追到時：之前要這麼久沒有比賽中的飛行，而且球員幾乎站著，才把往對方過網的第一球當發球
   serveQuiet: 0.6,      // 發球（或拋球）前球至少這麼久沒有比賽中的飛行（發球員自己拍球、接住丟回來的球之後）
   minSigmaX: 0.15,      // 位置不確定度下限（m）
@@ -136,7 +138,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     if (!cam || !evPlayersAt || !cam.C) return 0;
     const ds = [];
     for (const c of contacts) {
-      if (c.kind === 'entry') continue;
+      if (c.kind === 'entry' || c.kind === 'end') continue;
       const q = reachCandidates(cam, pixelOf(c), evPlayersAt(c.t), P.reach)[0];
       if (q) ds.push(Math.hypot(q.x - c.p[0], q.y - c.p[1]));
     }
@@ -151,6 +153,15 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     if (cam && cam.C) { const dx = c.p[0] - cam.C[0], dy = c.p[1] - cam.C[1], n = Math.hypot(dx, dy) || 1; rx = dx / n; }
     return Math.max(P.minSigmaX, Math.hypot(s0, depthFloor * rx));
   };
+
+  // ---- 飛行段結尾的觸球（kind 'end'）：視線上要有可觸及分數夠高的球員才用；用了就不再把那一段外推成落地 ----
+  for (let i = contacts.length - 1; i >= 0; i--) {
+    const c = contacts[i];
+    if (c.kind !== 'end') continue;
+    const q = P.endContacts ? candOf(c)[0] : null;
+    if (!q || q.score < P.endMinScore) contacts.splice(i, 1);
+  }
+  const endSegs = new Set(contacts.filter(c => c.kind === 'end').map(c => c.segIn));
 
   // ---- 拋球與發球的證據 ----
   // 發球＝回合的第一個觸球（之前 serveQuiet 秒內球沒在比賽中飛；影片開頭之前視為沒有），
@@ -270,7 +281,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       }
     }
     // 拋球可以從「球回到畫面」開始（近端拋高，球從上緣出去再回來），但球回到畫面本身不會是發球
-    if (serveKeys.has(c.key) || c.kind === 'entry') continue;
+    if (serveKeys.has(c.key) || c.kind === 'entry' || c.kind === 'end') continue;
     if (lab === 'serve') { serveKeys.add(c.key); continue; }
     if (lab) continue;
     const sv = serverOf(c) || (c.kind === 'start' ? blindServer(c) : null);
@@ -283,10 +294,24 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
   }
   const isServeStart = (c) => serveKeys.has(c.key) || tossOf.has(c.key);
 
+  // 段尾觸球之後球還在不在玩（下一個觸球不是發球、離外推落地不到 longDead、球員也沒停下來；和下面「外推落地之後球還在玩」同一個判準）：
+  // 還在玩 → 是觸球，那一段外推的落地作廢；
+  // 沒在玩、而且快落地（nearFloor）→ 是落地，不是觸球；
+  // 沒在玩、球還在半空 → 觸球留著當事件（例如接發球噴掉），但外推的落地也留著（回合照舊在那裡結束）
+  for (let i = contacts.length - 1; i >= 0; i--) {
+    const c = contacts[i];
+    if (c.kind !== 'end') continue;
+    const n = contacts.slice(i + 1).find(x => x.kind !== 'entry');
+    const alive = n && !isServeStart(n) && n.t - c.landT <= P.longDead && !(n.t - c.landT > P.deadGap && playersSlow(c.landT, n.t));
+    if (alive) continue;
+    endSegs.delete(c.segIn);
+    if (c.nearFloor) contacts.splice(i, 1);
+  }
+
   // ---- 回合切分 ----
   const items = [];
   for (const c of contacts) items.push({ kind: 'contact', t: c.t, c });
-  for (const l of ball.landings) items.push({ kind: 'landing', t: l.t, l });
+  for (const l of ball.landings) if (l.bounce || !endSegs.has(l.key)) items.push({ kind: 'landing', t: l.t, l });
   for (const f of forced) items.push({ kind: 'forced', t: f.t, f });
   items.sort((a, b) => a.t - b.t || (a.kind === 'forced' ? -1 : 0));
   function playersSpeed(t0, t1) {

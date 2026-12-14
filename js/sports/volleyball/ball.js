@@ -21,6 +21,11 @@ export const BALL_DEFAULTS = {
   bridgeGap: 1.6,        // 球飛出畫面（上緣或兩側）又回來：間隔在這個秒數內就試著當成同一條彈道
   bridgeBack: 3,         // 接回時往回找幾段（中間夾的段在球飛出畫面的時段裡，不是球）
   bodyReject: true,
+  endContacts: true,     // 鏈的終點在球員手邊（之後球不見了）記成 kind 'end' 的觸球
+  endGap: 0.4,           // ……之後這麼多秒內沒有新的飛行開始（s）
+  endMinAir: 0.25,       // ……外推到落地還要這麼久以上（s；不然是落地）
+  endFrameMargin: 0.03,  // ……最後看到的位置離畫面邊緣至少這個比例（不然是飛出畫面）
+  endClipMargin: 0.4,    // ……離影片結束至少這麼久（s）
   junctionInit: true,    // 聯合精修前，用較長鄰段的接點位置重設短段的初值      // 丟掉黏在人框上一起移動的低信心段
   kRange: [0.6, 1.5],    // 阻力係數的不確定範圍（倍數）：球速的不確定度要包含阻力模型誤差
   manualWeight: 3,       // 使用者點的球位置，雜訊是自動候選點的 1/3
@@ -505,6 +510,7 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
   const P = { ...BALL_DEFAULTS, ...(ctx.pxSigma ? { pxSigma: ctx.pxSigma } : {}), ...params };
   P.width = ctx.width || cam.width || 1280; P.height = ctx.height || cam.height || 720;
   P.clipStart = ctx.clipStart ?? (frames.length ? frames[0].t : 0);
+  P.clipEnd = ctx.clipEnd ?? (frames.length ? frames[frames.length - 1].t : 0);
   const fps = ctx.fps || estimateFps(frames);
   const netH = ctx.netHeight ?? NET_HEIGHT.men;
   const playersAt = ctx.playersAt || (() => []);
@@ -639,6 +645,29 @@ export function solveBall(frames, cam, ctx = {}, opts = {}, params = {}) {
     const E = evalSeg(s, tl);
     const hit = untilHeight(E.p, E.v, BALL_R, 2.0, s.fit.k);
     if (hit) landings.push(makeLanding({ key: s.key, t: tl + hit.t, p: hit.p, v: hit.v, extrapolated: hit.t, seg: s }));
+  }
+  // 鏈的終點：球在畫面中間、還在半空、視線上有球員碰得到的地方不見了，之後 endGap 秒內也沒有新的飛行接上
+  // → 多半是被那位球員碰到後沒再偵測到（被身體擋住、飛出畫面上緣）。記成 kind 'end' 的觸球（沒有 vOut），
+  // 要不要當成事件由事件層依可觸及證據決定。實拍（端線低機位）漏掉的觸球大多是這一種。
+  if (P.endContacts) {
+    const starts = chains.map(ch => ch[0].tStart);
+    const mu = P.endFrameMargin * (P.width || 0), mv = P.endFrameMargin * (P.height || 0);
+    for (const ch of chains) {
+      const s = ch[ch.length - 1], oL = s.obs[s.obs.length - 1], tl = oL.t;
+      const why = (r) => { if (P.debugEnd) P.debugEnd.push({ t: tl, key: s.key, uv: [oL.u, oL.v], why: r }); };
+      if (P.clipEnd - tl < P.endClipMargin) { why('clipEnd'); continue; }                       // 影片結束，不是球不見
+      if (P.width && !(oL.u > mu && oL.u < P.width - mu && oL.v > mv && oL.v < P.height - mv)) { why('frame'); continue; }   // 飛出畫面
+      if (starts.some(t => t !== ch[0].tStart && t > tl - 0.05 && t - tl < P.endGap)) { why('nextStart'); continue; }        // 接著就有新的飛行：那一段的起點就是這次觸球
+      const E = evalSeg(s, tl);
+      const hit = untilHeight(E.p, E.v, BALL_R, 2.0, s.fit.k);
+      // 快落地了：多半是落地；但低手救球也長這樣，所以還是記下來（nearFloor），事件層看「之後球還在玩」才用
+      const nearFloor = !!hit && hit.t < P.endMinAir;
+      const pl = playersAt(tl);
+      if (!pl || !pl.length || !rayAnchor(cam, [oL.u, oL.v], pl)) { why('noPlayer'); continue; }
+      why(nearFloor ? 'ok nearFloor' : 'ok');
+      contacts.push(makeContact({ key: `e${s.key}`, t: tl, p: E.p, vIn: E.v, vOut: null, kind: 'end', segIn: s, segOut: null, sigmaP: posSigmaAt(s, tl), nearFloor, landT: hit ? tl + hit.t : tl }, playersAt));
+    }
+    contacts.sort((a, b) => a.t - b.t);
   }
   // 觸球裡「落在地上」的（球碰地反彈）轉成落地
   for (let i = contacts.length - 1; i >= 0; i--) {
@@ -1175,7 +1204,7 @@ function publicSegment(s) {
 }
 function publicContact(c) {
   const conf = (s) => (s ? s.confidence : null);
-  return { key: c.key, t: c.t, p: c.p, sigmaP: c.sigmaP, vIn: c.vIn, vOut: c.vOut, kind: c.kind, player: c.player, playerTeam: c.playerTeam, playerDist: c.playerDist, confIn: conf(c.segIn), confOut: conf(c.segOut), segIn: c.segIn ? c.segIn.key : null, segOut: c.segOut ? c.segOut.key : null };
+  return { key: c.key, t: c.t, p: c.p, sigmaP: c.sigmaP, vIn: c.vIn, vOut: c.vOut, kind: c.kind, player: c.player, playerTeam: c.playerTeam, playerDist: c.playerDist, confIn: conf(c.segIn), confOut: conf(c.segOut), segIn: c.segIn ? c.segIn.key : null, segOut: c.segOut ? c.segOut.key : null, ...(c.kind === 'end' ? { nearFloor: !!c.nearFloor, landT: c.landT } : {}) };
 }
 
 /** 在擬合的段上取時刻 t 的狀態（給統計與 viewer）。 */
