@@ -77,7 +77,7 @@ export function assessCalibration(points, { width, height, netHeight = NET_HEIGH
   } else {
     if (!(cam.C[2] > 0.3)) problems.push(`算出來的鏡頭在地板${cam.C[2] < 0 ? '下方' : '高度'}（${cam.C[2].toFixed(1)} m），這不可能。`);
     if (Math.abs(cam.C[0]) < HALF_LEN - 0.5 && Math.abs(cam.C[1]) < HALF_WID - 0.5) problems.push('算出來的鏡頭在球場裡面，不太可能。');
-    const hfov = 2 * Math.atan(width / 2 / cam.f) * 180 / Math.PI;
+    const hfov = 2 * Math.atan(width / 2 / (cam.f * (cam.aspect || 1))) * 180 / Math.PI;
     if (!(hfov > 15 && hfov < 125)) problems.push(`算出來的視角是 ${hfov.toFixed(0)}°，不合理。`);
     if (cam.rmsPx > 15 * scale) problems.push(`點和球場模型差了平均 ${cam.rmsPx.toFixed(1)} px，太大了。`);
   }
@@ -101,6 +101,10 @@ export function assessCalibration(points, { width, height, netHeight = NET_HEIGH
     out.title = '對得很準';
   }
   out.lines.push(`點和球場模型平均差 ${cam.rmsPx.toFixed(1)} px（${nG} 個地面點${cam.nNet ? `、${cam.nNet} 個網頂點` : ''}）。`);
+  if (cam.aspect && Math.abs(cam.aspect - 1) > 1e-6) {
+    out.aspect = cam.aspect;
+    out.lines.push(`這支影片的畫面被橫向${cam.aspect > 1 ? '拉寬' : '壓窄'}成 ${cam.aspect.toFixed(2)} 倍（像素不是正方形，常見於轉播錄影），已經自動修正。如果畫面看起來沒有變形，請檢查網頂點和網高有沒有設對。`);
+  }
   if (out.level === 'poor') out.lines.push('可能是某個點點錯，或是超廣角（0.5×）鏡頭造成的變形。看疊上去的線哪裡沒對齊，把附近的點拖到正確位置。');
   if (cam.focalFallback && nG < 6) out.lines.push('點比較少，鏡頭的視角是推估的。多點幾個地面點會更準。');
   if (!cam.nNet) out.lines.push('還沒有點網頂（標誌桿與網子上緣的交點）。補上後球的高度會比較準。');

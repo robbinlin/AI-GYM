@@ -45,13 +45,37 @@ export const EVENT_DEFAULTS = {
   depthFloorMin: 0.3,   // ……至少這麼大（m）
   depthCheckMin: 6,
   preServeGap: 4.0,     // 發球前這麼多秒內、沒看到發球的短「回合」是拿球、拍球
+  preServeQuietGap: 12, // 發球前這麼多秒內、沒看到發球、球也沒有過網的一段（前面已經有回合結束）：撿球、把球送回給發球員
   entryServe: true,     // 球第一次被看到時已經在發球的飛行中（擊球那一下沒偵測到）：往回外推到端線，補成發球
   entryServeMinX: 4.5,  // ……第一次看到時球還在發球方的後半場（離網這麼遠，m）
   entryServeBack: 0.6,  // ……往回外推到端線不超過這麼久（s）
   entryServeZ: [1.0, 4.5], // ……外推到端線時的高度範圍（m；單一鏡頭的高度隨深度誤差變動，所以放寬）
   entryServeMaxRx: 0.7, // ……相機到球的水平視線在 x 方向的分量不超過這麼大才用（端線機位時 x 就是深度，不可信，不用這條）
+  mergeAfterExtrap: true, // 前一個回合靠外推的落地結束、之後沒看到發球又有一段比賽：球其實沒落地，接回同一個回合
+  mergeGap: 4.0,        // ……兩段相隔不超過這麼久（s；真正的死球到下一次發球通常 6 秒以上）
+  mergeMinExtrap: 0.15, // ……前一段的落地至少外推了這麼久（s；看到球落到地板附近的不接）
+  winnerFromNextServe: true, // 影片裡有下一個回合的發球時，得分方＝下一球的發球方（得分的一隊發下一球）
+  nextServeMaxGap: 45,  // ……下一次發球離這個回合結束不超過這麼久（s；更久的話中間可能漏了一整個回合）
+  serveKin: true,       // x 方向可信（側面機位）時，發球的擊球點和球速要像發球（擋掉場外救回來的高球被當成拋球＋發球）
+  serveKinMinVx: 5.0,   // ……球往對方的水平速度至少這麼快（m/s；實拍的發球 14–19，救球的高球 2–3）
+  serveKinBack: 0.6,    // ……而且照這個速度從擊球點往回外推到端線不超過這麼久（s；發球從端線後打出）
   minInProgressContacts: 2, // 前一回合結束後、沒看到發球的「回合」至少要有這麼多個觸球才輸出     // 至少這麼多個觸球才估，不然用 depthFloorMin
 };
+
+/**
+ * 發球的擊球點與球速像不像發球（只在 x 方向可信時檢查）。p：擊球點，vOut：擊球後的速度，team：發球隊（A 在 x<0、往 +x 發），
+ * camC：相機位置。相機到球的水平視線在 x 方向的分量超過 maxRx（端線機位：x 就是深度）或沒有相機位置時不檢查，回傳 true。
+ */
+export function serveKinematicsOK(p, vOut, team, camC, P = EVENT_DEFAULTS) {
+  if (!camC) return true;
+  const lx = p[0] - camC[0], ly = p[1] - camC[1];
+  if (Math.abs(lx) > P.entryServeMaxRx * Math.hypot(lx, ly)) return true;
+  if (!vOut) return false;
+  const sgn = team === 'A' ? -1 : 1, vx = -sgn * vOut[0];
+  if (!(vx >= P.serveKinMinVx)) return false;
+  // 擊球點用「照這個速度往回外推到端線要多久」來看：球第一次被看到時可能已經飛了一小段（擊球那一下沒偵測到）
+  return (HALF_LEN - sgn * p[0]) / vx <= P.serveKinBack;
+}
 
 /**
  * 可觸及候選球員（不依賴球的擬合深度）：觸球時刻球在影像上的像素 uv 定出一條視線；
@@ -304,6 +328,9 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     if (!overOK(c, { team, id: null, x: p[0], blind: true })) return null;
     return { ...c, kind: 'start', t: tb, p, vOut: V[0], inferred: 'entry_serve', serveTeam: team };
   };
+  // 發球的擊球點與球速（只在 x 方向可信時檢查：相機到球的水平視線大致垂直於 x，也就是側面機位；端線機位的 x 是深度，不檢查）。
+  // 場外救回來的高球會被看成「近乎鉛直往上、落回同一個人手邊」的拋球，但它的「擊球」不在後場、球也沒有往對方快速飛。
+  const serveKinOK = (n, team) => !P.serveKin || !cam || serveKinematicsOK(n.p, n.vOut, team, cam.C, P);
   const tossOf = new Map();   // 拋球觸球 key → 發球觸球
   const serveKeys = new Set(), serveTeamOf = new Map();
   for (let i = 0; i < contacts.length; i++) {
@@ -318,8 +345,8 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       const sv = serverOf(n) || svC || (c.kind === 'start' ? blindServer(n) : null);
       const crossesInToss = ball.crossings.some(x => x.t > c.t && x.t < n.t);
       const same = sv && sv.id != null && candOf(c).length && candOf(c)[0].id === sv.id;
-      if (P.debugServe && sv) P.debugServe.push({ toss: c.t, t: n.t, sv, quiet: quietOK(c.t, sv), over: servedOver(n, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t) });
-      if (lab === 'toss' || (sv && v && v[2] > 0 && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same || (svC && hs < P.tossHSpeedServer)) && quietOK(c.t, sv) && overOK(n, sv))) {
+      if (P.debugServe && sv) P.debugServe.push({ toss: c.t, t: n.t, sv, quiet: quietOK(c.t, sv), over: servedOver(n, sv.team), speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t), pToss: c.p, pServe: n.p, vServe: n.vOut, kind: c.kind, hs, same: !!same, accepted: !!(sv && v && v[2] > 0 && serveKinOK(n, sv.team) && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same || (svC && hs < P.tossHSpeedServer)) && quietOK(c.t, sv) && overOK(n, sv)) });
+      if (lab === 'toss' || (sv && v && v[2] > 0 && serveKinOK(n, sv.team) && n.t - c.t < 2.5 && !crossesInToss && (hs < P.tossHSpeed || same || (svC && hs < P.tossHSpeedServer)) && quietOK(c.t, sv) && overOK(n, sv))) {
         tossOf.set(c.key, n); serveKeys.add(n.key); if (sv) serveTeamOf.set(n.key, sv.team);
         continue;
       }
@@ -340,7 +367,7 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
       P.debugServe.push({ t: c.t, kind: c.kind, sv, quiet: sv ? quietOK(c.t, sv) : null, q15: quietFor(c.t, sv ? sv.id : null, 1.5), q2: quietFor(c.t, sv ? sv.id : null, 2), over: sv ? servedOver(c, sv.team) : null,
         dirTeam, overDir: dirTeam ? servedOver(c, dirTeam) : null, speed: playersSpeed(Math.max(clipStart, c.t - 2), c.t), speed1: playersSpeed(Math.max(clipStart, c.t - 1.2), c.t), p: c.p, vOut: c.vOut });
     }
-    if (sv && quietOK(c.t, sv) && overOK(c, sv)) { serveKeys.add(c.key); serveTeamOf.set(c.key, sv.team); }
+    if (sv && serveKinOK(c, sv.team) && quietOK(c.t, sv) && overOK(c, sv)) { serveKeys.add(c.key); serveTeamOf.set(c.key, sv.team); }
   }
   const isServeStart = (c) => serveKeys.has(c.key) || tossOf.has(c.key);
 
@@ -416,12 +443,43 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
 
   // 發球前的拿球、拍球、把球丟給發球員：沒看到發球、最多 2 個觸球、而且之後 preServeGap 秒內就是有發球的回合 → 不是回合
   // （回合結束到下一次發球通常 8 秒以上，比賽中的回合不會這麼快接著另一個發球）
+  // 回合的第一個擊球（拋球之後的那一個）與它的發球隊（有看到發球的回合才有）
+  const firstHit = (r) => { const cs = r.contacts.filter(c => c.kind !== 'entry'); return cs[0] && tossOf.has(cs[0].key) ? tossOf.get(cs[0].key) : cs[0]; };
+  const serveTeamAt = (r) => { const c = firstHit(r); return c && !r.inProgress ? (serveTeamOf.get(c.key) ?? null) : null; };
   for (let i = rallies.length - 2; i >= 0; i--) {
     const r = rallies[i], nx = rallies[i + 1];
     const cs = r.contacts.filter(c => c.kind !== 'entry');
-    if (!r.inProgress || cs.length > 2 || r.winnerOverride) continue;
-    if (!nx.contacts.length || nx.inProgress || nx.start - r.end > P.preServeGap) continue;
+    if (r.winnerOverride || !nx.contacts.length || nx.inProgress) continue;
+    const crossed = ball.crossings.some(x => x.t >= r.start - 0.05 && x.t <= r.end + 0.05);
+    // 最多 2 個觸球的「發球回合」結束後 preServeGap 秒內同一隊又發球：前一個是發球前的拍球、拋了又接住，或上一球落地後的反彈，
+    // 不是回合（真正的死球到下一次發球不會這麼快；發球失誤的話下一球是對方發）
+    if (!r.inProgress) {
+      if (cs.length <= 2 && nx.start - r.end <= P.preServeGap && serveTeamAt(r) && serveTeamAt(r) === serveTeamAt(nx) && !labels[firstHit(r)?.key]) rallies.splice(i, 1);
+      continue;
+    }
+    // 另一種：前面已經有回合結束、這一段裡球沒有過網、之後 preServeQuietGap 秒內就是有發球的回合 → 撿球、把球滾回去給發球員，
+    // 不管有幾個「觸球」（球在地上彈、被人撥來撥去時可以有好幾個）
+    const short = cs.length <= 2 && nx.start - r.end <= P.preServeGap;
+    const noCross = i > 0 && nx.start - r.end <= P.preServeQuietGap && !crossed;
+    if (!short && !noCross) continue;
     rallies.splice(i, 1);
+  }
+  // 沒看到發球就不是新回合：前一個回合是靠外推的落地結束的（沒看到球落地），之後 mergeGap 秒內又有一段沒看到發球、
+  // 有內容（至少 2 個觸球，或球過了網）的「回合」→ 球其實沒有落地（中間漏了觸球，或球有一陣子沒被追到），接回前一個回合。
+  // 真正的死球之後要先發球才有下一個回合，而死球到下一次發球通常 6 秒以上。
+  if (P.mergeAfterExtrap) {
+    for (let i = rallies.length - 2; i >= 0; i--) {
+      const r = rallies[i], nx = rallies[i + 1];
+      if (!nx.inProgress || r.winnerOverride || r.endReason === 'manual') continue;
+      if (!r.landing || r.landing.bounce || !(r.landing.extrapolated >= P.mergeMinExtrap)) continue;
+      if (nx.start - r.end > P.mergeGap) continue;
+      const cs = nx.contacts.filter(c => c.kind !== 'entry');
+      if (cs.length < 2 && !ball.crossings.some(x => x.t >= nx.start - 0.05 && x.t <= nx.end + 0.05)) continue;
+      r.contacts.push(...nx.contacts);
+      r.end = nx.end; r.endReason = nx.endReason; r.landing = nx.landing; r.winnerOverride = nx.winnerOverride;
+      r.merged = (r.merged || 0) + 1 + (nx.merged || 0);
+      rallies.splice(i + 1, 1);
+    }
   }
   rallies.forEach((r, i) => { r.index = i; });
 
@@ -459,12 +517,12 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     const rEvents = out.filter(e => e.type !== 'toss');
     const lastTouch = rEvents[rEvents.length - 1];
     r.serveTeam = servedFirst && rEvents[0] ? rEvents[0].team : null;
-    r.winner = null;
-    if (r.winnerOverride) r.winner = r.winnerOverride;
+    r.winner = null; r.winnerSource = null;
+    if (r.winnerOverride) { r.winner = r.winnerOverride; r.winnerSource = 'manual'; }
     else if (r.landing) {
       const crossOut = ball.crossings.some(x => x.t > (lastTouch?.c.t ?? -1) && x.t < r.landing.t && x.outsideAntenna);
-      if (r.landing.in && !crossOut) r.winner = otherTeam(r.landing.p[0] < 0 ? 'A' : 'B');
-      else if (lastTouch && lastTouch.team) r.winner = otherTeam(lastTouch.team);
+      if (r.landing.in && !crossOut) { r.winner = otherTeam(r.landing.p[0] < 0 ? 'A' : 'B'); r.winnerSource = 'landing'; }
+      else if (lastTouch && lastTouch.team) { r.winner = otherTeam(lastTouch.team); r.winnerSource = 'last_touch'; }
       if (crossOut) r.endReason = 'out';
     }
     r.touches = { A: rEvents.filter(e => e.team === 'A' && e.type !== 'block').length, B: rEvents.filter(e => e.team === 'B' && e.type !== 'block').length };
@@ -473,6 +531,19 @@ export function buildEvents(ball, opts = {}, ctx = {}, params = {}) {
     delete r.contacts; delete r.winnerOverride;
   }
   const kept = rallies.filter(r => !r.drop);
+  // 得分的一隊發下一球：影片裡接著有下一個回合的發球時，用它的發球方當這個回合的得分方。
+  // 最後一擊（扣球、攔網）常常沒追到，從落點推的得分方在那種時候靠不住；發球方是從拋球／發球飛行認的，可靠得多。
+  // 原本從落點推的結果留在 winnerByLanding；兩者不一樣時 winnerConflict = true。
+  if (P.winnerFromNextServe) {
+    for (let i = 0; i + 1 < kept.length; i++) {
+      const r = kept[i], nx = kept[i + 1];
+      if (r.winnerSource === 'manual' || nx.inProgress || !nx.serveTeam) continue;
+      if (!(nx.start - r.end <= P.nextServeMaxGap)) continue;
+      r.winnerByLanding = r.winner;
+      r.winnerConflict = !!r.winner && r.winner !== nx.serveTeam;
+      r.winner = nx.serveTeam; r.winnerSource = 'next_serve';
+    }
+  }
   const remap = new Map(kept.map((r, i) => [r.index, i]));
   kept.forEach((r) => { r.index = remap.get(r.index); delete r.contacts; delete r.winnerOverride; });
   for (const e of events) e.rally = remap.get(e.rally);
@@ -616,7 +687,7 @@ function playerImageLik(cam, im, p, P) {
   if (im.r && cam.f) {
     const R = cam.R, X = [p.x, p.y, 2.2];
     const depth = R[2][0] * X[0] + R[2][1] * X[1] + R[2][2] * X[2] + cam.t[2];
-    if (depth > 0.5) { const lr = Math.log(im.r / (cam.f * BALL_R / depth)); lik *= Math.exp(-(lr * lr) / (2 * P.radiusSigma ** 2)); }
+    if (depth > 0.5) { const lr = Math.log(im.r / ((cam.fr || cam.f) * BALL_R / depth)); lik *= Math.exp(-(lr * lr) / (2 * P.radiusSigma ** 2)); }
   }
   return lik;
 }

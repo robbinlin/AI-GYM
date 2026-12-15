@@ -66,5 +66,5 @@ export function ballRadiusRangeFromCalibration(cam, { width, height } = {}) {
     if (d < dMin) dMin = d; if (d > dMax) dMax = d;
   }
   if (!(dMax > 0)) return null;
-  return [+(cam.f * BALL_R / dMax).toFixed(2), +(cam.f * BALL_R / dMin).toFixed(2)];
+  return [+((cam.fr || cam.f) * BALL_R / dMax).toFixed(2), +((cam.fr || cam.f) * BALL_R / dMin).toFixed(2)];
 }

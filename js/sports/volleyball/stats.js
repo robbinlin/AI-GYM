@@ -92,6 +92,6 @@ export function rallyStats(rallies, events, tracks) {
       const recvTeam = serve.team === 'A' ? 'B' : 'A';
       formation = { team: recvTeam, t: serve.t, players: tracks.filter(t => t.visible && t.team === recvTeam).map(t => { const p = trackAt(t, serve.t, 0.3); return p ? { id: t.id, x: p[0], y: p[1] } : null; }).filter(Boolean) };
     }
-    return { index: r.index, start: r.start, end: r.end, duration: r.end - r.start, winner: r.winner, endReason: r.endReason, serveTeam: r.serveTeam, touches: r.touches, receptionKey: rec ? rec.key : null, formation, confidence: r.confidence };
+    return { index: r.index, start: r.start, end: r.end, duration: r.end - r.start, winner: r.winner, winnerSource: r.winnerSource ?? null, winnerConflict: !!r.winnerConflict, endReason: r.endReason, serveTeam: r.serveTeam, touches: r.touches, receptionKey: rec ? rec.key : null, formation, confidence: r.confidence };
   });
 }

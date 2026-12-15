@@ -32,6 +32,21 @@ export function rallyOutcome(r) {
   return { open, startedBefore: !!r.inProgress, winner: open ? null : (r.winner === 'A' || r.winner === 'B' ? r.winner : null) };
 }
 
+/**
+ * 得分方是怎麼判的（白話）。回傳 { estimated, text }；沒有得分方時回傳 null。
+ * estimated = true：從落點或最後觸球推的，最後一擊沒追到時可能不對（片段裡最後一個回合只能這樣判）。
+ */
+export function winnerBasis(r) {
+  if (!r || !(r.winner === 'A' || r.winner === 'B') || r.endReason === 'clip_end') return null;
+  switch (r.winnerSource) {
+    case 'manual': return { estimated: false, text: '手動指定' };
+    case 'next_serve': return { estimated: false, text: `下一球由 ${r.winner} 隊發球，所以這一球是 ${r.winner} 隊得分${r.winnerConflict ? '（和從落點推的結果不同，以發球方為準）' : ''}` };
+    case 'landing': return { estimated: true, text: '依球的落點推估；片段裡沒有下一球的發球可以對照，最後一擊沒追到時可能不對' };
+    case 'last_touch': return { estimated: true, text: '依最後觸球的一隊推估；片段裡沒有下一球的發球可以對照，可能不對' };
+    default: return { estimated: true, text: '推估' };
+  }
+}
+
 /** 比分：只算有得分方、而且不是片段結束時還在進行的回合。 */
 export function scoreOf(rallies) {
   const s = { A: 0, B: 0 };
