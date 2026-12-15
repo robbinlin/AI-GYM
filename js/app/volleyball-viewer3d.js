@@ -179,7 +179,8 @@ export function createVbViewer(host, opts) {
       camera.position.copy(T(cam.C[0], cam.C[1], cam.C[2]));
       camera.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis));
       // 和原影片同樣的視角；畫布比影片寬就上下對齊，比影片窄就左右對齊（整個影片畫面都看得到）
-      const vAspect = cam.width / cam.height, vfov = 2 * Math.atan(cam.height / 2 / cam.f);
+      // 像素不是正方形（cam.aspect ≠ 1）時，3D 畫面用真實的比例（把影片的橫向拉伸還原）
+      const vAspect = cam.width / (cam.aspect || 1) / cam.height, vfov = 2 * Math.atan(cam.height / 2 / cam.f);
       camera.fov = (aspect >= vAspect ? vfov : 2 * Math.atan(Math.tan(vfov / 2) * vAspect / aspect)) * 180 / Math.PI;
       camera.updateProjectionMatrix();
     }

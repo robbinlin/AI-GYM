@@ -7,7 +7,7 @@ import { cameraSide } from '../sports/volleyball/ui-calib.js';
 import { buildReplay, createHistory, describeEdit, resultFingerprint, makeExport, positionsCsv, eventsCsv, indexAt, playerLabel } from '../sports/volleyball/ui-replay.js';
 import { createVbViewer, PRESETS } from './volleyball-viewer3d.js';
 import { prepareOverlay, drawOverlay, pickPlayer, drawSimFrame } from './volleyball-overlay.js';
-import { finite, nonNeg, summarize, touches, rallyOutcome, scoreOf, trackReason } from '../sports/volleyball/ui-values.js';
+import { finite, nonNeg, summarize, touches, rallyOutcome, scoreOf, trackReason, winnerBasis } from '../sports/volleyball/ui-values.js';
 import { $, $$, h, svg, fx, fmtTime, TEAM_COLOR, EVENT_GLYPH, CONF_NAME, SPEED_RAMP, downloadText, scrollCues } from './volleyball-dom.js';
 
 const APP_VERSION = 'vb-ui-1';
@@ -276,7 +276,7 @@ export function createResults(ctx) {
     const score = scoreOf(rs), open = rs.filter(r => rallyOutcome(r).open).length;
     tags.replaceChildren(
       tag('回合', String(rs.length)), tag('觸球', String(touches(res).length)), tag('球員', String(st.replay.players.length)),
-      tag('得分 A : B', `${score.A} : ${score.B}`),
+      tag(`得分 A : B${rs.some(r => winnerBasis(r)?.estimated) ? '（含推估）' : ''}`, `${score.A} : ${score.B}`),
       ...(open ? [tag('未完', `${open} 回合`, 'open')] : []),
       tag('校正誤差', `${fx(res.quality.calibRmsPx, 1)} px`, res.quality.calibQuality === 'poor' ? 'bad' : 'good'),
     );
@@ -294,8 +294,9 @@ export function createResults(ctx) {
     // 回合
     st.res.rallies.forEach((r) => {
       const x0 = tlX(r.start), x1 = tlX(Math.max(r.end, r.start + 0.05)), o = rallyOutcome(r);
-      const status = o.open ? '・未完' : o.winner ? `・${o.winner} 得分` : '';
-      inner.append(h('div', { class: `vb-tl-rally${o.open ? ' open' : ''}`, 'data-rally': r.index, style: { left: `${x0}px`, width: `${Math.max(3, x1 - x0)}px` }, title: `第 ${r.index + 1} 回合：${o.startedBefore ? '片段開始時已在進行（沒看到發球）；' : ''}${END_REASON[r.endReason] || '未知'}${o.winner ? `，${o.winner} 隊得分` : ''}` },
+      const wb = winnerBasis(r);
+      const status = o.open ? '・未完' : o.winner ? `・${o.winner} 得分${wb && wb.estimated ? '？' : ''}` : '';
+      inner.append(h('div', { class: `vb-tl-rally${o.open ? ' open' : ''}`, 'data-rally': r.index, style: { left: `${x0}px`, width: `${Math.max(3, x1 - x0)}px` }, title: `第 ${r.index + 1} 回合：${o.startedBefore ? '片段開始時已在進行（沒看到發球）；' : ''}${END_REASON[r.endReason] || '未知'}${o.winner ? `，${o.winner} 隊得分${wb ? `（${wb.text}）` : ''}` : ''}` },
         h('span', { text: `第 ${r.index + 1} 回合${status}` })));
       if (!o.open) inner.append(h('div', { class: `vb-tl-end ${r.endReason === 'manual' ? 'manual' : ''}`, style: { left: `${x1}px` }, 'aria-hidden': 'true' }));
     });

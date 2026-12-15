@@ -1,6 +1,7 @@
 // 球場校正：地面點 → 單應矩陣（DLT＋Hartley 正規化）→ 由 H = K[r1 r2 t] 估焦距與姿態 → LM 精修（含網頂點）。
-// 相機模型：針孔、正方形像素、主點在影像中心、沒有徑向畸變。
-// 相機座標：X 向右、Y 向下、Z 向前；x_cam = R·X + t，u = f·X/Z + cx，v = f·Y/Z + cy。
+// 相機模型：針孔、主點在影像中心、沒有徑向畸變。像素預設是正方形；影片被橫向拉寬或壓窄（像素不是正方形，
+// 例如 4:3 的畫面被存成 16:9）時多一個參數 aspect＝橫向放大倍數，只在正方形像素解不好、而且有網頂點可以驗證時才估。
+// 相機座標：X 向右、Y 向下、Z 向前；x_cam = R·X + t，u = aspect·f·X/Z + cx，v = f·Y/Z + cy。
 import { landmarks, NET_HEIGHT, RELABELINGS } from './court.js';
 import { sub, cross, unit, norm, scale, matMul, matVec, transpose, inverse, nullVector, rodrigues, orthonormalize, lm, eig2 } from './linalg.js';
 
@@ -8,13 +9,14 @@ export const DEFAULT_HFOV = 65;          // 預設水平視角（度），焦距
 export const POOR_RMS_PX = 6;            // 重投影 RMS 門檻（@1280 寬，依影像寬度等比例）
 
 /** 由 f、R、t 組出完整的相機物件（project／反投影要用的欄位都在裡面）。 */
-export function makeCamera({ f, R, t, width, height, cx, cy }) {
+export function makeCamera({ f, R, t, width, height, cx, cy, aspect = 1 }) {
   cx = cx ?? width / 2; cy = cy ?? height / 2;
-  const K = [[f, 0, cx], [0, f, cy], [0, 0, 1]];
+  const K = [[f * aspect, 0, cx], [0, f, cy], [0, 0, 1]];
   const KR = matMul(K, R), Kt = matVec(K, t);
   const P = KR.map((r, i) => [...r, Kt[i]]);
   const C = scale(matVec(transpose(R), t), -1);
-  return { f, cx, cy, K, R, t, P, C, width, height };
+  // fr：球這種小圓在影像上的等效半徑用的焦距（拉寬的像素把圓變成橢圓，面積等效半徑是 √aspect 倍）
+  return { f, aspect, fr: f * Math.sqrt(aspect), cx, cy, K, R, t, P, C, width, height };
 }
 
 /** 由位置、注視點、水平視角建相機（模擬器與測試用）。roll 為繞光軸旋轉（度）。 */
@@ -43,7 +45,7 @@ export function project(cam, X) {
 
 /** 影像點的視線：{ origin（相機位置）, dir（單位向量，球場座標）}。 */
 export function imageRay(cam, u, v) {
-  const d = [(u - cam.cx) / cam.f, (v - cam.cy) / cam.f, 1];
+  const d = [(u - cam.cx) / (cam.f * (cam.aspect || 1)), (v - cam.cy) / cam.f, 1];
   return { origin: cam.C, dir: unit(matVec(transpose(cam.R), d)) };
 }
 
@@ -158,6 +160,16 @@ export function calibrate(points, opts = {}) {
     best.groundSigma = (x, y) => groundSigmaOf(best, x, y);
     return best;
   }
+  // 換標也救不回來：可能是像素不是正方形（影片被橫向拉寬或壓窄）。有網頂點（不在地面上的點）才估得出來，
+  // 只有地面點時 7 個參數幾乎一定配得上，看不出來。
+  if (opts.aspect == null) {
+    const a = calibrateAspect(points, opts);
+    if (a && plausibleCam(a) && a.rmsPx < 0.5 * first.rmsPx) {
+      a.warnings = [`影片的像素不是正方形：畫面被橫向${a.aspect > 1 ? '拉寬' : '壓窄'}成 ${a.aspect.toFixed(2)} 倍，已自動修正（照正方形像素算的重投影誤差是 ${first.rmsPx.toFixed(1)} px，修正後 ${a.rmsPx.toFixed(1)} px）`];
+      a.groundSigma = (x, y) => groundSigmaOf(a, x, y);
+      return a;
+    }
+  }
   if (!(first.C[2] > MIN_CAMERA_Z)) {
     return { ok: false, reason: 'camera_below_floor', message: '算出來的相機在地面以下：地標可能標反（左右或兩隊），換標也救不回來，請檢查點的位置', rmsPx: first.rmsPx, C: first.C, nGround: first.nGround };
   }
@@ -165,6 +177,35 @@ export function calibrate(points, opts = {}) {
 }
 
 export const MIN_CAMERA_Z = 0.3;   // 相機至少要高於地面這麼多（m）才算合理
+export const ASPECT_RANGE = [0.7, 1.45];   // 會去試的像素橫向倍數範圍（4:3 存成 16:9 是 1.33，反過來是 0.75）
+export const ASPECT_MIN_DEV = 0.03;        // 和 1 差不到這麼多就當成正方形像素
+
+/**
+ * 像素橫向倍數未知時的校正：對 aspect 做一維搜尋（每個 aspect 把影像 u 座標除回去，再照正方形像素解）。
+ * 需要至少 1 個不在地面上的點（網頂、標誌竿頂）而且總共至少 6 個點，不然回傳 null。
+ */
+export function calibrateAspect(points, opts = {}) {
+  const base = calibrateOnce(points, opts);
+  if (!base.ok || base.nNet < 1 || base.nGround + base.nNet < 6) return null;
+  const cost = (a) => { const c = calibrateOnce(points, { ...opts, aspect: a }); return c.ok && c.C[2] > MIN_CAMERA_Z ? c.rmsPx : 1e6; };
+  const [lo, hi] = ASPECT_RANGE;
+  let best = 1, bc = cost(1);
+  const n = 30;
+  for (let i = 0; i <= n; i++) { const a = lo * Math.pow(hi / lo, i / n), c = cost(a); if (c < bc) { bc = c; best = a; } }
+  // 黃金分割細修（在最佳格點的左右各一格之間）
+  const stepR = Math.pow(hi / lo, 1 / n), g = (Math.sqrt(5) - 1) / 2;
+  let a0 = best / stepR, a1 = best * stepR, x1 = a1 - g * (a1 - a0), x2 = a0 + g * (a1 - a0), c1 = cost(x1), c2 = cost(x2);
+  for (let it = 0; it < 24; it++) {
+    if (c1 < c2) { a1 = x2; x2 = x1; c2 = c1; x1 = a1 - g * (a1 - a0); c1 = cost(x1); }
+    else { a0 = x1; x1 = x2; c1 = c2; x2 = a0 + g * (a1 - a0); c2 = cost(x2); }
+  }
+  const aFine = (a0 + a1) / 2;
+  if (cost(aFine) < bc) best = aFine;
+  if (Math.abs(best - 1) < ASPECT_MIN_DEV) return null;
+  const out = calibrateOnce(points, { ...opts, aspect: +best.toFixed(4) });
+  return out.ok ? out : null;
+}
+
 const RELABEL_NAME = { mirrorY: '左右鏡射（y 正負對調）', mirrorX: '兩隊對調（A／B 對調）', rotate180: '旋轉 180°（A／B 與 y 正負都對調）' };
 
 function calibrateOnce(points, opts = {}) {
@@ -172,11 +213,13 @@ function calibrateOnce(points, opts = {}) {
   const netHeight = opts.netHeight ?? NET_HEIGHT.men;
   const clickSigma = opts.clickSigma ?? 1.5;
   const cx = width / 2, cy = height / 2;
+  // 像素橫向倍數（預設 1＝正方形）：先把 u 除回正方形像素的座標，照正方形像素解，最後再放回相機裡
+  const aspect = opts.aspect ?? 1;
   const lmk = new Map(landmarks(netHeight).map(l => [l.id, l]));
   const obs = [];
   for (const p of points) {
     const l = lmk.get(p.id);
-    if (l && Number.isFinite(p.u) && Number.isFinite(p.v)) obs.push({ X: l.p, kind: l.kind, uv: [p.u, p.v] });
+    if (l && Number.isFinite(p.u) && Number.isFinite(p.v)) obs.push({ X: l.p, kind: l.kind, uv: [cx + (p.u - cx) / aspect, p.v], uv0: [p.u, p.v] });
   }
   const ground = obs.filter(o => o.kind === 'ground');
   if (ground.length < 4) return { ok: false, reason: 'too_few_points', nGround: ground.length };
@@ -215,9 +258,11 @@ function calibrateOnce(points, opts = {}) {
   const { sol, R0 } = best;
   const p = sol.p;
   const R = matMul(rodrigues([p[1], p[2], p[3]]), R0);
-  const cam = makeCamera({ f: p[0], R, t: [p[4], p[5], p[6]], width, height });
+  const cam = makeCamera({ f: p[0], R, t: [p[4], p[5], p[6]], width, height, aspect });
   const n = obs.length;
-  const rmsPx = Math.sqrt(sol.cost / n);
+  // 重投影誤差用原本影像的像素算（aspect ≠ 1 時，解的時候用的是除回正方形像素的座標）
+  const res = obs.map(o => { const q = project(cam, o.X); return q ? [q[0] - o.uv0[0], q[1] - o.uv0[1]] : [1e4, 1e4]; });
+  const rmsPx = Math.sqrt(res.reduce((a, r) => a + r[0] * r[0] + r[1] * r[1], 0) / n);
   const dof = 2 * n - 7;
   // 參數共變異數：σ² 取點擊雜訊與殘差估計的較大者（點少時殘差估計不可靠）
   const s2 = Math.max(clickSigma * clickSigma, dof > 0 ? sol.cost / dof : 0);
@@ -232,7 +277,7 @@ function calibrateOnce(points, opts = {}) {
   const out = {
     ok: true, ...cam, rmsPx, quality, focalFallback, fInit, fOrth, fNorm, cov, sigmaF, sigmaC,
     nGround: ground.length, nNet: obs.length - ground.length, netHeight, dof,
-    residuals: obs.map((o, i) => ({ X: o.X, du: sol.r[2 * i], dv: sol.r[2 * i + 1] })),
+    residuals: obs.map((o, i) => ({ X: o.X, du: res[i][0], dv: res[i][1] })),
   };
   out.groundSigma = (x, y) => groundSigmaOf(out, x, y);
   return out;

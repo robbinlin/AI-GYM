@@ -135,7 +135,7 @@ function radiusRes(obs, X, cam) {
   obs.forEach((o, i) => {
     if (!(o.c && Number.isFinite(o.c.r) && o.c.r > 0)) return;
     const d = cam.P[2][0] * X[i][0] + cam.P[2][1] * X[i][1] + cam.P[2][2] * X[i][2] + cam.P[2][3];
-    out.push(d > 0.3 ? (Math.log(o.c.r) - Math.log(cam.f * BALL_R / d) - RADIUS_MODEL.bias) / sig : 10);
+    out.push(d > 0.3 ? (Math.log(o.c.r) - Math.log((cam.fr || cam.f) * BALL_R / d) - RADIUS_MODEL.bias) / sig : 10);
   });
   return out;
 }
@@ -756,7 +756,7 @@ function selectionWeight(s, cam, useScore = true) {
     if (!(o.c.r > 0) || o.c.manual) { w += sc; return; }
     const d = cam.R[2][0] * X[i][0] + cam.R[2][1] * X[i][1] + cam.R[2][2] * X[i][2] + cam.t[2];
     if (d <= 0) return;
-    const ratio = o.c.r / (cam.f * BALL_R / d);
+    const ratio = o.c.r / ((cam.fr || cam.f) * BALL_R / d);
     w += (ratio >= 0.6 && ratio <= 1.7 ? 1 : 0.25) * sc;
   });
   return w;

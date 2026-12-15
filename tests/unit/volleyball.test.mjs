@@ -8,11 +8,11 @@ import { readFileSync } from 'node:fs';
 import { solve, inverse, hungarian, lm, rodrigues, orthonormalize, det3 } from '../../js/sports/volleyball/linalg.js';
 import { landmarks, inCourt, DRAG_K, G, NET_HEIGHT } from '../../js/sports/volleyball/court.js';
 import { propagate, trajectory, shoot, untilHeight } from '../../js/sports/volleyball/physics.js';
-import { cameraFromPose, project, imageToGround, groundSigmaOf, calibrate, homographyDLT, withGroundSigma } from '../../js/sports/volleyball/calib.js';
+import { cameraFromPose, makeCamera, project, imageToGround, imageRay, groundSigmaOf, calibrate, calibrateAspect, homographyDLT, withGroundSigma } from '../../js/sports/volleyball/calib.js';
 import { simulateMatch, simCamera, simCalibClicks, makeRng, countCrossings, CAMERAS, IDS_8_2 } from '../../js/sports/volleyball/sim.js';
 import { trackPlayers, measurementOf, playersAt, trackAt } from '../../js/sports/volleyball/tracker.js';
 import { solveBall, fitSegment, linearBallistic, CONF_RULES, staticCandidates } from '../../js/sports/volleyball/ball.js';
-import { buildEvents, reachCandidates } from '../../js/sports/volleyball/events.js';
+import { buildEvents, reachCandidates, serveKinematicsOK, EVENT_DEFAULTS } from '../../js/sports/volleyball/events.js';
 import { analyzeVolleyball, sanitizeFrames } from '../../js/sports/volleyball/session.js';
 import { RELABELINGS } from '../../js/sports/volleyball/court.js';
 import { scoreReal, REAL_DUMPS, scoreDev, DEV_CLIPS, loadReal } from '../vb_real.mjs';
@@ -841,4 +841,121 @@ test('發球（模擬，側面機位，擊球前後 0.25 s 沒有球的觀測）
   }
   assert.ok(inferred >= 3, `外推補上的發球 ${inferred}`);
   assert.ok(hit >= 11, `發球 ${hit}/${total}`);
+});
+
+// ---- 得分方、回合切分、發球的擊球點檢查、像素長寬比（實拍邊線機位找到的四個問題） ----
+
+test('得分方（模擬，每個回合的最後一擊到落地都沒有球的觀測）：有下一球發球可對照的回合用發球方判，全對；不用這條規則時大多判錯', () => {
+  // 實拍最常見的失敗：扣球／攔網沒追到，系統拿更早的那段飛行（多半是舉球）外推落點，得分方判反。
+  // 實測（種子 1–3，各 6 回合）：端線 新 17 對 2 錯／舊 4 對 15 錯；側面 新 16 對 2 錯／舊 5 對 13 錯。新規則錯的都是片段最後一個回合（沒有下一球）。
+  for (const camera of ['endline', 'side']) {
+    const on = { right: 0, wrong: 0, nsRight: 0, nsWrong: 0 }, off = { right: 0, wrong: 0 };
+    for (const seed of [1, 2, 3]) {
+      const { truth, raw } = simulateMatch({ seed, camera, rallies: 6, jumps: false, det: { occlusion: false } });
+      const cam = estimatedCamera(truth.camera, seed);
+      const tr = truth.rallies;
+      const lastC = tr.map(x => { const cs = truth.contacts.filter(c => c.rally === x.index); return cs.length > 1 ? cs[cs.length - 1] : null; });
+      const frames = raw.frames.map(f => tr.some((x, i) => lastC[i] && f.t > lastC[i].t - 0.15 && f.t < x.landing.t + 0.3) ? { ...f, balls: [] } : f);
+      for (const [acc, params] of [[on, {}], [off, { events: { winnerFromNextServe: false } }]]) {
+        const res = analyzeVolleyball({ ...raw, frames }, cam, {}, params);
+        res.rallies.forEach((r, i) => {
+          const m = tr.find(x => Math.abs(r.start - x.t0) < 2.5 || (r.start > x.t0 - 1 && r.start < x.landing.t));
+          if (!m || !r.winner) return;
+          const ok = r.winner === m.winner;
+          acc[ok ? 'right' : 'wrong']++;
+          if (acc === on && r.winnerSource === 'next_serve') { on[ok ? 'nsRight' : 'nsWrong']++; assert.ok(i + 1 < res.rallies.length, '最後一個回合不會用下一球的發球方'); }
+          if (acc === off) assert.notEqual(r.winnerSource, 'next_serve');
+        });
+      }
+    }
+    assert.equal(on.nsWrong, 0, `${camera}：由下一球發球方判的得分方錯了 ${on.nsWrong} 個`);
+    assert.ok(on.nsRight >= 13, `${camera}：由下一球發球方判的回合 ${on.nsRight}`);
+    assert.ok(on.right >= 15, `${camera}：新規則判對 ${on.right}、判錯 ${on.wrong}`);
+    assert.ok(off.right <= 8, `${camera}：不用這條規則時判對 ${off.right}（這個測試要在舊規則下會錯才有意義）`);
+  }
+});
+
+test('回合切分（模擬，側面機位，回合中段 1–2 秒沒有球的觀測）：沒看到發球的後半段接回同一個回合，回合數等於真值', () => {
+  // 實測（種子 3、4、5，各 6 回合）：不接回 8＋8＋7＝23 個回合，接回後 6＋6＋6＝18
+  let on = 0, off = 0, truthN = 0, merged = 0;
+  for (const seed of [3, 4, 5]) {
+    const { truth, raw } = simulateMatch({ seed, camera: 'side', rallies: 6, jumps: false, det: { occlusion: false } });
+    const cam = estimatedCamera(truth.camera, seed);
+    const frames = raw.frames.map(f => truth.rallies.some(x => { const cs = truth.contacts.filter(c => c.rally === x.index); return cs.length >= 6 && f.t > cs[2].t + 0.25 && f.t < cs[4].t + 0.1; }) ? { ...f, balls: [] } : f);
+    truthN += truth.rallies.length;
+    off += analyzeVolleyball({ ...raw, frames }, cam, {}, { events: { mergeAfterExtrap: false } }).rallies.length;
+    const res = analyzeVolleyball({ ...raw, frames }, cam, {}, {});
+    on += res.rallies.length; merged += res.rallies.filter(r => r.merged).length;
+    for (const r of res.rallies) assert.ok(!r.inProgress || r.index === 0, `種子 ${seed}：第 ${r.index + 1} 個回合沒看到發球卻被當成新回合`);
+  }
+  assert.equal(on, truthN, `接回後的回合數 ${on}，真值 ${truthN}`);
+  assert.ok(off >= truthN + 3, `不接回時的回合數 ${off}（這個測試要在舊規則下會多出回合才有意義）`);
+  assert.ok(merged >= 3, `接回的回合 ${merged}`);
+});
+
+test('發球的擊球點與球速（側面機位才檢查）：實拍量到的發球都通過，場外救回來的高球不通過；端線機位不檢查', () => {
+  const side = [0, -19, 7], end = [-16, 0, 3];
+  // 實拍（邊線機位）量到的發球：擊球點、擊球後速度、發球隊
+  const real = [
+    [[8.62, 2.79, 2.73], [-15.54, -3.85, 5.05], 'B'], [[7.15, 1.12, 2.91], [-14.63, -1.6, 3.8], 'B'],
+    [[-9.39, 4.18, 2.22], [19.26, -1.27, 3.56], 'A'], [[-8.43, 0.27, 3.18], [14.14, 0.32, 4.6], 'A'], [[-8.32, 0.69, 2.96], [14.35, 1.21, 6.14], 'A'],
+  ];
+  for (const [p, v, team] of real) assert.ok(serveKinematicsOK(p, v, team, side), `發球 ${p} 應該通過`);
+  // 場外救回來的高球（被看成拋球之後的「擊球」）：不在後場、往對方的水平速度只有 2.3 m/s
+  const lobP = [-3.3, -8.16, 2.38], lobV = [2.32, 4.13, 7.22];
+  assert.equal(serveKinematicsOK(lobP, lobV, 'A', side), false);
+  assert.equal(serveKinematicsOK([-8.5, 0, 2.5], [2.3, 0, 7], 'A', side), false, '後場但球沒有往對方快速飛');
+  assert.equal(serveKinematicsOK([-1.0, 0, 2.5], [9, 0, 4], 'A', side), false, '球速夠但擊球點在網前（往回外推到端線要 0.9 s）');
+  // 擊球那一下沒看到、第一次看到球時已經飛了 0.25 s（離端線 4.5 m）：仍然是發球
+  assert.equal(serveKinematicsOK([-4.5, 1, 2.9], [18, 0.5, 2], 'A', side), true);
+  assert.equal(serveKinematicsOK([-8.5, 0, 2.5], [-15, 0, 4], 'A', side), false, '往自己的後方飛');
+  // 端線機位：x 是深度，不可信，不檢查
+  assert.equal(serveKinematicsOK(lobP, lobV, 'A', end), true);
+  assert.equal(serveKinematicsOK(lobP, lobV, 'A', null), true);
+  // 關掉這條檢查時，模擬比賽找到的發球不變（確認它沒有擋掉真的發球）
+  for (const camera of ['side', 'endline']) {
+    const { truth, raw } = simulateMatch({ seed: 2, camera, rallies: 6, jumps: true, det: { occlusion: false } });
+    const cam = estimatedCamera(truth.camera, 2);
+    const sv = (params) => analyzeVolleyball(raw, cam, {}, params).events.filter(e => e.type === 'serve').map(e => `${e.t.toFixed(2)}${e.team}`).join(' ');
+    const a = sv({}), b = sv({ events: { serveKin: false } });
+    assert.equal(a, b, `${camera}：有沒有這條檢查，發球應該一樣`);
+    assert.ok(a.split(' ').length >= 4, `${camera}：發球 ${a}`);
+  }
+});
+
+test('像素長寬比：影片被橫向壓窄或拉寬時自動估出倍數並修正；正方形像素不會誤判；只有地面點時不估', () => {
+  const W = 1920, H = 1080;
+  const poses = { side: { position: [0.3, -19, 6.5], lookAt: [0, 0, 1.0], hfovDeg: 50 }, corner: { position: [-15, -9, 5], lookAt: [0, 0, 1.2], hfovDeg: 62 }, endline: { position: [-17, 0.4, 4], lookAt: [0, 0, 1.4], hfovDeg: 60 } };
+  const stretch = (cam, a) => makeCamera({ f: cam.f, R: cam.R, t: cam.t, width: W, height: H, aspect: a });
+  for (const [name, pose] of Object.entries(poses)) {
+    const sq = cameraFromPose({ ...pose, width: W, height: H });
+    for (const a of [0.84, 1.19, 1.3333]) {
+      const truthCam = stretch(sq, a);
+      // 投影與反投影互為反函數（含 aspect）
+      const q = project(truthCam, [3, -2, 0]); const g = imageToGround(truthCam, q[0], q[1]);
+      near(g[0], 3, 1e-6); near(g[1], -2, 1e-6);
+      near(q[0] - W / 2, (project(sq, [3, -2, 0])[0] - W / 2) * a, 1e-6, '橫向座標是正方形像素時的 a 倍');
+      for (const seed of [1, 2]) {
+        const pts = simCalibClicks(truthCam, { ids: IDS_8_2, sigma: 1.5, rng: makeRng(700 + seed) });
+        const c = calibrate(pts, { width: W, height: H });
+        assert.ok(c.ok && c.quality === 'good', `${name} a=${a}：${c.ok ? c.quality + ' ' + c.rmsPx.toFixed(1) : c.reason}`);
+        near(c.aspect, a, 0.03, `${name} 種子 ${seed}：估出的倍數`);
+        assert.ok(c.warnings && /不是正方形/.test(c.warnings[0]), '要有說明');
+        const dC = Math.hypot(c.C[0] - truthCam.C[0], c.C[1] - truthCam.C[1], c.C[2] - truthCam.C[2]);
+        assert.ok(dC < 1.2, `${name} a=${a} 種子 ${seed}：相機位置差 ${dC.toFixed(2)} m`);
+        // 修正後場內的點投影誤差小（用真相機比）
+        for (const X of [[-6, 3, 0], [4, -4, 0], [0, 0, 2.43], [7, 2, 3]]) { const u = project(c, X), v = project(truthCam, X); assert.ok(Math.hypot(u[0] - v[0], u[1] - v[1]) < 12, `${name} a=${a}：${X} 投影差 ${Math.hypot(u[0] - v[0], u[1] - v[1]).toFixed(1)} px`); }
+      }
+    }
+    // 正方形像素：不會去估（aspect 維持 1，沒有警告）
+    for (const seed of [1, 2, 3]) {
+      const c = calibrate(simCalibClicks(sq, { ids: IDS_8_2, sigma: 2.5, rng: makeRng(800 + seed) }), { width: W, height: H });
+      assert.equal(c.aspect, 1, `${name} 種子 ${seed}：正方形像素被誤判成 ${c.aspect}`);
+      assert.ok(!c.warnings);
+    }
+  }
+  // 只有地面點：7 個參數幾乎都配得上，看不出像素不是正方形 → 不估（已知限制：這時算出來的相機位置與焦距是偏的）
+  const g = simCalibClicks(stretch(cameraFromPose({ ...poses.side, width: W, height: H }), 0.84), { ids: IDS_8_2.filter(id => !/net|ant/i.test(id)), sigma: 1.0, rng: makeRng(9) });
+  assert.equal(calibrateAspect(g, { width: W, height: H }), null);
+  assert.equal(calibrate(g, { width: W, height: H }).aspect, 1);
 });

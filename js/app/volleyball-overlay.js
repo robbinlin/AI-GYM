@@ -17,7 +17,7 @@ export function prepareOverlay(cam, replay, netHeight) {
   for (let i = 0; i < n; i++) {
     if (b.seg[i] < 0) continue;
     const X = [b.x[i], b.y[i], b.z[i]], q = project(cam, X);
-    if (q) { bu[i] = q[0]; bv[i] = q[1]; br[i] = cam.f * BALL_R / depth(X); }
+    if (q) { bu[i] = q[0]; bv[i] = q[1]; br[i] = (cam.fr || cam.f) * BALL_R / depth(X); }
   }
   return { cam, lines: projectCourt(cam, netHeight), bu, bv, br };
 }
@@ -169,6 +169,6 @@ export function drawSimFrame(g, truth, t) {
   const b = truth.ballAt(t);
   if (b && b.p[2] > -0.05) {
     const q = project(cam, b.p);
-    if (q) { g.beginPath(); g.arc(q[0], q[1], Math.max(2.5 * s, cam.f * BALL_R / depth(b.p)), 0, Math.PI * 2); g.fillStyle = '#fbf6e0'; g.fill(); }
+    if (q) { g.beginPath(); g.arc(q[0], q[1], Math.max(2.5 * s, (cam.fr || cam.f) * BALL_R / depth(b.p)), 0, Math.PI * 2); g.fillStyle = '#fbf6e0'; g.fill(); }
   }
 }
