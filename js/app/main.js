@@ -20,8 +20,8 @@ const h = (tag, attrs = {}, ...kids) => {
 const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') : '–');
 const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
-const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), result: $('#view-result'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
-const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false };
+const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), result: $('#view-result'), jump: $('#view-jump'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
+const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false, jumpView: null };
 
 function show(name) {
   if (name !== 'live') liveView?.stop();   // 離開即時模式就關相機
@@ -50,6 +50,14 @@ function readSettings() {
   form.addEventListener('change', () => { const f = new FormData(form); const o = {}; for (const [k, v] of f.entries()) if (k !== 'loadKg') o[k] = v; saveSettings(o); });
   form.addEventListener('submit', e => e.preventDefault());
 })();
+// 垂直跳不用槓鈴：收起重量與槓片欄位，換成拍攝提示
+function applyExercise() {
+  const ex = form.elements.exercise?.value || 'squat';
+  for (const elx of $$('[data-ex-hide]')) elx.hidden = elx.dataset.exHide.split(' ').includes(ex);
+  for (const elx of $$('[data-ex-show]')) elx.hidden = !elx.dataset.exShow.split(' ').includes(ex);
+  const hint = $('#jump-hint'); if (hint) hint.hidden = ex !== 'cmj';
+}
+form.addEventListener('change', applyExercise);
 
 function homeError(msg) { const e = $('#home-error'); e.textContent = msg || ''; e.hidden = !msg; }
 
@@ -130,6 +138,13 @@ $('#file-input').addEventListener('change', async (ev) => {
   try {
     const A = await loadAnalyze();
     state.prep = await A.prepare(file, settings, setStatus);
+    if (settings.exercise === 'cmj') {
+      // 垂直跳只看人，不用確認槓片
+      if (state.prep.poseUnavailable) throw new Error(state.prep.poseUnavailable === 'failed' ? '這個瀏覽器跑不動姿勢偵測（可能沒有 WebGL），垂直跳需要它才能分析。' : '垂直跳需要姿勢模型才能分析。請先依首頁的說明載入模型檔。');
+      workCanvas.width = state.prep.W; workCanvas.height = state.prep.H;
+      await startRun(false);
+      return;
+    }
     enterAlign(settings);
   } catch (e) {
     console.error(e);
@@ -320,6 +335,14 @@ async function startRun(withBar) {
     });
     setStatus('計算結果…');
     await new Promise(r => setTimeout(r, 30));
+    if (settings.exercise === 'cmj') {
+      const { computeJumpResults } = await import('../core/jump-session.js');
+      const jr = computeJumpResults(raw);
+      if (!jr.ok) throw new Error(jr.error);
+      state.raw = raw;
+      await showJump({ raw, videoUrl: prep.url, demo: false });
+      return;
+    }
     const res = computeResults(raw);
     if (!res.ok) throw new Error(res.error);
     state.raw = raw; state.res = res;
@@ -327,6 +350,7 @@ async function startRun(withBar) {
   } catch (e) {
     if (e?.name === 'AbortError') return;
     console.error(e);
+    if (settings.exercise === 'cmj') { cleanup(); show('home'); homeError(e?.message || '分析失敗。'); return; }
     $('#work-title').textContent = '分析沒有完成';
     setProgress(null);
     setStatus(e?.message || '分析失敗。');
@@ -348,6 +372,15 @@ $('#btn-demo').addEventListener('click', async () => {
     return;
   }
   state.demo = true;
+  if (readSettings().exercise === 'cmj') {
+    try {
+      const { makeJumpDemoRaw } = await import('../core/jump-demo.js');
+      const jraw = makeJumpDemoRaw();
+      state.raw = jraw;
+      await showJump({ raw: jraw, videoUrl: null, demo: true });
+    } catch (e) { console.error(e); show('home'); homeError('垂直跳模組載入失敗，請重新整理頁面再試一次。'); }
+    return;
+  }
   const raw = makeDemoRaw();
   const res = computeResults(raw);
   state.raw = raw; state.res = res;
@@ -382,7 +415,16 @@ function finishLive(raw, info) {
   renderResults({ videoUrl: null, settings });
 }
 
+// ---------- 垂直跳 ----------
+async function showJump({ raw, videoUrl, demo }) {
+  const { createJumpView } = await import('./jump-view.js');
+  show('jump'); // 先顯示，回放區才量得到寬度
+  state.jumpView?.dispose();
+  state.jumpView = createJumpView({ raw, videoUrl, demo, getDownloads: () => hostDownloads });
+}
+
 function cleanup() {
+  state.jumpView?.dispose(); state.jumpView = null;
   tennis?.cleanup();
   volleyball?.cleanup();
   $('#tn-confirm').hidden = true;
@@ -733,6 +775,7 @@ $('#btn-model-clear').addEventListener('click', async () => {
 });
 form.elements.model.addEventListener('change', () => { refreshModelBox(''); });
 applySport();
+applyExercise();
 refreshModelBox('');
 
 // 測試用入口

@@ -18,7 +18,7 @@ const { spawn } = require('child_process');
   for (const f of files) {
     const t0 = Date.now();
     try {
-      const r = await page.evaluate(([u, o]) => window.dumpPose(u, o), ['/vids/' + encodeURIComponent(f), { model: process.env.MODEL || 'full', delegate: process.env.DELEGATE || 'GPU' }]);
+      const r = await page.evaluate(([u, o]) => window.dumpPose(u, o), ['/vids/' + encodeURIComponent(f), { model: process.env.MODEL || 'full', delegate: process.env.DELEGATE || 'GPU', mode: process.env.MODE || 'VIDEO', tsScale: +(process.env.TS_SCALE || 1) }]);
       const ok = r.frames.filter(x => x.lm).length;
       fs.writeFileSync(path.join(outdir, f.replace(/\.[^.]+$/, '') + '.pose.json'), JSON.stringify(r));
       console.log(f, `fps=${r.fps} (est ${r.fpsEstimated}) ${r.width}x${r.height} frames=${r.frames.length} pose=${ok} ${r.delegate} ${r.msPerFrame.toFixed(0)}ms/frame wall=${((Date.now() - t0) / 1000).toFixed(1)}s`);

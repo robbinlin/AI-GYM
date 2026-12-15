@@ -13,6 +13,12 @@ const HI_SIDE = 1280;       // 找槓片用的畫面長邊
 const PREPASS_SAMPLES = 12;
 const MSG_BROKEN = '這支影片大部分的畫面讀不出來，檔案可能不完整或已損壞（例如傳輸中斷）。請從手機重新匯出或重新傳一次原始影片。';
 const MAX_ANALYSIS_FPS = 60;
+// 垂直跳：高度由滯空時間換算，時間解析度就是準確度，所以慢動作影片的每一格都要用。
+const MAX_JUMP_FPS = 240;
+// 垂直跳：把送給姿勢模型的時間戳放大。模型在「影片模式」會依時間差平滑關節點，
+// 落地後的腳會慢一兩格才貼回地面（實測小跳高估約 2 cm）；時間差夠大時平滑幾乎不作用，
+// 但前後格的追蹤仍然保留。這個做法依賴模型內部行為，換模型版本時要重新驗證。
+const JUMP_TS_SCALE = 3000;
 
 let engine = null, engineKey = '';
 let tsBase = 0;
@@ -134,7 +140,7 @@ export async function prepare(file, settings, onStatus = () => {}) {
   const withPose = samples.filter(s => s.lm);
   const bodyH = withPose.length ? bodyHeightPx(withPose) : NaN;
   const prep = { file, url, video, W, H, fps, fpsMeasured: fpsEst != null, duration, samples, bodyH, hi: kHi > 1.05 ? { W: hiW, H: hiH, k: hiW / W, grays: hiGrays } : null, exercise: settings.exercise, side: withPose.length ? analyzeView(withPose)?.side : null, auto: null, poseSamples: withPose.length, poseUnavailable: engine.unavailable || null, engineInfo: { delegate: engine.delegate, model: engine.model } };
-  if (withPose.length >= 3 && settings.exercise !== 'none') {
+  if (withPose.length >= 3 && settings.exercise !== 'none' && settings.exercise !== 'cmj') {
     onStatus('尋找槓片…');
     await tick();
     try { prep.auto = autoPlate(prep); } catch (e) { console.warn('auto plate failed', e); prep.auto = null; }
@@ -157,7 +163,9 @@ export async function run(prep, init, settings, hooks = {}) {
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const fileFps = prep.fps;
-  const step = Math.max(1, Math.ceil((fileFps * slow) / MAX_ANALYSIS_FPS - 1e-6));
+  const jump = settings.exercise === 'cmj';
+  const tsScale = jump ? JUMP_TS_SCALE : 1;
+  const step = Math.max(1, Math.ceil((fileFps * slow) / (jump ? MAX_JUMP_FPS : MAX_ANALYSIS_FPS) - 1e-6));
   const stepFps = fileFps / step;
   const start = init ? prep.samples[init.sampleIndex].t : 0;
   let tracker = null;
@@ -165,7 +173,7 @@ export async function run(prep, init, settings, hooks = {}) {
   const frames = [], samples = [], cam = [];
   // 鏡頭有沒有在動：挑幾塊人和槓鈴不會經過的背景，逐格量它們的位移
   let monitor = null;
-  try {
+  if (!jump) try {
     const s0 = prep.samples[init ? init.sampleIndex : 0];
     const exclude = [];
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -182,7 +190,7 @@ export async function run(prep, init, settings, hooks = {}) {
   const frameStats = await forEachFrame(video, { fps: stepFps, start, signal: hooks.signal, onProgress: hooks.onProgress }, async (fr) => {
     ctx.drawImage(video, 0, 0, W, H);
     let det = null;
-    try { det = eng.detect(canvas, base + fr.t * 1000); } catch { det = null; }
+    try { det = eng.detect(canvas, base + fr.t * 1000 * tsScale); } catch { det = null; }
     const p = toPx(det, W, H);
     const usable = poseUsable(p.lm);
     const t = fr.t / slow;
@@ -201,7 +209,7 @@ export async function run(prep, init, settings, hooks = {}) {
     }
     hooks.onFrame?.({ canvas, t, tv: fr.t, lm: usable ? p.lm : null, bar, r: init?.r, index: fr.index, total: fr.total });
   });
-  tsBase = base + video.duration * 1000 + 2000;
+  tsBase = base + video.duration * 1000 * tsScale + 2000;
   return {
     source: 'video', width: W, height: H, fps: stepFps * slow, slow,
     // scaleR：換算比例尺用的半徑。鏡頭偏斜、槓片成橢圓時用垂直半徑（垂直位移被壓縮的比例和它一樣）

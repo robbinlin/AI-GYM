@@ -124,18 +124,24 @@
             <option value="bench">臥推（只有速度）</option>
             <option value="deadlift">硬舉（只有速度）</option>
             <option value="other">其他槓鈴動作（只有速度）</option>
+            <option value="cmj">垂直跳（跳躍高度，不用槓鈴）</option>
           </select>
         </label>
-        <label class="field"><span>這組重量（kg，可不填）</span>
+        <div class="notice info field-wide" id="jump-hint" hidden>
+          <b>垂直跳怎麼拍</b>
+          用手機的<b style="display:inline">慢動作模式</b>（120 或 240 fps）拍最準，下面的「影片速度」要選對倍率。手機固定不動，從頭到腳、跳到最高點都要在畫面裡，畫面裡只留一個人。先站好不動 1 秒再跳，落地站穩後再停止錄影。雙手叉腰可以排除擺臂的影響；落地時腳尖先著地、膝蓋接近伸直，再往下緩衝。
+        </div>
+        <label class="field" data-ex-hide="cmj"><span>這組重量（kg，可不填）</span>
           <input name="loadKg" type="number" inputmode="decimal" min="0" max="500" step="0.5" placeholder="例如 100">
         </label>
-        <label class="field"><span>槓片直徑（cm）</span>
+        <label class="field" data-ex-hide="cmj"><span>槓片直徑（cm）</span>
           <input name="plateCm" type="number" inputmode="decimal" min="10" max="60" step="0.1" value="45">
           <small>標準大槓片是 45 cm。用小槓片時請改成實際直徑，速度是用它換算的。</small>
         </label>
         <label class="field"><span>身高（cm）</span>
           <input name="heightCm" type="number" inputmode="decimal" min="120" max="220" step="1" value="170">
-          <small>只在沒有追蹤槓片時用來估計比例。</small>
+          <small data-ex-hide="cmj">只在沒有追蹤槓片時用來估計比例。</small>
+          <small data-ex-show="cmj" hidden>用來換算下蹲深度，也用來檢查影片速度有沒有選對。跳躍高度本身只用到時間。</small>
         </label>
         <label class="field"><span>影片速度</span>
           <select name="slow">
@@ -218,6 +224,7 @@
         <li><b>人體姿勢</b>：膝、髖、軀幹角度，深蹲深度，起身時胸與髖是否同步。</li>
         <li><b>把兩者連起來</b>：槓鈴相對足中的前後位置，以及問題發生在哪幾下。</li>
         <li><b>負荷–速度曲線</b>：存下不同重量的紀錄，推估 1RM。</li>
+        <li><b>垂直跳</b>：在「動作」選垂直跳，從滯空時間算出跳躍高度，可逐格確認起跳與落地。</li>
       </ul>
       <p class="fine">準確度尚未以實驗室設備驗證。合成影片測試的誤差與已知限制，列在結果頁最下方。</p>
     </div>
@@ -300,6 +307,82 @@
   </section>
 
   <!-- 結果 -->
+  <!-- 垂直跳結果 -->
+  <section id="view-jump" class="view" hidden>
+    <div id="jp-notices"></div>
+    <div class="tiles" id="jp-tiles"></div>
+
+    <div class="card" id="jp-card-player">
+      <div class="card-head"><h2>回放與逐格確認</h2><span class="sub" id="jp-player-sub"></span></div>
+      <div id="jp-player">
+        <div class="stage" data-stage><canvas data-overlay></canvas></div>
+        <div class="transport">
+          <button type="button" class="btn small primary" data-play>播放</button>
+          <input type="range" data-seek aria-label="影格">
+          <span class="mono clock" data-clock></span>
+        </div>
+        <div class="transport wrap">
+          <button type="button" class="btn small" data-step="-1">◀ 上一格</button>
+          <button type="button" class="btn small" data-step="1">下一格 ▶</button>
+          <label class="field inline"><span>速度</span>
+            <select data-speed><option value="1">1×</option><option value="0.5">0.5×</option><option value="0.25" selected>0.25×</option></select>
+          </label>
+          <label class="check"><input type="checkbox" data-toggle="skeleton" checked> 骨架</label>
+        </div>
+        <div class="chips" id="jp-chips" role="group" aria-label="選一跳"></div>
+      </div>
+      <div id="jp-adjust" class="jp-adjust" hidden></div>
+    </div>
+
+    <div class="card" id="jp-card-table">
+      <div class="card-head"><h2>每一跳的數據</h2></div>
+      <div class="table-wrap"><table id="jp-table"></table></div>
+      <p class="fine" id="jp-table-note"></p>
+    </div>
+
+    <div class="card" id="jp-card-chart">
+      <div class="card-head"><h2>腳離地的高度與髖部高度</h2><span class="sub">cm</span></div>
+      <div id="jp-chart"></div>
+      <p class="fine">有底色的區段是雙腳離地的時間。「腳離地」是腳的最低點高出地面多少；「髖部」是相對站直時的高度，下蹲是負的。兩條線的公分數是用身高換算的估計值。點一下圖表可以跳到那個時間。</p>
+    </div>
+
+    <div class="card" id="jp-card-export">
+      <div class="card-head"><h2>匯出</h2></div>
+      <div class="actions">
+        <button type="button" class="btn" id="jp-btn-csv">下載 CSV</button>
+        <button type="button" class="btn" id="jp-btn-csv-show">顯示 CSV 文字</button>
+        <button type="button" class="btn" id="jp-btn-summary">複製文字摘要</button>
+      </div>
+      <p id="jp-summary-msg" class="fine" role="status" hidden></p>
+      <textarea id="jp-summary-text" rows="6" readonly hidden aria-label="文字摘要"></textarea>
+      <p id="jp-csv-msg" class="fine" hidden></p>
+      <textarea id="jp-csv-text" class="mono" rows="7" readonly hidden aria-label="CSV 內容"></textarea>
+    </div>
+
+    <details class="card" id="jp-card-info">
+      <summary><h2>分析資訊與準確度說明</h2></summary>
+      <dl class="kv" id="jp-info-kv"></dl>
+      <div class="prose">
+        <h3>數字是怎麼算的</h3>
+        <ul>
+          <li><b>跳躍高度</b>：找出雙腳離地到落地的時間（滯空時間 t），高度 = g × t² ÷ 8。這是測墊和手機 App 常用的算法，前提是離地和落地時身體姿勢相同。</li>
+          <li><b>離地與落地</b>：每一格看腳的最低點有沒有高出地面。兩格之間的時刻用空中前幾格的高度往回推。「±」只反映影格與關節點抖動造成的時間誤差。</li>
+          <li><b>起跳速度</b>：g × t ÷ 2，由滯空時間推得。</li>
+          <li><b>下蹲深度、動作時間</b>：髖部從站直往下到最低點的距離（用身高換算），以及從開始下蹲到離地的時間。<b>RSImod</b> = 跳躍高度 ÷ 動作時間。</li>
+          <li><b>觸地時間、RSI</b>：連續跳時，上一跳落地到這一跳離地的時間；RSI = 跳躍高度 ÷ 觸地時間。</li>
+          <li><b>影片速度檢查</b>：滯空中身體只受重力，量到的下墜加速度和重力差很多時，會提醒影片速度可能選錯。</li>
+        </ul>
+        <h3>限制</h3>
+        <ul>
+          <li>這些數字<b>還沒有和測力板或測墊比對過</b>，目前只在模擬資料和少量公開影片上檢查過。</li>
+          <li>30 fps 的影片，一格的時間誤差就相當於 2–5 cm；要比較訓練前後的小變化，請用 120 或 240 fps 的慢動作拍。</li>
+          <li>屈膝落地、落地時往前跳一大步、鏡頭晃動、腳被擋住，都會讓結果不準。可信度標為「低」的那幾跳請用逐格確認看一下。</li>
+          <li>下蹲深度與圖表上的公分數用身高換算，誤差比跳躍高度大。</li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
   <section id="view-result" class="view" hidden>
     <div id="result-notices"></div>
 
