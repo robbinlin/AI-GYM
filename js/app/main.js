@@ -20,10 +20,11 @@ const h = (tag, attrs = {}, ...kids) => {
 const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') : '–');
 const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
-const views = { home: $('#view-home'), work: $('#view-work'), result: $('#view-result'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
+const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), result: $('#view-result'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false };
 
 function show(name) {
+  if (name !== 'live') liveView?.stop();   // 離開即時模式就關相機
   for (const k in views) views[k].hidden = k !== name;
   $('#btn-home').hidden = name === 'home';
   window.scrollTo({ top: 0 });
@@ -353,6 +354,34 @@ $('#btn-demo').addEventListener('click', async () => {
   renderResults({ videoUrl: null, settings: { ...readSettings(), exercise: 'squat', loadKg: raw.settings.loadKg } });
 });
 
+// ---------- 即時深蹲回饋 ----------
+let liveView = null;
+$('#btn-live').addEventListener('click', async () => {
+  homeError('');
+  cleanup();
+  try {
+    if (!liveView) {
+      const { createLiveView } = await import('./live.js');
+      // 即時要快：有內建的快速模型就用它，否則用設定裡選的（或使用者自己載入的）
+      const pick = async () => ((await modelStatus('lite')).builtin ? 'lite' : readSettings().model);
+      let model = await pick();
+      liveView = createLiveView($('#view-live'), { model: () => model, onEnd: finishLive });
+    }
+    state.demo = false;
+    show('live');
+  } catch (e) { console.error(e); show('home'); homeError('即時模式載入失敗，請重新整理頁面再試一次。'); }
+});
+function finishLive(raw, info) {
+  const settings = { ...readSettings(), exercise: 'squat', loadKg: 0 };
+  raw.settings = { exercise: 'squat', heightM: settings.heightM, plateM: settings.plateM, loadKg: 0 };
+  if (!info.reps.length) { show('home'); homeError('這次沒有數到完整的一下。請確認頭到腳都入鏡、側身對著鏡頭，每一下都站直。'); return; }
+  let res = null;
+  try { res = computeResults(raw); } catch (e) { console.error(e); }
+  if (!res || !res.ok) { show('home'); homeError(`即時模式數到 ${info.reps.length} 下，但整段重新分析失敗${res?.error ? '：' + res.error : ''}。`); return; }
+  state.raw = raw; state.res = res; state.live = info;
+  renderResults({ videoUrl: null, settings });
+}
+
 function cleanup() {
   tennis?.cleanup();
   volleyball?.cleanup();
@@ -373,6 +402,10 @@ function renderResults({ videoUrl, settings }) {
   // 提醒
   const notices = $('#result-notices'); notices.textContent = '';
   if (state.demo) notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是模擬資料，不是真人影片' }), '用一個簡化的人體模型產生 5 下背蹲舉（100 kg），後兩下刻意加入「臀部先抬、槓鈴前飄」和疲勞。數據走的是和真實影片相同的計算流程，用來示範結果畫面。'));
+  if (raw.source === 'live') {
+    const n = raw.live?.reps?.length ?? 0;
+    notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是即時模式的紀錄' }), `沒有錄影，回放只有骨架；速度是用肩膀的移動和身高估計的。即時計數 ${n} 下，這裡是整段重新分析的結果${n !== res.reps.length ? `（${res.reps.length} 下，兩邊切分方式不同，可能差一兩下）` : ''}。`));
+  }
   for (const p of res.problems) notices.append(h('div', { class: 'notice' }, p.text));
   for (const w of res.diag.warnings) notices.append(h('div', { class: 'notice' }, h('b', { text: w.title }), w.text));
 
@@ -396,6 +429,12 @@ function renderResults({ videoUrl, settings }) {
       const w2 = a > 12 ? '高於平行' : a > 4 ? '接近平行' : '平行或更低';
       tile('最低點大腿角', fx(a, 0), '°', h('span', { class: 'flag ' + t2, text: w2 + '（0° = 髖膝同高）' }));
     }
+    if (res.setScore) {
+      const q = res.setScore, c = q.count;
+      const tone = c.fix ? (c.fix * 2 >= q.graded ? 'bad' : 'warn') : c.good ? 'warn' : 'good';
+      const parts = [c.perfect ? `做得好 ${c.perfect}` : '', c.good ? `差一點 ${c.good}` : '', c.fix ? `再調整 ${c.fix}` : ''].filter(Boolean).join('・');
+      tile('動作分數', fx(q.avg, 0), '分', h('span', { class: 'flag ' + tone, text: parts + (q.top ? `；最常見：${q.top.cue}` : '') }));
+    }
   } else {
     tile('次數', '0', '下', '沒有偵測到完整的一下');
   }
@@ -406,7 +445,7 @@ function renderResults({ videoUrl, settings }) {
   state.player = createPlayer($('#player'), { raw, res, videoUrl, onTime: onTime });
   const chips = $('#rep-chips'); chips.textContent = '';
   res.reps.forEach((r) => {
-    chips.append(h('button', { type: 'button', class: 'chip' + (sum.bestRep === r.index ? ' best' : ''), 'data-rep': r.index, title: `第 ${r.index} 下`, onclick: () => state.player.seek(r.ecc ? r.ecc.tStart : r.tStart, true) }, h('b', { text: '#' + r.index }), fx(r.mv)));
+    chips.append(h('button', { type: 'button', class: 'chip' + (sum.bestRep === r.index ? ' best' : ''), 'data-rep': r.index, title: `第 ${r.index} 下` + (res.repScores?.[r.index - 1]?.grade ? `：${res.repScores[r.index - 1].word}` : ''), onclick: () => state.player.seek(r.ecc ? r.ecc.tStart : r.tStart, true) }, res.repScores?.[r.index - 1]?.grade ? h('span', { class: 'dot g-' + res.repScores[r.index - 1].grade, 'aria-hidden': 'true' }) : null, h('b', { text: '#' + r.index }), fx(r.mv)));
   });
 
   renderDiag(res);
@@ -581,8 +620,15 @@ function renderTable(res) {
   if (res.hasBar) cols.push(['槓鈴擺幅', r => fx(r.xRange * 100, 1), 'cm']);
   if (pose) cols.push(['大腿角', (r, p) => fx(p?.thighAtBottom, 0), '°'], ['膝最小', (r, p) => fx(p?.kneeMin, 0), '°'], ['軀幹前傾', (r, p) => fx(p?.trunkAtBottom, 0), '°']);
   if (pose && res.hasBar) cols.push(['槓超出足中', (r, p) => fx(p?.barVsFootMaxFwd * 100, 1), 'cm']);
-  t.append(h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col' }, c[0], c[2] ? h('span', { class: 'unit', text: ' ' + c[2] }) : null)))));
-  t.append(h('tbody', {}, res.reps.map((r, i) => h('tr', { 'data-rep': r.index, onclick: () => state.player?.seek(r.ecc ? r.ecc.tStart : r.tStart, true) }, cols.map(c => h('td', { text: c[1](r, res.poseReps?.[i]) }))))));
+  const sc = res.repScores && res.setScore ? res.repScores : null;
+  const head = cols.map(c => h('th', { scope: 'col' }, c[0], c[2] ? h('span', { class: 'unit', text: ' ' + c[2] }) : null));
+  if (sc) head.splice(1, 0, h('th', { scope: 'col', text: '評語' }));
+  t.append(h('thead', {}, h('tr', {}, head)));
+  t.append(h('tbody', {}, res.reps.map((r, i) => {
+    const cells = cols.map(c => h('td', { text: c[1](r, res.poseReps?.[i]) }));
+    if (sc) { const x = sc[i]; cells.splice(1, 0, h('td', { class: 'grade' }, x?.grade ? [h('span', { class: 'flag ' + ({ perfect: 'good', good: 'warn', fix: 'bad' })[x.grade], text: `${x.word} ${x.score}` }), x.cue ? h('small', { text: x.cue }) : null] : '–')); }
+    return h('tr', { 'data-rep': r.index, onclick: () => state.player?.seek(r.ecc ? r.ecc.tStart : r.tStart, true) }, cells);
+  })));
 }
 
 function renderLvp(res, settings) {
@@ -676,13 +722,13 @@ $('#model-input').addEventListener('change', async (ev) => {
   if (!file) return;
   try {
     await saveUserModel(file);
-    state.analyzeMod?.resetEngine(); tennis?.resetEngine();
+    state.analyzeMod?.resetEngine(); tennis?.resetEngine(); liveView?.resetEngine();
     await refreshModelBox('');
   } catch (e) { await refreshModelBox(e?.message || '模型檔讀取失敗。'); }
 });
 $('#btn-model-clear').addEventListener('click', async () => {
   await clearUserModel();
-  state.analyzeMod?.resetEngine(); tennis?.resetEngine();
+  state.analyzeMod?.resetEngine(); tennis?.resetEngine(); liveView?.resetEngine();
   await refreshModelBox('');
 });
 form.elements.model.addEventListener('change', () => { refreshModelBox(''); });
@@ -690,6 +736,6 @@ applySport();
 refreshModelBox('');
 
 // 測試用入口
-window.__motionlab = { state };
+window.__motionlab = { state, get live() { return liveView; } };
 let hostDownloads = null;
 try { window.claude?.use?.('downloads').then((d) => { hostDownloads = d; }, () => {}); } catch { /* 不在平台內 */ }
