@@ -37,6 +37,7 @@
       <div class="actions">
         <label class="btn primary" for="file-input">選擇或拍攝影片</label>
         <input type="file" id="file-input" accept="video/*" class="visually-hidden">
+        <button type="button" class="btn" id="btn-live" data-sport="lift">即時深蹲回饋（開相機）</button>
         <button type="button" class="btn" id="btn-demo">先看示範（模擬資料）</button>
         <label class="btn ghost" for="vb-import" data-sport="volleyball" hidden>載入分析檔（JSON）</label>
         <input type="file" id="vb-import" accept=".json,application/json" class="visually-hidden">
@@ -260,6 +261,44 @@
     </div>
   </section>
 
+  <!-- 即時深蹲回饋 -->
+  <section id="view-live" class="view" hidden>
+    <div class="card">
+      <div class="card-head"><h2>即時深蹲回饋</h2><span class="sub">徒手或空槓，邊做邊數</span></div>
+      <div class="live-intro" data-live-intro>
+        <ol>
+          <li>把手機立在身體<b>側面</b>，大約腰的高度，退到<b>頭到腳都入鏡</b>；畫面裡只留你一個人。</li>
+          <li>按「開始」並允許使用相機，側身站直，畫面出現「可以開始了」就開始做。</li>
+          <li>每一下站直後會報次數和評語；蹲到平行時會「嗶」一聲。</li>
+        </ol>
+        <div class="actions">
+          <button type="button" class="btn primary" data-live-start>開始</button>
+        </div>
+        <p class="err" data-live-error role="alert" hidden></p>
+        <p class="fine">影像只在這台裝置上即時處理，不錄影、不上傳。這個模式只看身體姿勢，不量槓鈴速度；要量速度請用首頁的「選擇或拍攝影片」。評分門檻是暫定值，還沒有和教練或實驗室資料比對過。</p>
+      </div>
+      <div class="live-stage" data-live-stage>
+        <video data-live-video playsinline webkit-playsinline muted></video>
+        <canvas data-live-canvas></canvas>
+        <div class="live-hud" aria-live="off">
+          <div class="live-num"><b data-live-count>0</b><span>下</span></div>
+          <div class="live-num small"><b data-live-points>0</b><span>點</span></div>
+        </div>
+        <div class="live-depth" data-live-depth hidden>夠深了</div>
+        <div class="live-badge" data-live-badge role="status" hidden></div>
+        <div class="live-msg" data-live-msg role="status" hidden></div>
+      </div>
+      <div class="transport wrap live-controls">
+        <button type="button" class="btn primary" data-live-end hidden>結束並看結果</button>
+        <button type="button" class="btn small" data-live-flip hidden>切換前後鏡頭</button>
+        <label class="check"><input type="checkbox" data-live-voice checked> 語音與提示音</label>
+        <label class="check"><input type="checkbox" data-live-mirror checked> 鏡像</label>
+        <span class="mono clock" data-live-fps></span>
+      </div>
+      <ul class="live-log" data-live-log aria-label="每一下的評語"></ul>
+    </div>
+  </section>
+
   <!-- 結果 -->
   <section id="view-result" class="view" hidden>
     <div id="result-notices"></div>
@@ -282,6 +321,7 @@
           <label class="check"><input type="checkbox" data-toggle="skeleton" checked> 骨架</label>
           <label class="check"><input type="checkbox" data-toggle="path" checked> 軌跡</label>
           <label class="check"><input type="checkbox" data-toggle="angles" checked> 角度</label>
+          <label class="check"><input type="checkbox" data-toggle="score" checked> 評語</label>
         </div>
         <div class="chips" id="rep-chips" role="group" aria-label="跳到某一下"></div>
       </div>

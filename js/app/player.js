@@ -21,7 +21,9 @@ export function createPlayer(root, { raw, res, videoUrl, onTime }) {
   const nearSide = res.view ? SIDE_INDEX[res.view.side] : null;
   const nearSet = new Set(nearSide ? Object.values(nearSide) : []);
   let video = null, playing = false, t = t0, rate = 1, raf = 0, lastWall = 0, disposed = false;
-  let show = { skeleton: true, path: true, angles: true };
+  let show = { skeleton: true, path: true, angles: true, score: true };
+  const scores = res.repScores || null;
+  const gradeColor = { perfect: css('--good'), good: css('--warn'), fix: css('--bad') };
 
   stage.style.aspectRatio = `${W} / ${H}`;
   if (videoUrl) {
@@ -148,6 +150,37 @@ export function createPlayer(root, { raw, res, videoUrl, onTime }) {
     if (res.reps.length) lines.push(rep ? `第 ${rep.index}／${res.reps.length} 下` : `共 ${res.reps.length} 下`);
     if (Number.isFinite(v)) lines.push(`${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)} m/s`);
     lines.forEach((tx, i) => label(8, 18 + i * 24, tx));
+    if (show.score && scores && res.setScore) drawScore(cw, ch, rep);
+  }
+
+  // 逐下評語：右上角是「完成幾下」的圓環和累計點數；每一下站直後，上方跳出這一下的評語約 1.6 秒
+  function drawScore(cw, ch, cur) {
+    const done = res.reps.filter(r => t >= r.tEnd).length, total = res.reps.length;
+    let pts = 0; for (let i = 0; i < done; i++) pts += scores[i]?.points || 0;
+    const R = 19, cx = cw - R - 10, cy = R + 10;
+    ctx.fillStyle = colors.panel; ctx.beginPath(); ctx.arc(cx, cy, R + 5, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+    if (done) { ctx.strokeStyle = colors.bar; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(cx, cy, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * done / total); ctx.stroke(); ctx.lineCap = 'butt'; }
+    ctx.fillStyle = colors.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 12px "IBM Plex Mono", monospace'; ctx.fillText(`${done}/${total}`, cx, cy + 0.5);
+    label(cw - 8, cy + R + 20, `${pts} 點`, 'right');
+    // 剛完成的那一下
+    const last = done ? res.reps[done - 1] : null, sc = last ? scores[done - 1] : null;
+    if (!last || !sc || sc.grade == null || t - last.tEnd > 1.6 || (cur && cur !== last)) return;   // 下一下開始下蹲就收起來
+    const a = Math.min(1, (t - last.tEnd) / 0.12), col = gradeColor[sc.grade];
+    const title = `${sc.word}  +${sc.points}`;
+    ctx.font = '700 19px "Noto Sans TC", system-ui, sans-serif';
+    const w1 = ctx.measureText(title).width;
+    ctx.font = '500 13px "Noto Sans TC", system-ui, sans-serif';
+    const w2 = sc.cue ? ctx.measureText(sc.cue).width : 0;
+    const bw = Math.min(cw - 16, Math.max(w1, w2) + 28), bh = sc.cue ? 58 : 38, bx = (cw - bw) / 2, by = 54 - 6 * (1 - a);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(8,16,23,0.9)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 10); ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 10); ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = col; ctx.font = '700 19px "Noto Sans TC", system-ui, sans-serif'; ctx.fillText(title, cw / 2, by + 20);
+    if (sc.cue) { ctx.fillStyle = colors.text; ctx.font = '500 13px "Noto Sans TC", system-ui, sans-serif'; ctx.fillText(sc.cue, cw / 2, by + 43, bw - 16); }
+    ctx.globalAlpha = 1;
   }
 
   function setTime(time, fromVideo = false) {

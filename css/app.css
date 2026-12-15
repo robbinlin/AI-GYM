@@ -525,3 +525,36 @@ body.vb-busy #vb-edit, body.vb-busy #vb-events, body.vb-busy #vb-players { opaci
 .vb-scroll.more-left { --fadeL: 24px; }
 .vb-autofix p { margin: 0; flex: 1; }
 .vb-autofix .btn { flex: none; min-height: 40px; }
+
+/* 深蹲逐下評語 */
+.chip .dot.g-perfect { background: var(--good); } .chip .dot.g-good { background: var(--warn); } .chip .dot.g-fix { background: var(--bad); }
+td.grade { white-space: nowrap; text-align: left; }
+td.grade .flag { display: inline-flex; align-items: center; gap: 5px; }
+td.grade small { display: block; color: var(--muted); font-size: 11.5px; white-space: normal; min-width: 9em; }
+
+/* 即時深蹲回饋 */
+.live-intro ol { margin: 0 0 12px; padding-left: 1.3em; display: grid; gap: 6px; font-size: 14px; }
+.live-stage { position: relative; width: 100%; max-height: 74vh; margin: 12px auto 0; background: #05090D; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); aspect-ratio: 3 / 4; display: none; }
+#view-live.running .live-stage { display: block; }
+#view-live.running .live-intro { display: none; }
+.live-stage video, .live-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: fill; }
+.live-stage.mirror video, .live-stage.mirror canvas { transform: scaleX(-1); }
+.live-hud { position: absolute; top: 10px; right: 10px; display: grid; gap: 6px; justify-items: end; }
+.live-num { background: rgba(8,16,23,0.82); border: 1px solid var(--line-2); border-radius: 12px; padding: 4px 12px 6px; display: flex; align-items: baseline; gap: 5px; }
+.live-num b { font: 700 44px/1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--cyan); }
+.live-num span { font-size: 13px; color: var(--muted); }
+.live-num.small b { font-size: 20px; color: var(--text); }
+.live-depth { position: absolute; top: 12px; left: 10px; background: var(--good); color: #06231A; font-weight: 700; font-size: 14px; border-radius: 99px; padding: 4px 12px; }
+.live-badge { position: absolute; left: 10px; right: 104px; top: 10px; text-align: center; background: rgba(8,16,23,0.92); border: 2px solid var(--line-2); border-radius: 14px; padding: 10px 16px 12px; display: grid; gap: 4px; }
+.live-badge b { font: 700 clamp(18px, 5.6vw, 26px)/1.2 var(--font-display); }
+.live-badge span { font-size: 15px; }
+.live-badge[data-tone="good"] { border-color: var(--good); } .live-badge[data-tone="good"] b { color: var(--good); }
+.live-badge[data-tone="warn"] { border-color: var(--warn); } .live-badge[data-tone="warn"] b { color: var(--warn); }
+.live-badge[data-tone="bad"] { border-color: var(--bad); } .live-badge[data-tone="bad"] b { color: var(--bad); }
+.live-msg { position: absolute; left: 10px; right: 10px; bottom: 10px; text-align: center; background: rgba(8,16,23,0.86); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 12px; font-size: 15px; font-weight: 600; }
+.live-msg[data-tone="good"] { border-color: var(--good); color: var(--good); }
+.live-msg[data-tone="warn"] { border-color: var(--warn); }
+.live-log { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.live-log li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; border-top: 1px solid var(--line); padding-top: 6px; }
+.live-log .flag { display: inline-flex; align-items: center; gap: 6px; }
+.live-log small { color: var(--muted); }
