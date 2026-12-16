@@ -1,6 +1,8 @@
 // 垂直跳的端對端檢查。
 // 用法：node tools/e2e_jump.cjs demo <輸出前綴> [寬] [高]
 //       node tools/e2e_jump.cjs <影片路徑> <輸出前綴> [寬] [高] [設定JSON]
+//       DUMP=<檔案> … ：把逐格的關節點與鏡頭位移存成 JSON（QUICK=1 存完就結束，不做後面的介面檢查）
+//       REFACTOR=1 … ：慢動作檔故意不選倍率，檢查會不會提醒並按「改用慢動作 N 倍重算」
 // 示範模式會拿模擬資料的已知答案核對高度；影片模式只印出結果。
 const { chromium } = require('playwright');
 (async () => {
@@ -44,6 +46,16 @@ const { chromium } = require('playwright');
   });
   let res = await read();
   console.log('reach', sec.toFixed(1) + 's', JSON.stringify(res));
+  if (process.env.REFACTOR) { // 慢動作檔沒選倍率：應該出現「改用慢動作 N 倍重算」，按下去之後再讀一次
+    const btn = await page.$('[data-jp-refactor]');
+    check('出現「改用…重算」按鈕', !!btn, btn ? (await btn.textContent()).trim() : '');
+    if (btn) { await btn.click(); await page.waitForTimeout(600); res = await read(); console.log('after recompute', JSON.stringify(res)); }
+  }
+  if (process.env.DUMP) { // 把逐格的原始資料（關節點、鏡頭位移）存下來，之後可以離線重算；QUICK=1 存完就結束
+    const raw = await page.evaluate(() => { const r = window.__motionlab.state.raw; return { width: r.width, height: r.height, fps: r.fps, slow: r.slow, settings: r.settings, frameStats: r.frameStats, cam: r.cam, frames: r.frames.map(f => ({ t: f.t, lm: f.lm ? f.lm.map(q => q.map(v => +v.toFixed(3))) : null })) }; });
+    require('fs').writeFileSync(process.env.DUMP, JSON.stringify(raw));
+    if (process.env.QUICK) { await browser.close(); process.exit(0); }
+  }
   await page.screenshot({ path: out + '_result.png', fullPage: true });
   check('結果頁有數據卡', await page.locator('#jp-tiles .tile').count() >= 2);
   if (demo) {

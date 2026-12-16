@@ -20,11 +20,12 @@ const h = (tag, attrs = {}, ...kids) => {
 const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') : '–');
 const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
-const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), result: $('#view-result'), jump: $('#view-jump'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
+const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), jumprec: $('#view-jumprec'), result: $('#view-result'), jump: $('#view-jump'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb') };
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false, jumpView: null };
 
 function show(name) {
   if (name !== 'live') liveView?.stop();   // 離開即時模式就關相機
+  if (name !== 'jumprec') jumpRec?.close();
   for (const k in views) views[k].hidden = k !== name;
   $('#btn-home').hidden = name === 'home';
   window.scrollTo({ top: 0 });
@@ -56,9 +57,11 @@ function applyExercise() {
   for (const elx of $$('[data-ex-hide]')) elx.hidden = elx.dataset.exHide.split(' ').includes(ex);
   for (const elx of $$('[data-ex-show]')) elx.hidden = !elx.dataset.exShow.split(' ').includes(ex);
   const hint = $('#jump-hint'); if (hint) hint.hidden = ex !== 'cmj';
+  const rb = $('#btn-jump-rec'); if (rb) rb.hidden = ex !== 'cmj' || (state.sport || 'lift') !== 'lift';
 }
 form.addEventListener('change', applyExercise);
 
+function currentSettings() { return { ...readSettings(), ...(state.override || {}) }; }
 function homeError(msg) { const e = $('#home-error'); e.textContent = msg || ''; e.hidden = !msg; }
 
 // ---------- 上傳與對位 ----------
@@ -79,6 +82,7 @@ function applySport() {
   for (const e of $$('[data-sport]')) e.hidden = e.dataset.sport !== state.sport;
   for (const b of $$('[data-sport-btn]')) { const on = b.dataset.sportBtn === state.sport; b.setAttribute('aria-pressed', on ? 'true' : 'false'); b.classList.toggle('on', on); }
   if (state.sport === 'volleyball') $('#model-box').hidden = true; else if (state.poseReady != null) refreshModelBox('');
+  applyExercise();
   homeError('');
 }
 for (const b of $$('[data-sport-btn]')) b.addEventListener('click', () => { state.sport = b.dataset.sportBtn; try { localStorage.setItem(SPORT_KEY, state.sport); } catch { /* 無法保存 */ } applySport(); });
@@ -127,8 +131,14 @@ $('#file-input').addEventListener('change', async (ev) => {
     try { (await loadVolleyball()).startFromFile(file); } catch (e) { console.error(e); show('home'); homeError(VB_LOAD_FAIL); }
     return;
   }
+  await analyzeLiftFile(file);
+});
+
+/** 重量訓練／垂直跳：從一支影片開始分析。over：這一次要蓋掉的設定（App 自己錄的影片固定是垂直跳、正常速度）。 */
+async function analyzeLiftFile(file, over = null, recording = null) {
   state.demo = false;
-  const settings = readSettings();
+  state.override = over; state.recording = recording; state.recordingFile = recording ? file : null;
+  const settings = currentSettings();
   show('work');
   $('#work-title').textContent = '準備中';
   $('#align-panel').hidden = true;
@@ -152,7 +162,7 @@ $('#file-input').addEventListener('change', async (ev) => {
     show('home');
     homeError(e?.message || '影片處理失敗。');
   }
-});
+}
 
 function enterAlign(settings) {
   const prep = state.prep;
@@ -292,7 +302,7 @@ $('#btn-home').addEventListener('click', () => { state.abort?.abort(); cleanup()
 
 async function startRun(withBar) {
   const prep = state.prep; if (!prep) return;
-  const settings = readSettings();
+  const settings = currentSettings();
   const A = await loadAnalyze();
   let init = null;
   if (withBar) {
@@ -339,8 +349,9 @@ async function startRun(withBar) {
       const { computeJumpResults } = await import('../core/jump-session.js');
       const jr = computeJumpResults(raw);
       if (!jr.ok) throw new Error(jr.error);
+      if (state.recording) { raw.recording = state.recording; }
       state.raw = raw;
-      await showJump({ raw, videoUrl: prep.url, demo: false });
+      await showJump({ raw, videoUrl: prep.url, demo: false, recordingFile: state.recordingFile });
       return;
     }
     const res = computeResults(raw);
@@ -416,15 +427,31 @@ function finishLive(raw, info) {
 }
 
 // ---------- 垂直跳 ----------
-async function showJump({ raw, videoUrl, demo }) {
+async function showJump({ raw, videoUrl, demo, recordingFile = null }) {
   const { createJumpView } = await import('./jump-view.js');
   show('jump'); // 先顯示，回放區才量得到寬度
   state.jumpView?.dispose();
-  state.jumpView = createJumpView({ raw, videoUrl, demo, getDownloads: () => hostDownloads });
+  state.jumpView = createJumpView({ raw, videoUrl, demo, recordingFile, getDownloads: () => hostDownloads });
 }
+
+// 開相機錄垂直跳：用相機給得出的最高幀率錄，錄完走和選影片一樣的分析
+let jumpRec = null;
+$('#btn-jump-rec').addEventListener('click', async () => {
+  homeError('');
+  cleanup();
+  try {
+    if (!jumpRec) {
+      const { createJumpRecorder } = await import('./jump-record.js');
+      let mime = ''; try { mime = new URLSearchParams(location.search).get('recmime') || ''; } catch { /* 用預設 */ }
+      jumpRec = createJumpRecorder($('#view-jumprec'), { mime, onDone: (file, info) => { state.lastRecording = info; analyzeLiftFile(file, { exercise: 'cmj', slow: 1 }, info); } });
+    }
+    show('jumprec');
+  } catch (e) { console.error(e); show('home'); homeError('錄影畫面載入失敗，請重新整理頁面再試一次。'); }
+});
 
 function cleanup() {
   state.jumpView?.dispose(); state.jumpView = null;
+  state.override = null; state.recording = null; state.recordingFile = null;
   tennis?.cleanup();
   volleyball?.cleanup();
   $('#tn-confirm').hidden = true;
@@ -779,6 +806,6 @@ applyExercise();
 refreshModelBox('');
 
 // 測試用入口
-window.__motionlab = { state, get live() { return liveView; } };
+window.__motionlab = { state, get live() { return liveView; }, get jumpRec() { return jumpRec; } };
 let hostDownloads = null;
 try { window.claude?.use?.('downloads').then((d) => { hostDownloads = d; }, () => {}); } catch { /* 不在平台內 */ }

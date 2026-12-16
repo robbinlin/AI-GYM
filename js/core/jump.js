@@ -27,12 +27,13 @@ export const JUMP_DEFAULTS = {
   baselinePct: 0.8,        // 地面 = 時間窗內腳最低點的第 80 百分位（腳在空中時 y 比較小）
   mergeGapS: 0.035,        // 兩段「空中」之間隔這麼短就併成一段（雜訊造成的假落地）
   localWinS: 0.5,          // 離地前、落地後各取這麼長的站立影格，重新估那一刻的地面高度
-  levelChangeFrac: 0.06,   // 落地的地面和起跳的地面高度差超過身高的 6% → 不是原地跳（跳下箱子、跳上箱子）
+  levelChangeFrac: 0.09,   // 落地的地面和起跳的地面高度差超過身高的 9% → 不是原地跳（跳下箱子、跳上箱子）
   minCmDepthFrac: 0.03,    // 下蹲不到身高的 3% 就不算有反向動作
   chainGapS: 1.0,          // 上一跳落地後這麼短的時間內又起跳 → 連續跳，算觸地時間
   bentLandingFrac: 0.08,   // 落地時「髖到踝」比起跳時短了超過 8% → 落地屈膝，高度可能高估
   minHipRiseShare: 0.3,    // 滯空中髖部至少要上升「滯空時間推算高度」的 30%，否則不算跳
   gravityOkRange: [0.6, 1.6],
+  edgeSpeedFrac: 0.3,      // 區段兩端，腳的上下速度不到最快時的這個比例就不算在空中（踮腳、鏡頭飄移造成的慢慢浮起）
 };
 
 const pct = (arr, p) => {
@@ -122,7 +123,14 @@ export function analyzeJumps(frames, opts = {}) {
   let foot = fillGaps(footH).values;
   const footRaw = foot; // 沒有平滑過的：離地、落地的邊緣用它來推（平滑會把轉折磨圓）
   const dF = []; for (let i = 1; i < n; i++) if (!gapMask[i] && !gapMask[i - 1]) dF.push(Math.abs(foot[i] - foot[i - 1]));
-  const sigmaRaw = (1.4826 * median(dF)) / Math.SQRT2 || 0;
+  // 關節點的抖動量。只看相鄰兩格的差會把「人真的在動」也算進去：片段短、人從頭到尾都在蹲和跳時，
+  // 30 fps 量到的抖動是 240 fps 的五倍，離地門檻跟著變成 5 公分，起跳被判晚、落地被判早（實拍量到少 12%）。
+  // 二次差分會把等速的移動消掉；再取偏小的分位數，只看比較安靜的那些影格。三種估法取最小的。
+  const d2F = []; for (let i = 1; i < n - 1; i++) if (!gapMask[i - 1] && !gapMask[i] && !gapMask[i + 1]) d2F.push(Math.abs(foot[i + 1] - 2 * foot[i] + foot[i - 1]));
+  const s1 = (1.4826 * median(dF)) / Math.SQRT2 || 0;
+  const s2 = d2F.length >= 6 ? (1.4826 * median(d2F)) / Math.sqrt(6) : s1;
+  const s3 = d2F.length >= 12 ? pct(d2F, 0.25) / 0.3186 / Math.sqrt(6) : s2;
+  const sigmaRaw = Math.min(s1, s2, s3) || 0;
   let wF = Math.round(fps * 0.035); if (wF % 2 === 0) wF += 1;
   let sigma = sigmaRaw;
   if (wF >= 5 && n > wF + 2) {
@@ -136,6 +144,19 @@ export function analyzeJumps(frames, opts = {}) {
   const wH = Math.min(sgWindowFor(fps, 0.08), n % 2 ? n : n - 1);
   const hip = n > wH + 2 ? savgol(hipRaw, wH, 2) : hipRaw;
   const com = n > wH + 2 ? savgol(comRaw, wH, 2) : comRaw;
+  // 滯空「太久」而被排除的那幾段，量身體下墜的加速度（像素／秒²）：軀幹中點、髖、肩各配一條拋物線，取配得上的那幾條的中位數。
+  // 真人滯空時會擺臂、收腿，單看一個點常常配不好，這時又沒有別的資料可用。量到的值在實拍上偏大（1.3–2 倍），
+  // 只夠用來分辨「差了 4 倍、8 倍」的慢動作，所以只用在這裡；正常找到的跳躍仍然只看軀幹中點（見下面的 fit）。
+  const gravityFit = (a, b) => {
+    const gsv = []; let best = NaN;
+    for (const series of [comRaw, hipRaw, shRaw]) {
+      const ts = [], ys = [];
+      for (let k = a + 1; k <= b - 1; k++) if (!gapMask[k]) { ts.push(t[k]); ys.push(series[k]); }
+      const q = quadFit(ts, ys);
+      if (q && q.a > 0 && q.r2 > 0.9) { gsv.push(2 * q.a); if (!(best >= q.r2)) best = q.r2; }
+    }
+    return gsv.length ? { gPx: median(gsv), r2: best } : null;
+  };
   // 腿長（髖到踝的垂直距離）：用來看落地時有沒有比起跳時彎
   const leg = fillGaps(frames.map(f => (f.lm ? (f.lm[LM.lank][1] + f.lm[LM.rank][1]) / 2 - (f.lm[LM.lhip][1] + f.lm[LM.rhip][1]) / 2 : NaN))).values;
 
@@ -199,9 +220,62 @@ export function analyzeJumps(frames, opts = {}) {
       while (a > 0 && gB - foot[a - 1] > thr) a--;
     }
     while (b < n - 1 && gA - foot[b + 1] > thr) b++;
-    for (let k = a; k <= b; k++) air[k] = 1;
-    flights.push({ a, b, gB, gA });
+    flights.push({ a, b, gB, gA, level });
   }
+  // 幾個種子往外推成同一段時（鏡頭晃動、地面估偏），併成一段，不然同一跳會被列好幾次
+  {
+    const fm = [];
+    for (const f of flights.sort((x, y) => x.a - y.a)) {
+      const L = fm[fm.length - 1];
+      if (L && f.a <= L.b + 1) { if (f.b > L.b) { L.b = f.b; L.gA = f.gA; } } else fm.push(f);
+    }
+    flights.length = 0; flights.push(...fm);
+  }
+  // --- 第三輪：用腳的上下速度修邊界 ---
+  // 上面兩輪只看「腳比地面高多少」。真人起跳前會先踮腳，模型的腳尖點跟著慢慢浮起來；手持拍攝時整個畫面也會慢慢飄。
+  // 這些都會讓腳「高於地面」卻還沒離地，拍得愈快、這段慢慢浮起的影格愈多，離地就被提早得愈多（實拍 240 fps 提早了 0.3 秒）。
+  // 真正離地後腳是用起跳速度往上衝的，落地前是用同樣的速度往下掉：把區段兩端「速度不到最快時三成」的影格退掉，
+  // 並改用緊鄰邊界那幾格的高度當作起跳前、落地後的地面。
+  {
+    const st = Math.max(1, Math.round(0.012 * fps)); // 量速度的跨距：高幀率時跨兩三格，單格的抖動才不會被當成速度
+    const up = (i) => { const p = Math.max(0, i - st), q = Math.min(n - 1, i + st); return q > p ? (foot[p] - foot[q]) / (t[q] - t[p]) : 0; };
+    const lw = Math.max(2, Math.round(0.05 * fps));
+    const medOf = (from, to) => { const v = []; for (let k = Math.max(0, from); k <= Math.min(n - 1, to); k++) if (!gapMask[k]) v.push(foot[k]); return v.length ? median(v) : NaN; };
+    for (const f of flights) {
+      if (f.level || f.b - f.a < 2) continue; // 跳下、跳上箱子的那一段不是這個形狀
+      let m = f.a; for (let k = f.a; k <= f.b; k++) if (foot[k] < foot[m]) m = k;
+      // 這一跳往上、往下最快的速度：取第 90 百分位，不取最大值（最大值常常是一格抖動）
+      const ups = [], dns = [];
+      for (let k = f.a; k <= m; k++) ups.push(up(k));
+      for (let k = m; k <= f.b; k++) dns.push(-up(k));
+      const vu = ups.length >= 10 ? pct(ups, 0.9) : Math.max(0, ...ups), vd = dns.length >= 10 ? pct(dns, 0.9) : Math.max(0, ...dns);
+      // 相鄰三格速度的中位數：單獨一格的抖動不會讓它停在錯的地方
+      const upM = (i) => { const v = [up(Math.max(f.a, i - 1)), up(i), up(Math.min(f.b, i + 1))].sort((x, y) => x - y); return v[1]; };
+      // 從速度最快的地方往外走，走到速度掉到三成以下為止；外面那些「還沒快起來」「已經慢下來」的影格就不算在空中。
+      //（從兩端往內走行不通：實拍裡踮腳、挪腳本身就有一小段不慢的動作，會讓它停在太外面。）
+      let iu = f.a, bu = -Infinity; for (let k = f.a; k <= m; k++) { const u = upM(k); if (u > bu) { bu = u; iu = k; } }
+      let id = f.b, bd = -Infinity; for (let k = m; k <= f.b; k++) { const u = -upM(k); if (u > bd) { bd = u; id = k; } }
+      let a = iu, b = id;
+      if (vu > 0) while (a > f.a && upM(a - 1) >= P.edgeSpeedFrac * vu) a--;
+      if (vd > 0) while (b < f.b && -upM(b + 1) >= P.edgeSpeedFrac * vd) b++;
+      if (a !== f.a) { const g = medOf(a - lw, a - 1); if (Number.isFinite(g)) f.gB = g; f.a = a; f.trimmed = true; }
+      // 落地：地面取「腳停下來之後」那一小段的高度（落地後 0.03–0.13 秒），不用更後面的。
+      // 落地後人會蹲下、站起、挪動，手持時畫面也會飄，拿半秒後的高度當地面，會把還在往下掉的最後幾格當成已經落地
+      //（實拍 240 fps 的一跳因此早了 5 格）。地面改了，落地格跟著重找；兩者互相影響，來回三次。
+      const g1 = Math.max(1, Math.round(0.03 * fps)), g2 = Math.max(g1 + 2, Math.round(0.13 * fps));
+      for (let it = 0; it < 3; it++) {
+        const g = medOf(b + 1 + g1, b + g2);
+        if (!Number.isFinite(g)) break;
+        let nb = m; while (nb < n - 2 && g - foot[nb + 1] > thr) nb++;
+        if (nb < id) nb = Math.max(nb, Math.min(id, f.b)); // 至少包含往下掉得最快的那一格
+        f.gA = g;
+        if (nb === b) break;
+        b = nb;
+      }
+      if (b !== f.b) { f.b = b; f.trimmed = true; }
+    }
+  }
+  for (const f of flights) for (let k = f.a; k <= f.b; k++) air[k] = 1;
 
   // --- 逐段量測 ---
   const jumps = [], others = [], rejected = [];
@@ -223,8 +297,8 @@ export function analyzeJumps(frames, opts = {}) {
     // 手動：使用者指定「空中的第一格」與「落地後的第一格」。只有被改動的那一邊改用相鄰兩格的中間，
     // 沒動的那一邊保留自動估計（不然只調落地格，起跳時刻也會跟著跳動）
     const oOk = !!o && Number.isInteger(o.iTakeoff) && Number.isInteger(o.iLanding) && o.iTakeoff >= 1 && o.iLanding > o.iTakeoff && o.iLanding <= n - 1;
-    const manTo = oOk && o.iTakeoff !== a, manLand = oOk && o.iLanding !== b + 1;
-    const manual = manTo || manLand;
+    // 先不管手動，兩邊都算出自動的時刻；「自動認定的離地格、落地格」要和這兩個時刻對得上，才知道使用者改了哪一邊
+    let manTo = false, manLand = false;
     {
       const gUse = Number.isFinite(gPxExp) ? gPxExp : NaN;
       // 邊緣用幾格來推：大約 0.035 秒的資料（30 fps 是 2 格，240 fps 是 9 格），不超過空中格數的一半
@@ -288,16 +362,20 @@ export function analyzeJumps(frames, opts = {}) {
       if (tTo == null && !manTo) { tTo = (t[a - 1] + t[a]) / 2; eTo = 0.29 * (t[a] - t[a - 1]); notes.push('edge_fallback'); }
       if (tLand == null && !manLand) { tLand = (t[b] + t[b + 1]) / 2; eLand = 0.29 * (t[b + 1] - t[b]); notes.push('edge_fallback'); }
     }
-    if (manual) { a = o.iTakeoff; b = o.iLanding - 1; }
-    if (manTo) { tTo = (t[a - 1] + t[a]) / 2; eTo = 0.29 * (t[a] - t[a - 1]); }
-    if (manLand) { tLand = (t[b] + t[b + 1]) / 2; eLand = 0.29 * (t[b + 1] - t[b]); }
+    // 顯示用的格數跟著估計的時刻走：離地格＝時刻之後的第一格，落地格＝時刻（含）之後的第一格。
+    // 高幀率時估計的時刻可以比「腳高於門檻」的範圍多出一兩格；格數不跟著走的話，使用者把落地格往後移一格，高度反而變小。
+    { let k = a; while (k > 1 && t[k - 1] > tTo) k--; while (k < n - 1 && t[k] <= tTo) k++; auto.iTakeoff = k; }
+    { let k = b + 1; while (k > 1 && t[k - 1] >= tLand) k--; while (k < n - 1 && t[k] < tLand) k++; auto.iLanding = k; }
+    manTo = oOk && o.iTakeoff !== auto.iTakeoff; manLand = oOk && o.iLanding !== auto.iLanding;
+    const manual = manTo || manLand;
+    if (manTo) { a = o.iTakeoff; tTo = (t[a - 1] + t[a]) / 2; eTo = 0.29 * (t[a] - t[a - 1]); }
+    if (manLand) { b = o.iLanding - 1; tLand = (t[b] + t[b + 1]) / 2; eLand = 0.29 * (t[b + 1] - t[b]); }
     const flightS = tLand - tTo;
     if (!(flightS >= P.minFlightS) || flightS > P.maxFlightS) {
       const rj = { reason: flightS > P.maxFlightS ? 'long' : 'short', t: tTo, flightS };
       // 滯空「太久」常常是慢動作影片沒有設定倍率：量一下這一段的重力，之後用來提示
       if (rj.reason === 'long' && b - a - 1 >= 5) {
-        const ts = [], ys = []; for (let k = a + 1; k <= b - 1; k++) if (!gapMask[k]) { ts.push(t[k]); ys.push(comRaw[k]); }
-        const q = quadFit(ts, ys); if (q && q.a > 0 && q.r2 > 0.97) rj.gPx = 2 * q.a;
+        const gq = gravityFit(a, b); if (gq) { rj.gPx = gq.gPx; rj.gR2 = gq.r2; }
       }
       rejected.push(rj); continue;
     }
@@ -341,7 +419,9 @@ export function analyzeJumps(frames, opts = {}) {
     const hipRiseM = Number.isFinite(hipStand) ? (hipStand - hipMin) * mPerPx : NaN;
     if (kind === 'jump' && !(heightTrajM >= P.minHipRiseShare * heightFlight - 0.01)) { rejected.push({ reason: 'no_rise', t: tTo, flightS, gPx: fit && fit.a > 0 && fit.r2 > 0.97 ? 2 * fit.a : NaN }); continue; }
     // 落地姿勢
-    const legTo = leg[a], legLand = leg[Math.min(n - 1, b + 1)];
+    // 比的是「剛離地」和「快落地」這兩個還在空中的時刻：腳一踩平，髖到踝的距離就會變（腳尖朝下時踝比較高），
+    // 拿落地後的第一格來比，量到的是腳踩平了沒有，不是腿彎了沒有
+    const legTo = leg[a], legLand = leg[b];
     const legStand = pct(Array.from(leg), 0.9);
     const bent = (legTo - legLand) / legStand;
     if (bent > P.bentLandingFrac) notes.push('bent_landing');
@@ -349,13 +429,13 @@ export function analyzeJumps(frames, opts = {}) {
     const landingDepthFrac = Number.isFinite(legMinAfter) ? 1 - legMinAfter / legStand : NaN;
 
     const rec = {
-      kind, index, iTakeoff: a, iLanding: b + 1, auto, manual,
+      kind, index, iTakeoff: manTo ? o.iTakeoff : auto.iTakeoff, iLanding: manLand ? o.iLanding : auto.iLanding, auto, manual,
       tTakeoff: tTo, tLanding: tLand, flightS, heightM: heightFlight, heightErrM, vTakeoff: (G * flightS) / 2,
       tApex: apexT, heightTrajM, hipRiseM, cm,
       contactS: chained ? tTo - prevLanding : null,
       rsi: chained && tTo - prevLanding > 0.03 ? heightFlight / (tTo - prevLanding) : null,
       afterDrop: chained && prevKind === 'drop',
-      gPx: fit && fit.a > 0 ? 2 * fit.a : NaN, gR2: fit ? fit.r2 : NaN,
+      gPx: fit && fit.a > 0 ? 2 * fit.a : NaN, gR2: fit ? fit.r2 : NaN, gAlt: (b - a - 1 >= 5 ? gravityFit(a, b)?.gPx : NaN) ?? NaN,
       groundPx: { before: gB, after: gA },
       bentLandingFrac: bent, landingDepthFrac, levelChange: lvl, dropHeightM: kind === 'jump' ? null : (gA - gB) * mPerPx, notes,
     };
@@ -366,6 +446,13 @@ export function analyzeJumps(frames, opts = {}) {
   // --- 重力檢查（影片速度有沒有設對）---
   let gs = jumps.filter(j => Number.isFinite(j.gPx) && j.gR2 > 0.9).map(j => j.gPx);
   if (!gs.length) gs = rejected.filter(r => Number.isFinite(r.gPx)).map(r => r.gPx);
+  // 軀幹中點配不好（擺臂、收腿）時就沒有東西可以檢查，倍率只設對一半的慢動作影片會直接過關（實拍：8 倍的檔用 4 倍算，
+  // 得到 48.8 cm 而且標成可信）。這時改看多點配出來的值：它在實拍上偏大 1.3–2 倍，所以只在「連偏大的值都明顯太小」時採用，
+  // 也就是只用來抓「影片比設定的還慢」，不用來判斷太快。
+  if (!gs.length) {
+    const alt = [...jumps, ...others].map(j => j.gAlt).filter(Number.isFinite);
+    if (alt.length && median(alt) / gPxExp < P.gravityOkRange[0]) gs = alt;
+  }
   let gravity = { known: false };
   if (gs.length) {
     const gPx = median(gs), ratio = gPx / gPxExp;

@@ -78,7 +78,9 @@ function createJumpPlayer(root, { raw, videoUrl, getRes }) {
     }
     // 地面線：這一跳起跳前（落地後）腳站的高度
     if (j?.groundPx) {
-      const gy = (i < j.iLanding ? j.groundPx.before : j.groundPx.after) * s;
+      // 鏡頭的位移扣掉之後才量得到地面；畫回原影片上時要把這一格的位移加回來
+      const camDy = getRes()?.camera?.offsets?.[i]?.[1] ?? 0;
+      const gy = ((i < j.iLanding ? j.groundPx.before : j.groundPx.after) + camDy) * s;
       ctx.strokeStyle = colors.mark; ctx.globalAlpha = 0.8; ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]);
       ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(cw, gy); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
     }
@@ -156,7 +158,7 @@ function createJumpPlayer(root, { raw, videoUrl, getRes }) {
 }
 
 // ---------- 結果頁 ----------
-export function createJumpView({ raw, videoUrl = null, demo = false, getDownloads = () => null }) {
+export function createJumpView({ raw, videoUrl = null, demo = false, getDownloads = () => null, recordingFile = null }) {
   const st = { res: null, overrides: new Map(), timeFactor: 1, sel: null, chart: null };
   const player = createJumpPlayer($('#jp-player'), { raw, videoUrl, getRes: () => st.res });
 
@@ -275,6 +277,8 @@ export function createJumpView({ raw, videoUrl = null, demo = false, getDownload
     if (!res.ok) return;
     const add = (k, v) => kv.append(h('dt', { text: k }), h('dd', { text: v }));
     const q = res.quality;
+    const rc = res.recording;
+    if (rc) add('來源', `這裡錄的影片：相機 ${rc.camFps ? fx(rc.camFps, 0) : '?'} 格／秒、${rc.width}×${rc.height}，錄了 ${fx(rc.seconds, 1)} 秒${rc.mime ? `（${rc.mime.split(';')[0]}）` : ''}`);
     add('分析幀率', `${fx(q.fps, 1)} fps（真實時間）${q.declaredSlow !== 1 ? `，影片速度 ${q.declaredSlow} 倍已換算` : ''}`);
     add('影格', `${q.frames} 格，${(q.posePct * 100).toFixed(0)}% 抓到人`);
     add('離地門檻', `${fx(q.thrPx, 1)} 像素（約 ${cm(q.thrPx * res.jump.scale.mPerPx)} cm）`);
@@ -303,6 +307,11 @@ export function createJumpView({ raw, videoUrl = null, demo = false, getDownload
         setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       } catch (e) { if (e?.code !== 'declined') showText('沒有存成檔案，請複製下面的文字貼到試算表。'); }
     };
+    // 這裡錄的影片只在記憶體裡：想留著就要自己存
+    const vbtn = $('#jp-btn-video');
+    const canSave = !!(recordingFile && videoUrl) && !window.claude?.use;
+    vbtn.hidden = !canSave;
+    if (canSave) { vbtn.href = videoUrl; vbtn.download = recordingFile.name; }
     $('#jp-btn-csv-show').onclick = () => { csvBox.hidden = !csvBox.hidden; if (!csvBox.hidden) { csvBox.focus(); csvBox.select(); } };
     $('#jp-btn-summary').onclick = async () => {
       sumBox.hidden = false; sumMsg.hidden = false;

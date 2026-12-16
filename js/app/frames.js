@@ -27,7 +27,12 @@ export function loadVideo(src, { timeout = 25000 } = {}) {
       if (err) { v.removeAttribute('src'); try { v.load(); } catch { /* 忽略 */ } reject(new Error(err)); }
       else resolve(v);
     };
-    const ok = () => { if (!v.videoWidth || !v.videoHeight) finish(MSG_DECODE); else finish(null); };
+    const ok = () => {
+      if (!v.videoWidth || !v.videoHeight) { finish(MSG_DECODE); return; }
+      if (Number.isFinite(v.duration) && v.duration > 0) { finish(null); return; }
+      // 瀏覽器自己錄的影片（MediaRecorder）常常沒有寫長度：先把長度找出來，後面逐格取畫面才知道要走到哪裡
+      fixDuration(v).then((good) => finish(good ? null : '這支影片沒有長度資訊，沒辦法逐格分析。請用手機內建相機重新錄一次。'));
+    };
     const timer = setTimeout(() => { if (v.readyState >= 1 && v.videoWidth) finish(null); else finish('影片載入太久沒有回應。請確認檔案完整，或換一支影片再試。'); }, timeout);
     v.addEventListener('error', () => finish(MSG_DECODE), { once: true });
     v.addEventListener('loadeddata', ok, { once: true });
@@ -41,6 +46,20 @@ export function loadVideo(src, { timeout = 25000 } = {}) {
     v.src = src;
     v.load();
   });
+}
+
+/** 長度是 Infinity 的影片：跳到很後面，瀏覽器掃到檔尾就會算出真正的長度；再跳回開頭。 */
+function fixDuration(v, timeout = 10000) {
+  const good = () => Number.isFinite(v.duration) && v.duration > 0;
+  if (good()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = (r) => { if (done) return; done = true; clearTimeout(to); for (const ev of ['durationchange', 'timeupdate', 'seeked']) v.removeEventListener(ev, on); resolve(r); };
+    const on = () => { if (good()) fin(true); };
+    const to = setTimeout(() => fin(good()), timeout);
+    for (const ev of ['durationchange', 'timeupdate', 'seeked']) v.addEventListener(ev, on);
+    try { v.currentTime = 1e101; } catch { fin(false); }
+  }).then(async (r) => { if (r) await seekFrame(v, 0, { frameDur: 1 }); return r; });
 }
 
 /**
@@ -86,27 +105,42 @@ function seekTo(video, t) { return seekFrame(video, t, { frameDur: 1 }).then(r =
  */
 export async function estimateFps(video, { sampleSec = 0.8 } = {}) {
   if (!hasRVFC) return null;
-  const times = [];
-  const startAt = Math.min(Math.max(0, video.duration * 0.1), Math.max(0, video.duration - sampleSec - 0.1));
-  await seekTo(video, startAt);
-  let stop = false;
-  const onFrame = (_n, meta) => { times.push(meta.mediaTime); if (!stop) video.requestVideoFrameCallback(onFrame); };
-  video.requestVideoFrameCallback(onFrame);
-  const rate = video.playbackRate;
-  try {
-    video.playbackRate = 0.5; // 放慢一點，減少掉格
-    await video.play();
-    await new Promise(r => setTimeout(r, sampleSec * 2 * 1000));
-  } catch { /* 自動播放被擋就放棄估計 */ }
-  stop = true;
-  video.pause();
-  video.playbackRate = rate;
-  const deltas = [];
-  for (let i = 1; i < times.length; i++) { const d = times[i] - times[i - 1]; if (d > 1e-4) deltas.push(d); }
-  if (deltas.length < 5) return null;
-  deltas.sort((a, b) => a - b);
-  // 取偏小的分位數：掉格會讓間隔變成 2 倍、3 倍，最小的那群才是真正的格距
-  const d = deltas[Math.floor(deltas.length * 0.25)];
+  const rate0 = video.playbackRate;
+  // 用 rate 倍速播 wallMs 毫秒，回傳量到的格距（秒）；量不到回傳 null
+  const measure = async (rate, wallMs) => {
+    const times = [];
+    const media = (wallMs / 1000) * rate;
+    const startAt = Math.min(Math.max(0, video.duration * 0.1), Math.max(0, video.duration - media - 0.1));
+    await seekTo(video, startAt);
+    let stop = false;
+    const onFrame = (_n, meta) => { times.push(meta.mediaTime); if (!stop) video.requestVideoFrameCallback(onFrame); };
+    video.requestVideoFrameCallback(onFrame);
+    try {
+      video.playbackRate = rate; // 放慢一點，減少掉格
+      await video.play();
+      await new Promise(r => setTimeout(r, wallMs));
+    } catch { /* 自動播放被擋，或這個瀏覽器不能放這麼慢：放棄這一次 */ }
+    stop = true;
+    video.pause();
+    const deltas = [];
+    for (let i = 1; i < times.length; i++) { const d = times[i] - times[i - 1]; if (d > 1e-4) deltas.push(d); }
+    if (deltas.length < 5) return null;
+    deltas.sort((x, y) => x - y);
+    // 取偏小的分位數：掉格會讓間隔變成 2 倍、3 倍，最小的那群才是真正的格距
+    return deltas[Math.floor(deltas.length * 0.25)];
+  };
+  let d = await measure(0.5, sampleSec * 2 * 1000);
+  // 高幀率影片（慢動作原檔）：每秒要呈現的格數超過螢幕更新率時，只看得到一部分的格，240 fps 會被量成 120。
+  // 量到的「幀率 × 播放速度」接近螢幕更新率就放更慢再量一次，格距比較小（幀率比較高）就採用它。
+  let prev = 0.5;
+  for (const rate of [0.2, 0.1, 0.0625]) {
+    if (!(d > 0) || prev / d <= 45) break; // 每秒呈現的格數還遠低於螢幕更新率：量到的就是真的
+    const d2 = await measure(rate, 1400);
+    prev = rate;
+    if (d2 > 0 && d2 < d * 0.9) d = d2; else break;
+  }
+  try { video.playbackRate = rate0; } catch { /* 忽略 */ }
+  if (!(d > 0)) return null;
   const fps = 1 / d;
   const common = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 100, 120, 240];
   // 取最接近的常見幀率（差 4% 以內才算）。不能取「第一個符合的」：30 會被當成 29.97
@@ -127,7 +161,9 @@ async function playFrames(video, o, callback) {
   const minGap = 0.6 / fps;
   const rate0 = video.playbackRate;
   // 放慢到每格至少隔約 50 毫秒，暫停才來得及落在下一格之前
-  video.playbackRate = Math.min(1, Math.max(0.25, 20 / fps));
+  // 高幀率的慢動作原檔（120、240 fps）要放得更慢才不會漏格；瀏覽器不接受這麼慢的速度時退回 0.25
+  const MIN_RATE = 0.0625;
+  try { video.playbackRate = Math.min(1, Math.max(MIN_RATE, 20 / fps)); } catch { video.playbackRate = Math.min(1, Math.max(0.25, 20 / fps)); }
   const next = () => new Promise((resolve) => {
     let h = 0, to = 0, done = false;
     const fin = (v) => {
@@ -167,8 +203,8 @@ async function playFrames(video, o, callback) {
       const missed = Math.round((r.t - lastT) * fps) - 1;
       if (index > 0 && missed > 0) {
         stats.dropped += missed; // 暫停慢了一步，中間的格沒拿到（或影片本身在這裡沒有畫面）
-        // 漏格了就再放慢一點，給暫停多一點時間（慢的手機）。最慢到 0.25 倍
-        if (video.playbackRate > 0.25) { video.playbackRate = Math.max(0.25, video.playbackRate * 0.6); stats.slowed = (stats.slowed || 0) + 1; }
+        // 漏格了就再放慢一點，給暫停多一點時間（慢的手機）。最慢到 MIN_RATE
+        if (video.playbackRate > MIN_RATE) { try { video.playbackRate = Math.max(MIN_RATE, video.playbackRate * 0.6); stats.slowed = (stats.slowed || 0) + 1; } catch { /* 不能再慢了 */ } }
       }
       lastT = r.t; index++; stats.played++;
       o.onProgress?.(Math.min(1, (r.k + 1) / total), stats);

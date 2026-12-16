@@ -173,12 +173,13 @@ export async function run(prep, init, settings, hooks = {}) {
   const frames = [], samples = [], cam = [];
   // 鏡頭有沒有在動：挑幾塊人和槓鈴不會經過的背景，逐格量它們的位移
   let monitor = null;
-  if (!jump) try {
+  try {
     const s0 = prep.samples[init ? init.sampleIndex : 0];
     const exclude = [];
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const sp of prep.samples) if (sp.lm) for (const q of sp.lm) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
-    if (Number.isFinite(x0)) { const m = (y1 - y0) * 0.12; exclude.push({ x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m }); }
+    // 跳起來的時候人會往上超出抽樣時看到的範圍：垂直跳把頭頂上方半個身高也排除
+    if (Number.isFinite(x0)) { const m = (y1 - y0) * (jump ? 0.2 : 0.12); exclude.push({ x0: x0 - m, y0: y0 - m - (jump ? (y1 - y0) * 0.5 : 0), x1: x1 + m, y1: y1 + m }); }
     if (init) { const rr = (init.ellipse ? Math.max(init.ellipse.a, init.ellipse.b) : init.r) * 1.4; exclude.push({ x0: init.cx - rr, y0: Number.isFinite(y0) ? Math.min(y0, init.cy - rr) : 0, x1: init.cx + rr, y1: Number.isFinite(y1) ? Math.max(y1, init.cy + rr) : H }); }
     monitor = createCameraMonitor(s0.gray, W, H, { exclude });
     if (monitor.patches.length < 2) monitor = null;

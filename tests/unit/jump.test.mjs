@@ -256,3 +256,105 @@ test('整理：沒有跳躍、沒有姿勢模型時給清楚的說明', () => {
   assert.equal(none.ok, false);
   assert.match(none.error, /姿勢模型/);
 });
+
+// ---------- App 自己錄的影片 ----------
+test('錄影：30 fps 的錄影提醒是相機給的幀率不夠，並指向手機內建的慢動作；一般影片則提到可以改用錄影', () => {
+  const s = makeJumpFrames({ fps: 30, jumps: [{ at: 1, height: 0.4 }] });
+  const raw = { frames: s.frames, width: 720, height: 1280, slow: 1, settings: { exercise: 'cmj', heightM: s.heightM } };
+  const rec = computeJumpResults({ ...raw, recording: { recorded: true, camFps: 30, width: 1280, height: 720, seconds: 8 } });
+  const p = rec.problems.find(x => x.id === 'fps_low');
+  assert.match(p.text, /這次錄到的影片實際是每秒 30 格/);
+  assert.match(p.text, /內建相機的慢動作模式/);
+  assert.equal(rec.recording.camFps, 30);
+  const file = computeJumpResults(raw).problems.find(x => x.id === 'fps_low');
+  assert.match(file.text, /開相機錄垂直跳/);
+  // 60 fps 錄到的就不提醒
+  const s60 = makeJumpFrames({ fps: 60, jumps: [{ at: 1, height: 0.4 }] });
+  const r60 = computeJumpResults({ frames: s60.frames, width: 720, height: 1280, slow: 1, settings: { heightM: s60.heightM }, recording: { recorded: true, camFps: 60 } });
+  assert.equal(r60.problems.some(x => x.id === 'fps_low'), false);
+});
+
+test('錄影：時間和重力對不上時不給「改用慢動作幾倍重算」（錄影沒有倍率可以選錯），改成請使用者重錄', () => {
+  const s = makeJumpFrames({ fps: 240, timeScale: 8, jumps: [{ at: 1, height: 0.35 }] });
+  const res = computeJumpResults({ frames: s.frames, width: 720, height: 1280, slow: 1, settings: { heightM: SYNTH_STATURE }, recording: { recorded: true, camFps: 30 } });
+  const p = res.problems.find(x => x.id === 'time_scale');
+  assert.ok(p);
+  assert.equal(p.action, undefined);
+  assert.match(p.text, /重錄/);
+});
+
+test('錄影格式：照優先順序挑第一個錄得出來的；都不行就交給瀏覽器決定', async () => {
+  const { pickMime } = await import('../../js/app/jump-record.js');
+  assert.equal(pickMime(() => true), 'video/mp4;codecs=avc1.640028');
+  assert.equal(pickMime(t => t.startsWith('video/webm')), 'video/webm;codecs=h264');
+  assert.equal(pickMime(t => t === 'video/webm'), 'video/webm');
+  assert.equal(pickMime(() => false), '');
+  assert.equal(pickMime(() => { throw new Error('x'); }), '');
+});
+
+// ---------- 畫面慢慢飄（手持、踮腳時腳尖點浮起）----------
+// 實拍 240 fps 的片段裡量到的狀況：起跳前整個畫面往上飄了幾公分，腳「高於地面」卻還沒離地。
+const withDrift = (s, drift) => s.frames.map(f => ({ ...f, lm: f.lm.map(q => [q[0], q[1] + drift(f.t), q[2], q[3]]) }));
+const bodyPx = s => s.frames[0].lm[27][1] - s.frames[0].lm[0][1];
+
+for (const fps of [30, 60, 240]) {
+  test(`畫面飄移：起跳前 0.6 秒往上飄 4% 身高、落地後再飄 5%，${fps} fps 的高度仍在 2 cm 內（只看腳比地面高多少會算成兩倍多）`, () => {
+    const s = makeJumpFrames({ fps, noisePx: 1, seed: 7, duration: 4, jumps: [{ at: 1.2, height: 0.35 }] });
+    const tr = s.truth[0], H = bodyPx(s);
+    const drift = t => -H * (0.04 * Math.min(1, Math.max(0, (t - (tr.tTakeoff - 0.6)) / 0.6)) + 0.05 * Math.min(1, Math.max(0, (t - tr.tLanding - 0.2) / 1.0)));
+    const r = analyzeJumps(withDrift(s, drift), { heightM: s.heightM });
+    assert.equal(r.jumps.length, 1, '同一跳只列一次');
+    assert.ok(Math.abs(r.jumps[0].heightM - tr.heightM) < 0.02, `${(r.jumps[0].heightM * 100).toFixed(1)} cm`);
+    assert.ok(Math.abs(r.jumps[0].tTakeoff - tr.tTakeoff) < 0.02, `離地差 ${((r.jumps[0].tTakeoff - tr.tTakeoff) * 1000).toFixed(0)} ms`);
+  });
+}
+
+test('整段都在晃（上下各 1% 身高、每秒一次）：30 fps 的離地門檻不會被「真的在動」撐大，高度在 3 cm 內', () => {
+  const s = makeJumpFrames({ fps: 30, noisePx: 1, seed: 11, duration: 4, jumps: [{ at: 1.3, height: 0.35 }] });
+  const H = bodyPx(s);
+  const fr = withDrift(s, t => 0.01 * H * Math.sin(2 * Math.PI * t));
+  const r = analyzeJumps(fr, { heightM: s.heightM });
+  assert.ok(r.quality.thrPx <= 0.012 * r.scale.bodyHpx * 1.5, `門檻 ${r.quality.thrPx.toFixed(1)} px，下限 ${(0.012 * r.scale.bodyHpx).toFixed(1)} px`);
+  assert.equal(r.jumps.length, 1);
+  assert.ok(Math.abs(r.jumps[0].heightM - s.truth[0].heightM) < 0.03, `${(r.jumps[0].heightM * 100).toFixed(1)} cm`);
+});
+
+test('鏡頭位移量得到時從關節點扣掉，並提醒；可信度最多到「中」。量不準時標成不可靠', () => {
+  const s = makeJumpFrames({ fps: 60, noisePx: 1, seed: 5, duration: 4, jumps: [{ at: 1.2, height: 0.35 }] });
+  const tr = s.truth[0], H = bodyPx(s);
+  const drift = t => -0.12 * H * Math.min(1, Math.max(0, (t - 0.4) / 2.5)); // 整段慢慢飄 12% 身高
+  const frames = withDrift(s, drift);
+  const base = { frames, width: 720, height: 1280, slow: 1, settings: { exercise: 'cmj', heightM: s.heightM } };
+  const good = computeJumpResults({ ...base, cam: frames.map(f => ({ t: f.t, dx: 0, dy: drift(f.t), n: 6, spread: 0.3 })) });
+  assert.equal(good.camera.compensated, true);
+  assert.equal(good.jumps.length, 1);
+  assert.ok(Math.abs(good.jumps[0].heightM - tr.heightM) < 0.015, `${(good.jumps[0].heightM * 100).toFixed(1)} cm`);
+  const p = good.problems.find(x => x.id === 'camera_moving');
+  assert.equal(p.level, 'warn');
+  assert.notEqual(good.jumps[0].confidence, 'high');
+  assert.equal(good.camera.offsets.length, frames.length);
+  // 背景各處的位移不一致（spread 大）：不能拿來扣
+  const bad = computeJumpResults({ ...base, cam: frames.map(f => ({ t: f.t, dx: 0, dy: drift(f.t), n: 6, spread: 40 })) });
+  assert.equal(bad.camera.compensated, false);
+  assert.equal(bad.problems.find(x => x.id === 'camera_moving').level, 'bad');
+  for (const j of bad.jumps) assert.equal(j.confidence, 'low');
+  // 鏡頭沒動：不提醒
+  const still = computeJumpResults({ frames: s.frames, width: 720, height: 1280, slow: 1, settings: { heightM: s.heightM }, cam: s.frames.map(f => ({ t: f.t, dx: 0.2, dy: -0.3, n: 6, spread: 0.3 })) });
+  assert.equal(still.problems.some(x => x.id === 'camera_moving'), false);
+});
+
+test('手動修正和顯示的格數一致：240 fps 把落地格往後一格高度變大、往前一格變小；離地格往前一格變大、往後一格變小', () => {
+  const s = makeJumpFrames({ fps: 240, noisePx: 1.5, seed: 21, jumps: [{ at: 1, height: 0.35 }] });
+  const base = analyzeJumps(s.frames, { heightM: s.heightM }).jumps[0];
+  assert.equal(base.manual, false);
+  // 顯示的格數要包住估計的時刻
+  assert.ok(s.frames[base.iTakeoff - 1].t <= base.tTakeoff && base.tTakeoff < s.frames[base.iTakeoff].t);
+  assert.ok(s.frames[base.iLanding - 1].t < base.tLanding && base.tLanding <= s.frames[base.iLanding].t);
+  const withO = (dTo, dLand) => analyzeJumps(s.frames, { heightM: s.heightM, overrides: [{ index: 1, iTakeoff: base.iTakeoff + dTo, iLanding: base.iLanding + dLand }] }).jumps[0];
+  assert.ok(withO(0, 1).heightM > base.heightM);
+  assert.ok(withO(0, -1).heightM < base.heightM);
+  assert.ok(withO(-1, 0).heightM > base.heightM);
+  assert.ok(withO(1, 0).heightM < base.heightM);
+  assert.equal(withO(0, 1).tTakeoff, base.tTakeoff, '沒改的那一邊不動');
+  assert.equal(withO(0, 0).manual, false, '指定回自動的格數就是自動');
+});
