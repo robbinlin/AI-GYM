@@ -28,20 +28,27 @@
       <button type="button" class="btn" data-sport-btn="lift" aria-pressed="true">重量訓練</button>
       <button type="button" class="btn" data-sport-btn="tennis" aria-pressed="false">網球</button>
       <button type="button" class="btn" data-sport-btn="volleyball" aria-pressed="false">排球</button>
+      <button type="button" class="btn" data-sport-btn="badminton" aria-pressed="false">羽球</button>
     </div>
     <div class="hero">
       <h1 data-sport="lift">用手機拍一段深蹲，<wbr>同時看<em>槓鈴速度</em>和<em>身體姿勢</em></h1>
       <h1 data-sport="tennis" hidden>用手機拍一段網球，<wbr>看<em>自己的動作</em>和<em>矯正版</em>疊在一起</h1>
       <h1 data-sport="volleyball" hidden>用固定機位拍一段排球，<wbr>看整個回合的<em>3D 重播</em>和<em>數據</em></h1>
+      <h1 data-sport="badminton" hidden>邊看比賽邊標記，<wbr>每一拍點三下，自動算出<em>戰術統計</em>和<em>3D 重播</em></h1>
       <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。</p>
       <div class="actions">
-        <label class="btn primary" for="file-input">選擇或拍攝影片</label>
+        <label class="btn primary" for="file-input" data-sport-hide="badminton">選擇或拍攝影片</label>
         <input type="file" id="file-input" accept="video/*" class="visually-hidden">
         <button type="button" class="btn" id="btn-live" data-sport="lift">即時深蹲回饋（開相機）</button>
         <button type="button" class="btn" id="btn-jump-rec" hidden>開相機錄垂直跳</button>
         <button type="button" class="btn" id="btn-demo">先看示範（模擬資料）</button>
         <label class="btn ghost" for="vb-import" data-sport="volleyball" hidden>載入分析檔（JSON）</label>
         <input type="file" id="vb-import" accept=".json,application/json" class="visually-hidden">
+        <label class="btn primary" for="bm-video-input" data-sport="badminton" hidden>選擇比賽影片</label>
+        <input type="file" id="bm-video-input" accept="video/*" class="visually-hidden">
+        <button type="button" class="btn" id="bm-btn-novideo" data-sport="badminton" hidden>不用影片，直接記錄</button>
+        <label class="btn ghost" for="bm-import" data-sport="badminton" hidden>載入紀錄檔（JSON）</label>
+        <input type="file" id="bm-import" accept=".json,application/json" class="visually-hidden">
       </div>
       <p class="err" id="home-error" role="alert" hidden></p>
     </div>
@@ -184,6 +191,34 @@
         <li><b>光線充足、球網和場線清楚。</b>開始分析前要在畫面上點出球場的角和線。</li>
       </ol>
     </details>
+
+    <section class="card" id="bm-saved-card" data-sport="badminton" hidden>
+      <div class="card-head"><h2>這台裝置上的比賽</h2><span class="sub" id="bm-saved-sub"></span></div>
+      <div id="bm-saved"></div>
+      <p class="fine">紀錄只存在這台裝置的瀏覽器裡。換裝置或清除瀏覽器資料前，請先匯出 JSON。</p>
+    </section>
+
+    <details class="card guide" data-sport="badminton" hidden>
+      <summary><h2>怎麼標記最快</h2></summary>
+      <ol>
+        <li><b>一拍三下。</b>擊球的那一刻按「擊球」，接著點球種、點落點。擊球者、起點、方向、主動性、隊形都會自動帶好。</li>
+        <li><b>落點可以先不填。</b>除了最後一拍，下一拍的起點會自動當成上一拍的落點。</li>
+        <li><b>出界或掛網直接結束。</b>點了出界或掛網，就會跳出結束回合，得分方與結局已經幫你選好。</li>
+        <li><b>雙打的中間球一律標中路。</b>球落在兩人中間時選 2、5、8 區，結合部的統計才準。</li>
+        <li><b>用電腦更快。</b>鍵盤 H 擊球、字母選球種、數字選落點；標記畫面下方有完整的快捷鍵表。</li>
+      </ol>
+    </details>
+
+    <div class="card plain" data-sport="badminton" hidden>
+      <h2>羽球標記能做什麼</h2>
+      <ul class="feature-list">
+        <li><b>單打與雙打</b>：比分、發球方、發球者與站位、接發者全部自動推進，不用手算。</li>
+        <li><b>兩張表</b>：回合總表與逐拍明細表，欄位代碼可以直接貼進試算表。</li>
+        <li><b>戰術統計</b>：發接發勝率、關鍵分、多拍後的失誤、重殺得分率、助攻率、落點九宮格、被針對指標。</li>
+        <li><b>3D 重播</b>：依標記重建每一回合的球路與站位，可以和影片同步看。</li>
+      </ul>
+      <p class="fine">影片只在這台裝置的瀏覽器裡播放，不會上傳。統計來自人工標記；3D 重播是依標記重建的示意，不是量測到的軌跡。</p>
+    </div>
 
     <details class="card guide" data-sport="lift">
       <summary><h2>怎麼拍，結果才準</h2></summary>
@@ -749,6 +784,122 @@
       <summary><h2>分析資訊與準確度說明</h2></summary>
       <div id="vb-info"></div>
     </details>
+  </section>
+
+  <!-- 羽球：比賽設定 -->
+  <section id="view-bm-setup" class="view" hidden>
+    <div class="bm-nav" data-bm-nav></div>
+    <div class="card">
+      <div class="card-head"><h2 id="bm-setup-title">新比賽</h2><span class="sub" id="bm-setup-sub"></span></div>
+      <div id="bm-setup-host"></div>
+    </div>
+  </section>
+
+  <!-- 羽球：標記畫面 -->
+  <section id="view-bm-tag" class="view" hidden>
+    <div class="bm-nav" data-bm-nav></div>
+    <div id="bm-tag-notes"></div>
+    <div class="bm-scorebar card" id="bm-scorebar" aria-live="polite"></div>
+    <div class="bm-tag-grid">
+      <div class="bm-tag-left">
+        <div class="card bm-video-card" id="bm-video-card" hidden>
+          <div class="stage bm-stage" id="bm-video-stage"><video id="bm-video" class="stage-video" playsinline muted preload="auto"></video></div>
+          <div class="transport">
+            <button type="button" class="btn small primary" id="bm-vplay">播放</button>
+            <div class="bm-vseek"><input type="range" id="bm-vseek" min="0" max="1" step="0.01" value="0" aria-label="影片時間"><div class="bm-vmarks" id="bm-vmarks" aria-hidden="true"></div></div>
+            <span class="mono clock" id="bm-vclock"></span>
+          </div>
+          <div class="transport wrap">
+            <div class="seg" role="group" aria-label="播放速度" id="bm-vspeed">
+              <button type="button" class="btn small" data-rate="0.25">0.25×</button>
+              <button type="button" class="btn small" data-rate="0.5">0.5×</button>
+              <button type="button" class="btn small on" data-rate="1">1×</button>
+              <button type="button" class="btn small" data-rate="1.5">1.5×</button>
+              <button type="button" class="btn small" data-rate="2">2×</button>
+            </div>
+            <div class="seg">
+              <button type="button" class="btn small" id="bm-vback3" aria-label="後退 3 秒">↺ 3 秒</button>
+              <button type="button" class="btn small" id="bm-vprev" aria-label="上一格">◀ 一格</button>
+              <button type="button" class="btn small" id="bm-vnext" aria-label="下一格">一格 ▶</button>
+            </div>
+          </div>
+          <p class="fine">影片只在這台裝置上播放，不會上傳。</p>
+        </div>
+        <div class="card bm-reattach" id="bm-reattach" hidden>
+          <p id="bm-reattach-msg"></p>
+          <div class="actions"><label class="btn small" for="bm-video-reattach">選擇影片</label><input type="file" id="bm-video-reattach" accept="video/*" class="visually-hidden"></div>
+        </div>
+        <div class="card bm-list-card">
+          <div class="card-head"><h2>回合列表</h2><span class="sub" id="bm-list-sub"></span></div>
+          <div id="bm-rally-list"></div>
+        </div>
+      </div>
+      <div class="bm-tag-right">
+        <div class="card bm-panel" id="bm-tag-panel"></div>
+        <p class="bm-status" id="bm-status" role="status" aria-live="polite"></p>
+        <details class="card bm-keys" id="bm-keys">
+          <summary><h2>鍵盤快捷鍵</h2></summary>
+          <div id="bm-keys-table"></div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- 羽球：分析 -->
+  <section id="view-bm-analysis" class="view" hidden>
+    <div class="bm-nav" data-bm-nav></div>
+    <div id="bm-analysis-host" class="bm-analysis"></div>
+    <aside class="card bm-drill" id="bm-drill" tabindex="-1" hidden aria-label="對應的回合"></aside>
+  </section>
+
+  <!-- 羽球：回合重播 -->
+  <section id="view-bm-replay" class="view" hidden>
+    <header class="tn-head">
+      <button type="button" class="btn small ghost" id="bm-rp-back">← 回上一頁</button>
+      <p class="eyebrow" id="bm-rp-eyebrow"></p>
+      <h1 id="bm-rp-title">回合重播</h1>
+      <p class="bm-caption" id="bm-rp-caption">這是依標記重建的示意重播：球員位置取區域中心、球的弧線依球種推估，不是量測到的軌跡。</p>
+    </header>
+    <div class="bm-rp-grid">
+      <div class="card bm-rp-card">
+        <div class="bm-3d" id="bm-3d"><p class="tn-3d-msg" id="bm-rp-msg" hidden></p><span class="bm-3d-hud" id="bm-rp-label"></span></div>
+        <p class="fine" id="bm-rp-2d-note" hidden>這個瀏覽器不能顯示 3D（沒有 WebGL），改用俯視的 2D 動畫；球的高度用大小表示。</p>
+        <div class="seg bm-rp-presets" role="group" aria-label="視角" id="bm-rp-presets">
+          <button type="button" class="btn small" data-preset="us">我方後場</button>
+          <button type="button" class="btn small" data-preset="side">側面</button>
+          <button type="button" class="btn small" data-preset="top">俯視</button>
+          <button type="button" class="btn small" data-preset="opp">對方後場</button>
+          <span class="chip on" id="bm-rp-orbit" hidden>自由旋轉中</span>
+        </div>
+        <p class="fine" id="bm-rp-drag-note">拖曳畫面可以自由旋轉，滾輪或兩指可以縮放。</p>
+      </div>
+      <div class="card bm-rp-video-card" id="bm-rp-video-card" hidden>
+        <div class="stage bm-stage"><video id="bm-replay-video" class="stage-video" playsinline muted preload="auto"></video></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="transport">
+        <button type="button" class="btn small primary" id="bm-rp-play">播放</button>
+        <input type="range" id="bm-rp-seek" min="0" max="1" step="0.01" value="0" aria-label="重播時間軸">
+        <span class="mono clock" id="bm-rp-clock"></span>
+      </div>
+      <div class="transport wrap">
+        <div class="seg" role="group" aria-label="播放速度" id="bm-rp-speed">
+          <button type="button" class="btn small" data-rate="0.25">0.25×</button>
+          <button type="button" class="btn small on" data-rate="0.5">0.5×</button>
+          <button type="button" class="btn small" data-rate="1">1×</button>
+          <button type="button" class="btn small" data-rate="2">2×</button>
+        </div>
+        <div class="seg">
+          <button type="button" class="btn small" id="bm-rp-prev">◀ 上一拍</button>
+          <button type="button" class="btn small" id="bm-rp-next">下一拍 ▶</button>
+        </div>
+        <label class="check"><input type="checkbox" id="bm-rp-all"> 顯示整個回合的球路</label>
+        <label class="check" id="bm-rp-follow-wrap" hidden><input type="checkbox" id="bm-rp-follow"> 跟著影片</label>
+      </div>
+      <div class="chips" id="bm-rp-shots" aria-label="點一拍跳到那一拍"></div>
+      <div class="fine bm-rp-notes" id="bm-rp-notes"></div>
+    </div>
   </section>
 </main>
 
