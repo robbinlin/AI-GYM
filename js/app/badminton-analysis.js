@@ -10,6 +10,8 @@ import { ZONES, ZONE_NAME, zoneToScreen, ROW_NAME } from '../sports/badminton/zo
 import { DEFAULTS, TEAM_NAME } from '../sports/badminton/vocab.js';
 import { barChart } from './charts.js';
 import { $, h, num, pct, frac, teamName, playerShort, clock, saveFile } from './badminton-dom.js';
+import { renderSummaryCard, cardBlob, cardFileName, saveBlob, canShareFile, shareFile } from './badminton-share-card.js';
+import { exportButtonState } from './badminton-share-export.js';
 
 /** app：{ match, gotoRally(i), openReplay(i), getDownloads(), isDemo() } */
 export function createAnalysis(app) {
@@ -34,7 +36,7 @@ export function createAnalysis(app) {
     const t = h('table', { class: `bm-table ${cls}` }, h('thead', {}, h('tr', {}, ...head.map(x => h('th', {}, x)))), h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map(c => h('td', {}, c ?? '—'))))));
     return h('div', { class: 'table-wrap' }, t);
   }
-  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 匯出: 'export' };
+  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 分享: 'share', 匯出: 'export' };
   const section = (title, sub, ...kids) => h('section', { class: 'card bm-sec', id: `bm-sec-${SEC_ID[title] || 'x'}` }, h('div', { class: 'card-head' }, h('h2', {}, title), sub ? h('span', { class: 'sub' }, sub) : null), ...kids);
 
   // ---------- 回合清單（點數字之後） ----------
@@ -226,6 +228,45 @@ export function createAnalysis(app) {
       h('p', { class: 'fine' }, `只算回合進行中、主鏡頭畫面、信心高的位置（${mv.rallies} 個回合）。距離與速度是腳點在地面上的移動，經過平滑；球員被擋住或量不到的時段不算。九宮格的方向和標記畫面的球場圖一樣（對方在上）。`));
   }
 
+  // ---------- 分享：總結卡、標註影片 ----------
+  function shareSec() {
+    const m = M();
+    const out = h('div', { class: 'bm-card-out', id: 'bm-card-out' });
+    const msg = h('p', { class: 'fine', role: 'status', id: 'bm-card-msg', hidden: true });
+    async function makeCard() {
+      msg.hidden = true; out.textContent = '';
+      const canvas = renderSummaryCard(M());
+      const blob = await cardBlob(canvas);
+      const filename = cardFileName(M());
+      const file = new File([blob], filename, { type: 'image/png' });
+      if (A.cardUrl) URL.revokeObjectURL(A.cardUrl);
+      A.cardUrl = URL.createObjectURL(blob);
+      A.lastCard = { filename, width: canvas.width, height: canvas.height, size: blob.size };
+      const img = h('img', { src: A.cardUrl, alt: '總結卡預覽', class: 'bm-card-img', width: String(canvas.width), height: String(canvas.height) });
+      const dl = async () => { const r = await saveBlob(app.getDownloads, filename, blob); msg.textContent = r === 'saved' ? `已存成 ${filename}` : r === 'declined' ? '沒有存檔。' : `已下載 ${filename}（1080×1350）`; msg.hidden = false; };
+      const acts = h('div', { class: 'actions' });
+      if (canShareFile(file)) {
+        // 可以分享檔案的裝置（多半是手機）：先給「分享」，也可以存檔
+        acts.append(h('button', { type: 'button', class: 'btn primary', id: 'bm-card-share', onclick: async () => { if (!(await shareFile(file, M().meta.title || '羽球比賽總結'))) { msg.textContent = '沒有分享（取消了，或這個裝置不能分享圖片）；可以改按「下載」。'; msg.hidden = false; } } }, '分享'),
+          h('button', { type: 'button', class: 'btn', id: 'bm-card-download', onclick: dl }, '下載 PNG'));
+      } else {
+        await dl();
+        acts.append(h('button', { type: 'button', class: 'btn', id: 'bm-card-download', onclick: dl }, '再下載一次'));
+      }
+      out.append(img, acts);
+    }
+    const hasTimes = m.rallies.some(r => r.shots.some(x => Number.isFinite(x.t)));
+    const xb = exportButtonState({ hasVideo: !!app.videoUrl?.(), hasTimes });
+    const box = h('div', { class: 'bm-share' },
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'btn', id: 'bm-card-make', onclick: () => makeCard().catch((e) => { console.error(e); msg.textContent = '總結卡產生失敗。'; msg.hidden = false; }) }, '產生總結卡'),
+        h('button', { type: 'button', class: 'btn', id: 'bm-xp-open', disabled: xb.disabled ? true : null, onclick: () => app.openExport?.(null) }, '匯出標註影片')),
+      h('p', { class: 'fine' }, '總結卡是一張 1080×1350 的圖：各局比分、每位球員的擊球與球種、兩隊的球種分布、最長回合與回合數。標註影片把球種、拍數、比分與即時數據疊在比賽影片上，錄成影片檔。'),
+      xb.note ? h('p', { class: 'fine', id: 'bm-xp-note' }, xb.note) : null,
+      msg, out);
+    return section('分享', '總結卡與標註影片', box);
+  }
+
   // ---------- 匯出 ----------
   function exportSec() {
     const m = M();
@@ -285,7 +326,7 @@ export function createAnalysis(app) {
       if (st.movement && Object.keys(st.movement.players).length) host.append(moveSec(st));
       else host.append(h('div', { class: 'card' }, h('p', { class: 'fine' }, '這場只記了回合，沒有逐拍資料，所以沒有球種、方向、落點與球員的統計。')));
     }
-    host.append(exportSec());
+    host.append(shareSec(), exportSec());
     // 只記回合、或篩選後沒有回合時，有些區塊不存在：對應的「跳到」按鈕也收起來
     for (const b of host.querySelectorAll('[data-jump]')) b.hidden = !document.getElementById(`bm-sec-${b.dataset.jump}`);
     renderDrill();

@@ -826,6 +826,13 @@
             </div>
           </div>
           <p class="fine">影片只在這台裝置上播放，不會上傳。</p>
+          <div class="bm-share-row">
+            <label class="check"><input type="checkbox" id="bm-share-ov" checked> 顯示標註</label>
+            <span class="bm-share-near" id="bm-share-near" hidden></span>
+            <button type="button" class="btn small" id="bm-share-export">匯出標註影片</button>
+          </div>
+          <p class="fine bm-share-note" id="bm-share-note" hidden></p>
+          <details class="bm-live" id="bm-live" open><summary>即時數據<span class="sub">跟著影片時間</span></summary><div id="bm-live-host"></div></details>
         </div>
         <div class="card bm-reattach" id="bm-reattach" hidden>
           <p id="bm-reattach-msg"></p>
@@ -927,6 +934,12 @@
             <span class="fine" id="bma-rv-hitter" role="status"></span>
           </div>
           <div class="chart-legend" id="bma-rv-legend"></div>
+          <div class="bm-share-row">
+            <label class="check"><input type="checkbox" id="bma-rv-share-ov" checked> 顯示標註</label>
+            <button type="button" class="btn small" id="bma-rv-export">匯出標註影片</button>
+          </div>
+          <p class="fine bm-share-note" id="bma-rv-share-note" hidden></p>
+          <details class="bm-live" id="bma-live" open><summary>即時數據<span class="sub">跟著影片時間</span></summary><div id="bma-live-host"></div></details>
         </div>
         <div class="card" id="bma-rv-report-card">
           <div class="card-head"><h2>分析摘要</h2><span class="sub" id="bma-rv-report-sub"></span></div>

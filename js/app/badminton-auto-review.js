@@ -1,9 +1,11 @@
 // 自動分析的檢查畫面（規格 11.7 第 6 項）：回合列表（時間、拍數、得分方、信心顏色、問題）、點回合跳影片並列出各拍；
 // 影片上疊球場線、每位球員的腳點與代號、目前這一拍的擊球者；分析摘要（有沒有用到聲音、聲音與畫面的時間差、速度）。
 // 「接受」之後由流程（badminton-auto.js）交給標記畫面。
-import { projectCourtLines, fromMatchFrame } from '../sports/badminton/auto/court.js';
-import { project } from '../sports/volleyball/calib.js';
+import { projectCourtLines } from '../sports/badminton/auto/court.js';
 import { $, h, clock, num, playerShort, teamName, PLAYER_COLOR } from './badminton-dom.js';
+import { createPlaybackOverlay, drawPlayerMarkers } from './badminton-share.js';
+import { inMainView } from '../sports/badminton/share.js';
+import { exportButtonState, openExportDialog } from './badminton-share-export.js';
 
 const LINE_COLOR = { line: 'rgba(95,227,240,0.85)', singles: 'rgba(155,217,227,0.6)', net: 'rgba(255,200,87,0.9)', post: 'rgba(220,232,238,0.8)' };
 
@@ -70,31 +72,23 @@ export function createAutoReview(cb) {
   function draw() {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, canvas.width, canvas.height);
+    R.share?.draw();
     const D = R.data; if (!D) return;
     const t = video.readyState >= 1 ? video.currentTime : +$('#bma-rv-seek').value;
     const hit = hitterAt(D.result.match, t);
     $('#bma-rv-hitter').textContent = hit ? `第 ${hit.shot.no} 拍・擊球：${playerShort(D.result.match, hit.shot.team, hit.shot.player)}（${hit.code.replace('_', ' ')}）` : '';
     if (!$('#bma-rv-ov').checked || !D.result.cam) return;
+    // 轉播切到特寫、重播的畫面：球場線與球員都不畫（校正只對主鏡頭有效）
+    R.inView = inMainView(D.result.match, t);
+    if (!R.inView) return;
     const cam = D.result.cam, W = cam.width || video.videoWidth || 1280, H = cam.height || video.videoHeight || 720;
     const k = canvas.width / W;
     g.setTransform(k, 0, 0, canvas.height / H, 0, 0);
     const lw = 1.5 / k;
     for (const L of R.lines) { g.beginPath(); g.moveTo(L.a[0], L.a[1]); g.lineTo(L.b[0], L.b[1]); g.lineWidth = lw; g.strokeStyle = LINE_COLOR[L.kind] || LINE_COLOR.line; g.stroke(); }
-    const tr = D.result.match.track?.players || {};
-    for (const [code, samples] of Object.entries(tr)) {
-      const p = trackAt(samples, t); if (!p) continue;
-      const c = fromMatchFrame(p, D.nearTeam);
-      const q = project(cam, [c.x, c.y, 0]); if (!q) continue;
-      const on = hit?.code === code, col = PLAYER_COLOR[code] || '#fff', rr = (on ? 13 : 9) / k;
-      g.beginPath(); g.ellipse(q[0], q[1], rr * 1.4, rr * 0.6, 0, 0, Math.PI * 2);
-      g.lineWidth = (on ? 3.5 : 2.2) / k; g.strokeStyle = 'rgba(5,9,13,0.8)'; g.stroke();
-      g.lineWidth = (on ? 2.5 : 1.6) / k; g.strokeStyle = col; g.stroke();
-      const label = code.split('_')[1] + (on ? ' 擊球' : '');
-      g.font = `600 ${13 / k}px "IBM Plex Mono", monospace`;
-      const tw = g.measureText(label).width + 8 / k;
-      g.fillStyle = 'rgba(8,16,23,0.85)'; g.fillRect(q[0] - tw / 2, q[1] + 6 / k, tw, 17 / k);
-      g.fillStyle = col; g.fillText(label, q[0] - tw / 2 + 4 / k, q[1] + 19 / k);
-    }
+    // 球員的腳點與代號（和播放時的標註、匯出影片共用同一個畫法）
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    drawPlayerMarkers(g, { match: D.result.match, t, view: { x: 0, y: 0, w: canvas.width, h: canvas.height, cam, nearTeam: D.nearTeam }, hit: hit?.code, scale: 13 });
   }
 
   function legend(match) {
@@ -191,6 +185,26 @@ export function createAutoReview(cb) {
     renderRallies();
   }
 
+  // ---------- 觀看與分享：播放時的標註、即時數據、匯出標註影片 ----------
+  $('#bma-rv-export').addEventListener('click', () => {
+    const D = R.data; if (!D?.url) return;
+    openExportDialog({ match: D.result.match, videoUrl: D.url, cam: D.result.cam, nearTeam: D.nearTeam, segment: D.segment, rallyIndex: R.sel, getDownloads: cb.getDownloads });
+  });
+  function shareSetup(data) {
+    R.share ??= createPlaybackOverlay({
+      stage, video, getMatch: () => R.data?.result.match, getView: () => ({ cam: R.data?.result.cam, nearTeam: R.data?.nearTeam }),
+      toggle: $('#bma-rv-share-ov'), panelHost: $('#bma-live-host'), details: $('#bma-live'),
+      markers: () => !$('#bma-rv-ov').checked,   // 「疊上球場線與球員」勾選時球員代號已經畫在下面那一層
+      timeOf: () => +$('#bma-rv-seek').value,
+    });
+    const m = data.result.match;
+    const b = exportButtonState({ hasVideo: !!data.url, hasTimes: m.rallies.some(r => r.shots.some(x => Number.isFinite(x.t))) });
+    const btn = $('#bma-rv-export'), note = $('#bma-rv-share-note');
+    btn.disabled = b.disabled;
+    note.hidden = !b.note; note.textContent = !data.url && b.note ? '這次的結果沒有對應的影片（模擬資料），不能匯出標註影片。' : b.note;
+    R.share.refresh();
+  }
+
   return {
     open(data) {
       R.data = data; R.sel = null;
@@ -199,12 +213,14 @@ export function createAutoReview(cb) {
       else { video.pause(); video.removeAttribute('src'); try { video.load(); } catch { /* 忽略 */ } const W = data.result.cam?.width || 1280, H = data.result.cam?.height || 720; stage.style.aspectRatio = `${W} / ${H}`; $('#bma-rv-seek').max = Math.max(1, data.result.frames.at(-1)?.t || 1); }
       R.ro?.disconnect(); R.ro = new ResizeObserver(() => fit()); R.ro.observe(stage);
       renderReport(); renderRallies(); legend(data.result.match);
+      shareSetup(data);
       requestAnimationFrame(fit);
     },
     close() {
       cancelAnimationFrame(R.raf); R.ro?.disconnect(); R.ro = null;
       video.pause(); video.removeAttribute('src'); try { video.load(); } catch { /* 忽略 */ }
       R.data = null; R.sel = null;
+      R.share?.draw();
     },
     select, draw, get state() { return R; },
   };

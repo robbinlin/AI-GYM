@@ -16,7 +16,8 @@
 //     cam：calibrateBadminton 的結果，或 { points, width, height }（在這裡校正）
 //     meta：createMatch 的參數＋ nearTeam（'Us'|'Opp'，近端＝球場座標 y<0 的那一隊，預設 'Us'）；discipline 決定 2 人或 4 人
 //     audio：null／undefined（只用姿勢）、{ onsets:[{t,strength}] }、或 { samples, sampleRate, t0 }（在這裡找尖峰）
-//     match：符合第 3 節、已通過 validateMatch 的紀錄；shot.auto / rally.auto / match.track（11.5）
+//     match：符合第 3 節、已通過 validateMatch 的紀錄；shot.auto / rally.auto / match.track（11.5；track.segments＝主鏡頭的時段）
+//     meta.startScore（影片開始時的比分，見 model.js）會用來推第一球的發球站位與比分
 //     report：{ rallies:[{ index, id, tStart, tEnd, shots, conf, served, serveTeam, winner, issues[] }], audio:{ used, onsets, offset, offsetPairs, offsetApplied },
 //               segments, timing:{ msTotal, videoSec, msPerVideoSec, frames }, warnings[] }
 //   mergeAutoIntoMatch(baseMatch, autoMatch) → 新的 match：保留 baseMatch 的 id、meta（名稱、計分制…），換上自動的 games、rallies、track
@@ -32,7 +33,7 @@
 //   - 身分（同隊兩人誰是誰）在每一回合的發球時刻依計分規則接回（發球方得分→發球方兩人換邊；接發方得分→都不換），
 //     代號 A／1 給「第一個看到發球的回合裡站右發球區的人」；跨切鏡頭不靠位置連續。
 //   - match.track 的位置是比賽座標（我方 y<0），和 3D 重播相同；只放主機位、信心 ≥ 0.5 的樣本。
-import { normalizeFrames, trackPlayers } from './track.js';
+import { normalizeFrames, trackPlayers, TRACK_DEFAULTS } from './track.js';
 import { poseCandidates, estimateAudioOffset } from './hits.js';
 import { detectRallies } from './rally.js';
 import { buildAutoMatch } from './shots.js';
@@ -61,6 +62,24 @@ function onsetsOf(audio) {
 }
 
 /**
+ * 主鏡頭的時段：view ≥ viewThr 的格子連成的段落 [[t0, t1]…]（秒，前後各加半格）。轉播切到特寫、重播的時段不在裡面。
+ * 介面只在這些時段畫球場線、球員代號與球種標籤（切走的畫面上，量到的位置對不到人）。
+ */
+export function mainViewSegments(frames, fps = 12.5, viewThr = TRACK_DEFAULTS.viewThr) {
+  const half = 0.5 / (fps > 0 ? fps : 12.5);
+  const out = [];
+  let cur = null;
+  for (const f of frames) {
+    if (!Number.isFinite(f?.t)) continue;
+    const good = (f.view ?? 1) >= viewThr;
+    if (good) { if (!cur) cur = [f.t, f.t]; else cur[1] = f.t; }
+    else if (cur) { out.push(cur); cur = null; }
+  }
+  if (cur) out.push(cur);
+  return out.map(([a, b]) => [+(a - half).toFixed(3), +(b + half).toFixed(3)]);
+}
+
+/**
  * 自動分析。見檔頭的說明。params：各階段的可調參數 { track, hits, rally }（測試用）。
  */
 export function analyzeObservations({ frames, cam, meta = {}, fps = 12.5, audio = null } = {}, params = {}) {
@@ -86,6 +105,7 @@ export function analyzeObservations({ frames, cam, meta = {}, fps = 12.5, audio 
   } else if (audio) warnings.push('沒有可用的聲音，只用姿勢判斷擊球');
   const rallies = detectRallies(tracks, audioUse, { nearTeam }, params);
   const match = buildAutoMatch({ rallies, tracks, nearTeam, discipline, params }, { ...meta, discipline });
+  if (match.track) match.track.segments = mainViewSegments(F, fps, params.track?.viewThr ?? TRACK_DEFAULTS.viewThr);
   const videoSec = F.length ? F.at(-1).t - F[0].t + 1 / fps : 0;
   const ms = nowMs() - t0;
   if (!tracks.segments.length) warnings.push('找不到和校正畫面相像的片段（主機位），請確認校正與影片');

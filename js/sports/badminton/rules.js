@@ -19,6 +19,43 @@ export function isGameWon(a, b, scoring) {
 export const sideFor = (score) => (score % 2 === 0 ? '右' : '左');
 
 /**
+ * 還在進行中（沒有結束、也打得出來）的一局比分：較高的一方還沒到局分；或到了局分以後兩邊只差 1 分而且還沒到封頂。
+ * 例如 21 分制：14-13、20-20、25-24 可以；22-5（局早就結束了）、21-19、30-29 不行。
+ */
+export function isOngoingScore(us, opp, scoring) {
+  if (!Number.isInteger(us) || !Number.isInteger(opp) || us < 0 || opp < 0) return false;
+  const a = Math.max(us, opp), b = Math.min(us, opp);
+  return a < scoring.points || (a - b <= 1 && a < scoring.cap);
+}
+
+/**
+ * 影片開始時的比分（meta.startScore）：{ game（第幾局）, games:{ us, opp }（之前各贏了幾局）, points:{ us, opp }（這一局的分數）}。
+ * 沒有設定時是第 1 局 0-0。回傳 { game, games:{Us,Opp}, points:{Us,Opp}, isDefault }。
+ */
+export function startScoreOf(match) {
+  const s = match?.meta?.startScore;
+  if (!s) return { game: 1, games: { Us: 0, Opp: 0 }, points: { Us: 0, Opp: 0 }, isDefault: true };
+  const game = Number.isInteger(s.game) && s.game >= 1 ? s.game : 1;
+  const games = { Us: s.games?.us | 0, Opp: s.games?.opp | 0 }, points = { Us: s.points?.us | 0, Opp: s.points?.opp | 0 };
+  return { game, games, points, isDefault: game === 1 && !points.Us && !points.Opp && !games.Us && !games.Opp };
+}
+/**
+ * 檢查影片開始時的比分（validateMatch 與設定畫面用）。回傳錯誤清單（空＝可以）。
+ * 規則：局數 1–3；之前贏的局數各 0–1、合計＝局數−1；這一局的分數要是「還在進行中」的比分（isOngoingScore）。
+ */
+export function startScoreErrors(s, scoring) {
+  const errs = [];
+  if (!s || typeof s !== 'object') return ['影片開始時的比分不是物件'];
+  const g = s.game, gu = s.games?.us ?? 0, go = s.games?.opp ?? 0, pu = s.points?.us ?? 0, po = s.points?.opp ?? 0;
+  if (!Number.isInteger(g) || g < 1 || g > 2 * GAMES_TO_WIN - 1) errs.push(`影片開始時的局數只能是 1–${2 * GAMES_TO_WIN - 1}：${g}`);
+  if (![gu, go].every(v => Number.isInteger(v) && v >= 0 && v < GAMES_TO_WIN)) errs.push(`影片開始前各隊贏的局數只能是 0–${GAMES_TO_WIN - 1}`);
+  else if (Number.isInteger(g) && gu + go !== g - 1) errs.push(`影片開始前贏的局數（${gu}-${go}）和第 ${g} 局對不上`);
+  if (!Number.isInteger(pu) || !Number.isInteger(po) || pu < 0 || po < 0) errs.push('影片開始時的分數要是 0 以上的整數');
+  else if (!isOngoingScore(pu, po, scoring)) errs.push(`影片開始時的分數 ${pu}-${po} 不是一局進行中的比分（${scoring.points} 分制，最高 ${scoring.cap} 分）`);
+  return errs;
+}
+
+/**
  * 第 gameNo 局（從 1 起算）的開局安排。match.games 裡有就用；沒有就用預設：
  * 上一局的贏方先發球，兩隊都由「上一局開局時站在右區的人」站右區（也就是球員沿用）。
  * prevWinner：上一局的贏方；prevStart：上一局實際的開局安排（第 1 局兩者都不需要）。
@@ -54,11 +91,21 @@ export function scoreTimeline(match) {
   const dbl = isDoubles(disc);
   const sc = scoringOf(match);
   const out = [];
-  let game = 1, score = { Us: 0, Opp: 0 }, games = { Us: 0, Opp: 0 }, matchOver = false;
-  let start = gameStart(match, 1, null);
+  // 影片不一定從第 1 局 0-0 開始（meta.startScore）：從那個局數、局分與比分接著推
+  const s0 = startScoreOf(match);
+  let game = s0.game, score = { ...s0.points }, games = { ...s0.games }, matchOver = false;
+  let start = gameStart(match, game, null);
   let serveTeam = start.firstServer.team;
-  // 每隊目前站在右發球區的是誰
-  let right = { [start.firstServer.team]: start.firstServer.player, [start.firstReceiver.team]: start.firstReceiver.player };
+  // 每隊目前站在右發球區的是誰。開局安排是「第一球的發球者與接發者」：發球者依自己隊的分數奇偶站右或左區，
+  // 接發者站同名的那一區（0-0 時兩人都在右區）
+  let right;
+  {
+    const side = sideFor(score[serveTeam]), rt = other(serveTeam);
+    const sv = start.firstServer.player, rc = start.firstReceiver.player;
+    right = side === '右' ? { [serveTeam]: sv, [rt]: rc } : { [serveTeam]: dbl ? partnerOf(serveTeam, sv, disc) : sv, [rt]: dbl ? partnerOf(rt, rc, disc) : rc };
+    // 下一局的預設安排用「開局時站右區的人」
+    start = { firstServer: { team: serveTeam, player: right[serveTeam] }, firstReceiver: { team: rt, player: right[rt] }, fromGames: start.fromGames };
+  }
   let pendingNewGame = null;   // 上一回合結束一局時，記下贏方，下一回合開新局
   (match.rallies || []).forEach((r, index) => {
     if (pendingNewGame) {

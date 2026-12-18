@@ -11,9 +11,13 @@ import { createTagView, SHORTCUTS } from './badminton-tag.js';
 import { createAnalysis } from './badminton-analysis.js';
 import { createReplayView } from './badminton-replay.js';
 import { $, $$, h, clock, saveFile } from './badminton-dom.js';
+import { createPlaybackOverlay } from './badminton-share.js';
+import { exportButtonState, openExportDialog } from './badminton-share-export.js';
 
 const UNDO_MAX = 60;
 const FRAME = 1 / 30;
+/** 自動分析存校正點的鍵（和 badminton-auto.js 相同）：重新選同一支影片時，用它把球員位置投影回畫面。 */
+const AUTO_CALIB_KEY = 'motionlab.badminton.autoCalib.';
 
 /** 匯入失敗的說明：最多 3 項；每項冒號後面帶出的值截到 40 個字；其餘的只說還有幾項。 */
 export function importErrorText(errors) {
@@ -32,6 +36,7 @@ export function createBadminton(ctx) {
     match: null, demo: false, undo: [], redo: [], view: null, back: 'bmtag',
     videoUrl: null, videoName: null, saveError: null, prefs: { autoPause: false, ...loadPrefs() },
     forceNoGL: new URLSearchParams(location.search).get('nogl') === '1',
+    autoView: null,   // 自動分析的相機與近端隊伍 { matchId, cam, nearTeam, segment }：標註畫在球員的位置上
   };
   const video = $('#bm-video');
 
@@ -82,6 +87,7 @@ export function createBadminton(ctx) {
     if (S.videoUrl) URL.revokeObjectURL(S.videoUrl);
     S.videoUrl = URL.createObjectURL(file); S.videoName = file.name;
     video.src = S.videoUrl;
+    restoreAutoView(file);
     video.addEventListener('loadedmetadata', () => {
       if (!video.videoWidth) { status('這支影片無法在此瀏覽器播放，請改用 MP4（H.264）。', 'bad'); return; }
       $('#bm-video-stage').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
@@ -93,6 +99,24 @@ export function createBadminton(ctx) {
       }
       renderVideo(); if (S.view === 'bmtag') tag.render();
     }, { once: true });
+  }
+  /** 自動分析過的比賽重新選了同一支影片：用存下來的校正點算回相機，標註才能畫在球員的位置上。 */
+  async function restoreAutoView(file) {
+    const m = S.match;
+    if (!m?.track || (S.autoView && S.autoView.matchId === m.id)) return;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(`${AUTO_CALIB_KEY}${file.name}|${file.size}`) || 'null'); } catch { saved = null; }
+    if (!saved?.points?.length) return;
+    try {
+      const { calibrateBadminton } = await import('../sports/badminton/auto/court.js');
+      const c = calibrateBadminton(saved.points, { width: saved.w || 1280, height: saved.h || 720 });
+      if (c?.ok && S.match?.id === m.id) { S.autoView = { matchId: m.id, cam: c, nearTeam: saved.nearTeam || 'Us', segment: null }; share.draw(); }
+    } catch (e) { console.warn(e); }
+  }
+  /** 標記畫面的標註要用的相機與近端：自動分析的這一場才有相機；其他用使用者選的「畫面下方是哪一隊」。 */
+  function shareView() {
+    const a = S.autoView && S.match && S.autoView.matchId === S.match.id ? S.autoView : null;
+    return a ? { cam: a.cam, nearTeam: a.nearTeam, segment: a.segment, measured: true } : { cam: null, nearTeam: S.prefs.shareNear === 'Opp' ? 'Opp' : 'Us', segment: null, measured: false };
   }
   function releaseVideo() {
     video.pause(); video.removeAttribute('src'); try { video.load(); } catch { /* 忽略 */ }
@@ -108,7 +132,22 @@ export function createBadminton(ctx) {
     if (!re.hidden) $('#bm-reattach-msg').textContent = `這場比賽是對著影片「${want.name}」記的。影片不會存在紀錄裡，請重新選擇同一支影片，點回合才能跳到影片的時間。`;
     renderMarks();
   }
+  /** 標註的設定列：量不到球員位置時讓使用者選「畫面下方是哪一隊」；匯出按鈕能不能按。 */
+  function renderShareRow() {
+    const m = S.match; if (!m) return;
+    const v = shareView();
+    const near = $('#bm-share-near'); near.textContent = '';
+    near.hidden = v.measured;
+    if (!v.measured) {
+      near.append(h('span', { class: 'fine' }, '畫面下方是'), h('span', { class: 'seg', role: 'group', 'aria-label': '畫面下方是哪一隊' },
+        ...['Us', 'Opp'].map(t => h('button', { type: 'button', class: `btn small${v.nearTeam === t ? ' on' : ''}`, 'data-near': t, 'aria-pressed': v.nearTeam === t ? 'true' : 'false', onclick: () => { S.prefs.shareNear = t; savePrefs(S.prefs); renderShareRow(); share.draw(); } }, t === 'Us' ? (m.meta.us.name || '我方') : (m.meta.opp.name || '對方')))));
+    }
+    const b = exportButtonState({ hasVideo: !!S.videoUrl, hasTimes: m.rallies.some(r => r.shots.some(x => Number.isFinite(x.t))) });
+    $('#bm-share-export').disabled = b.disabled;
+    const note = $('#bm-share-note'); note.hidden = !b.note; note.textContent = b.note;
+  }
   function renderMarks() {
+    share.draw(); renderShareRow();
     const box = $('#bm-vmarks'); box.textContent = '';
     if (!S.videoUrl || !S.match || !(video.duration > 0)) return;
     S.match.rallies.forEach((r, i) => {
@@ -135,6 +174,25 @@ export function createBadminton(ctx) {
     renderVideo();
   });
 
+  // ---------- 觀看與分享：播放時的標註、即時數據、匯出標註影片 ----------
+  const shareToggle = $('#bm-share-ov');
+  shareToggle.checked = S.prefs.shareOverlay !== false;
+  shareToggle.addEventListener('change', () => { S.prefs.shareOverlay = shareToggle.checked; savePrefs(S.prefs); });
+  const liveBox = $('#bm-live');
+  liveBox.open = S.prefs.livePanel !== false;   // 即時數據收合與否記在這台裝置（手機上標記時可以收起來，讓標記面板靠近影片）
+  liveBox.addEventListener('toggle', () => { S.prefs.livePanel = liveBox.open; savePrefs(S.prefs); });
+  const share = createPlaybackOverlay({
+    stage: $('#bm-video-stage'), video, getMatch: () => (S.videoUrl ? S.match : null), getView: () => shareView(),
+    toggle: shareToggle, panelHost: $('#bm-live-host'), details: $('#bm-live'),
+  });
+  function openExport(rallyIndex = null) {
+    if (!S.match || !S.videoUrl) return;
+    video.pause();
+    const v = shareView();
+    return openExportDialog({ match: S.match, videoUrl: S.videoUrl, cam: v.cam, nearTeam: v.nearTeam, segment: v.segment, rallyIndex, getDownloads: ctx.getDownloads });
+  }
+  $('#bm-share-export').addEventListener('click', () => { S.xp = openExport(tag.state.cursor ?? null); });
+
   // ---------- 子畫面 ----------
   const appApi = {
     get match() { return S.match; },
@@ -146,6 +204,8 @@ export function createBadminton(ctx) {
     getDownloads: ctx.getDownloads, isDemo: () => S.demo,
     videoUrl: () => S.videoUrl, back: () => go(S.back),
     get forceNoGL() { return S.forceNoGL; },
+    shareView: () => shareView(),
+    openExport: (i) => { S.xp = openExport(i); return S.xp; },
   };
   const tag = createTagView(appApi);
   const analysis = createAnalysis(appApi);
@@ -224,8 +284,9 @@ export function createBadminton(ctx) {
   }
   async function startAuto(file) { cleanup(); (await getAuto()).start(file); }
   /** 接受自動分析的結果：影片交給標記畫面，紀錄存到這台裝置，進入標記畫面。 */
-  function openAutoMatch(m, file) {
+  function openAutoMatch(m, file, view = null) {
     if (file) attachVideo(file);
+    S.autoView = view?.cam ? { matchId: m.id, cam: view.cam, nearTeam: view.nearTeam || 'Us', segment: view.segment || null } : null;
     openMatch(m);
     status('已接受自動分析的結果。標「自動」的欄位是程式判斷的，球種標「建議」；請逐回合檢查。');
   }
@@ -285,6 +346,7 @@ export function createBadminton(ctx) {
   // ---------- 鍵盤 ----------
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented) return;
+    if (document.querySelector('dialog.bm-xp')) return;   // 匯出影片的對話框開著時不處理快捷鍵
     let used = false;
     if (S.view === 'bmtag' && !views('bmtag').hidden) used = tag.onKey(e);
     else if (S.view === 'bmreplay' && !views('bmreplay').hidden && !/INPUT|TEXTAREA|SELECT/.test(e.target?.tagName || '')) used = replay.keys(e);
@@ -297,16 +359,18 @@ export function createBadminton(ctx) {
     auto?.cleanup();
     replay.close(); replay.releaseVideo();
     releaseVideo();
-    S.match = null; S.demo = false; S.undo = []; S.redo = []; S.view = null; S.saveError = null;
+    S.xp?.close(); S.xp = null;
+    S.match = null; S.demo = false; S.undo = []; S.redo = []; S.view = null; S.saveError = null; S.autoView = null;
     tag.reset(); analysis.reset();
     $('#bm-drill').hidden = true;
+    share.draw();
   }
 
   const api = {
     startWithVideo, startNoVideo, startDemo, importFile, renderHome, cleanup, continueMatch, startAuto, getAuto, auto: null,
     state: S,
     // 測試用入口
-    get tag() { return tag; }, get analysis() { return analysis; }, get replay() { return replay; },
+    get tag() { return tag; }, get analysis() { return analysis; }, get replay() { return replay; }, get share() { return share; },
     undo, redo, go, openReplay,
   };
   S.ui = api;

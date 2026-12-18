@@ -5,7 +5,7 @@
 import { isDoubles, playersOf, hitterCode, SHOT_BINS, shotBin, DEFAULTS, DIRECTIONS } from './vocab.js';
 import { ZONES, zoneRow } from './zones.js';
 import { deriveMatch } from './derive.js';
-import { gameScores, serverInfoStr, receiverInfoStr, scoreTimeline } from './rules.js';
+import { gameScores, serverInfoStr, receiverInfoStr, scoreTimeline, startScoreOf } from './rules.js';
 import { zoneAtPoint } from './replay.js';
 
 /** 比率物件。ids＝分子的回合 id，all＝分母的回合 id（以回合為單位時）。 */
@@ -222,4 +222,121 @@ export function movementStats(match, opts = {}) {
     players[code] = { distance, time, avgSpeed: time > 0 ? distance / time : null, maxSpeed: time > 0 ? maxSpeed : null, samples: arr.length, heat, heatN };
   }
   return { players, rallies: wins.length };
+}
+
+// ---------- 球種群組與「播放到某一刻」的統計（觀看與分享用） ----------
+/**
+ * 球種群組：播放時的即時數據、總結卡、匯出影片的球種分布都用這一份。每一種球（雙打與單打的選項表，見 vocab.js）
+ * 只屬於一個群組；「發短」單獨算；「其他」自成一組。「殺球數」＝殺球群組的次數（雙打就是重殺＋點殺）。
+ * 單打才有的球種依動作的性質歸類（例如接發殺算殺球、吊球算吊球、搓球與放網算網前、推球算推撲、發平快算平抽擋）。
+ */
+export const SHOT_GROUPS = [
+  { id: 'smash', name: '殺球', types: ['重殺', '點殺', '接發殺'] },
+  { id: 'drop', name: '吊球', types: ['劈吊', '滑板', '吊球'] },
+  { id: 'net', name: '網前', types: ['網前放網', '勾對角', '接發放', '封網撲球', '接殺擋網', '放網', '搓球', '撲球'] },
+  { id: 'lift', name: '挑高', types: ['高遠球', '防守挑球', '接發挑', '發偷後場', '發高遠', '平高球', '挑球', '接殺挑'] },
+  { id: 'drive', name: '平抽擋', types: ['平抽', '平擋', '彈後場', '發平快'] },
+  { id: 'push', name: '推撲', types: ['接發推', '接發撲', '推球'] },
+  { id: 'serveShort', name: '發短', types: ['發短'] },
+  { id: 'other', name: '其他', types: ['其他'] },
+];
+export const SHOT_GROUP_IDS = SHOT_GROUPS.map(g => g.id);
+const GROUP_OF = new Map(SHOT_GROUPS.flatMap(g => g.types.map(t => [t, g.id])));
+/** 球種 → 群組 id（沒有球種或不認得的球種回傳 null）。 */
+export const shotGroupOf = (type) => (type ? GROUP_OF.get(type) ?? null : null);
+export const shotGroupName = (id) => SHOT_GROUPS.find(g => g.id === id)?.name ?? null;
+/** 這一拍的球種是不是自動分析的建議值（使用者還沒改過）。 */
+export const isSuggestedType = (s) => !!s?.type && !!s.auto && Array.isArray(s.auto.fields) && s.auto.fields.includes('type');
+
+/** 回合開始的時間：第一拍有時刻就用它，否則 tStart。 */
+export function rallyStartTime(r) {
+  const s = (r.shots || []).find(x => Number.isFinite(x.t));
+  return s ? s.t : Number.isFinite(r.tStart) ? r.tStart : null;
+}
+/** 回合結束的時間：tEnd；沒有時用最後一個有時刻的拍子＋0.8 秒；都沒有回傳 null。 */
+export function rallyEndTime(r) {
+  if (Number.isFinite(r.tEnd)) return r.tEnd;
+  const ts = (r.shots || []).map(x => x.t).filter(Number.isFinite);
+  return ts.length ? Math.max(...ts) + 0.8 : null;
+}
+
+const emptyGroups = () => Object.fromEntries(SHOT_GROUP_IDS.map(id => [id, 0]));
+
+/**
+ * 依條件累計擊球：每位球員的擊球數、殺球數、各群組次數、最後一拍；每隊的總數與群組分布。
+ * keep(s, rally, k)：要不要算這一拍。回傳 { players: { 代碼: {...} }, teams: { Us, Opp } }。
+ */
+function tallyShots(match, tl, keep) {
+  const disc = match.meta.discipline;
+  const players = {};
+  for (const team of ['Us', 'Opp']) for (const p of playersOf(team, disc)) players[hitterCode(team, p)] = { team, player: p, shots: 0, smashes: 0, groups: emptyGroups(), untyped: 0, last: null, lastT: null, lastSuggested: false, lastRally: null };
+  const teams = { Us: { shots: 0, groups: emptyGroups(), untyped: 0 }, Opp: { shots: 0, groups: emptyGroups(), untyped: 0 } };
+  (match.rallies || []).forEach((r, i) => {
+    (r.shots || []).forEach((s, k) => {
+      if (!keep(s, r, k)) return;
+      const team = s.team === 'Us' || s.team === 'Opp' ? s.team : tl[i] ? (k % 2 === 0 ? tl[i].serveTeam : (tl[i].serveTeam === 'Us' ? 'Opp' : 'Us')) : null;
+      if (!team) return;
+      const g = shotGroupOf(s.type);
+      const T = teams[team];
+      T.shots++;
+      if (g) T.groups[g]++; else T.untyped++;
+      const P = players[hitterCode(team, s.player)];
+      if (!P) return;   // 雙打沒填擊球者（或代碼不屬於這一隊）：只算進隊伍
+      P.shots++;
+      if (g) P.groups[g]++; else P.untyped++;
+      if (g === 'smash') P.smashes++;
+      // 最後一拍：時刻最晚的（沒有時刻的拍子依順序）
+      if (P.lastT == null || !Number.isFinite(s.t) || s.t >= P.lastT) { P.last = s.type || null; P.lastT = Number.isFinite(s.t) ? s.t : P.lastT; P.lastSuggested = isSuggestedType(s); P.lastRally = i; }
+    });
+  });
+  return { players, teams };
+}
+
+/**
+ * 播放到影片時間 t 時的統計（只算擊球時刻 ≤ t 的拍子；沒有時刻的拍子不算）。純函式。
+ * 回傳 {
+ *   t,
+ *   rally: 目前（最後一個已經開始的）回合 { index, id, no（第幾回合，整場）, game, shots（這一回合到 t 為止的拍數）,
+ *          elapsed（離這一回合第一拍幾秒；回合結束後停在結束時）, ended, winner（已經結束而且知道得分方時）} 或 null（還沒開始）,
+ *   score: { game, us, opp }（進行中的回合用開始前的比分；回合結束而且有得分方後用結束後的比分）,
+ *   players: { 代碼: { shots, smashes, groups, untyped, last（最後一拍的球種，可為 null）, lastT, lastSuggested } },
+ *   teams: { Us: { shots, groups, untyped }, Opp: {...} },
+ * }
+ * tl：可以傳入已經算好的 scoreTimeline(match)（播放時每一格都要算，省一點時間）。
+ */
+export function statsUpTo(match, t, tl = scoreTimeline(match)) {
+  const T = Number(t);
+  const { players, teams } = tallyShots(match, tl, (s) => Number.isFinite(s.t) && s.t <= T + 1e-9);
+  let rally = null;
+  (match.rallies || []).forEach((r, i) => {
+    const t0 = rallyStartTime(r);
+    if (!Number.isFinite(t0) || t0 > T + 1e-9) return;
+    if (rally && t0 < rally.t0) return;   // 時間順序亂掉的回合（插入的回合）：以最晚開始的為準
+    const timed = r.shots.filter(s => Number.isFinite(s.t) && s.t <= T + 1e-9);
+    const first = r.shots.find(s => Number.isFinite(s.t));
+    const tEnd = rallyEndTime(r);
+    const ended = Number.isFinite(tEnd) && T >= tEnd;
+    const known = r.winner === 'Us' || r.winner === 'Opp';
+    const e = tl[i];
+    rally = {
+      index: i, id: r.id, no: i + 1, game: e?.game ?? r.game ?? 1, t0,
+      shots: timed.length,
+      elapsed: first && T >= first.t ? Math.min(T, ended ? tEnd : T) - first.t : 0,
+      ended, winner: ended && known ? r.winner : null,
+    };
+  });
+  let score;
+  if (!rally) { const s0 = startScoreOf(match); score = { game: s0.game, us: s0.points.Us, opp: s0.points.Opp }; }   // 影片開始時的比分（預設第 1 局 0-0）
+  else {
+    const e = tl[rally.index];
+    const sc = rally.winner ? e.scoreAfter : e.scoreBefore;
+    score = { game: e.game, us: sc.us, opp: sc.opp };
+  }
+  if (rally) rally.elapsed = Math.max(0, rally.elapsed);
+  return { t: T, rally, score, players, teams };
+}
+
+/** 整場的擊球累計（包含沒有時刻的拍子）：總結卡用。回傳格式同 statsUpTo 的 players／teams。 */
+export function shotTally(match, tl = scoreTimeline(match)) {
+  return tallyShots(match, tl, () => true);
 }

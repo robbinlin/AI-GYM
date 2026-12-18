@@ -859,3 +859,58 @@ main:has(> #view-bm-tag:not([hidden])), main:has(> #view-bm-replay:not([hidden])
 .bma-diagram .vb-diagram-svg .court { stroke-width: 0.08; }
 .bma-diagram .vb-diagram-svg .attack { stroke-width: 0.05; }
 .bma-diagram .vb-diagram-svg .net { stroke-width: 0.12; }
+
+/* 羽球：觀看與分享（播放時的標註、即時數據、總結卡、匯出標註影片） */
+.bm-share-overlay { pointer-events: none; }
+.bm-share-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; }
+.bm-share-row > .btn { margin-left: auto; }
+.bm-share-near { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bm-share-near .fine { margin: 0; }
+.bm-share-near .btn.small { min-height: 36px; padding: 6px 10px; }
+.bm-share-near .btn.on { border-color: var(--coral); background: rgba(255,122,89,0.14); }
+.bm-share-note { margin-top: 4px; }
+.bm-live { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.bm-live > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; min-height: 36px; font: 600 14px/1.4 var(--font-display); }
+.bm-live > summary::-webkit-details-marker { display: none; }
+.bm-live > summary::before { content: "▸"; color: var(--muted); }
+.bm-live[open] > summary::before { content: "▾"; }
+.bm-live > summary .sub { font-weight: 400; }
+.bm-live-grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin-top: 6px; }
+@media (min-width: 700px) { .bm-live-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
+.bm-live-players th, .bm-live-players td { padding: 6px 8px; }
+.bm-live-players td:first-child { min-width: 0; }
+.bm-live-players td.num { font-family: var(--font-mono); font-weight: 600; }
+.bm-live-players td[data-k="last"] { text-align: left; white-space: normal; }
+.bm-live-players td[data-k="last"] .bm-src { margin-left: 4px; }
+.bm-live-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.bm-mix { display: grid; gap: 3px; font-size: 12.5px; }
+.bm-mix-head, .bm-mix-row { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 4.6em minmax(0, 1fr) 2.2em; align-items: center; gap: 6px; }
+.bm-mix-head { color: var(--muted); font-size: 12px; }
+.bm-mix-head span { grid-column: span 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-mix-head .us { grid-column: 1 / 3; color: var(--s1); } .bm-mix-head .opp { grid-column: 4 / 6; color: var(--s2); text-align: right; }
+.bm-mix-head span:nth-child(2) { text-align: center; }
+.bm-mix-n { font: 600 12.5px var(--font-mono); }
+.bm-mix-n.us { text-align: left; } .bm-mix-n.opp { text-align: right; }
+.bm-mix-name { text-align: center; color: var(--text); white-space: nowrap; }
+.bm-mix-bar { height: 10px; background: rgba(42,74,96,0.45); border-radius: 3px; display: flex; overflow: hidden; }
+.bm-mix-bar.us { justify-content: flex-end; }
+.bm-mix-bar i { display: block; height: 100%; }
+.bm-mix-bar.us i { background: var(--s1); } .bm-mix-bar.opp i { background: var(--s2); }
+.bm-share .actions { margin-top: 0; }
+.bm-card-out { display: grid; gap: 10px; justify-items: start; margin-top: 10px; }
+.bm-card-img { width: 100%; max-width: 360px; height: auto; border-radius: 10px; border: 1px solid var(--line); }
+.bm-card-out .actions { margin-top: 0; }
+dialog.bm-xp { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; color: var(--text); padding: 16px; }
+dialog.bm-xp::backdrop { background: rgba(3,7,10,0.72); }
+.bm-xp-body { display: grid; gap: 10px; }
+.bm-xp-body .notice, .bm-xp-body .fine { margin: 0; }
+.bm-xp-field { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.bm-xp-field select { width: 100%; min-height: 44px; }
+.bm-xp-body .seg .btn.on { border-color: var(--coral); background: rgba(255,122,89,0.14); }
+.bm-xp-stage { display: grid; justify-items: center; background: #05090D; border: 1px solid var(--line); border-radius: 10px; padding: 6px; }
+.bm-xp-preview { display: block; width: auto; max-width: 100%; max-height: 46vh; height: auto; }
+.bm-xp-src { position: absolute; width: 2px; height: 2px; opacity: 0; pointer-events: none; left: 0; top: 0; }
+.bm-xp .progress { margin: 0; }
+.bm-ss-pts { display: flex; align-items: center; gap: 8px; }
+.bm-ss-pts input { width: 5.5em; min-height: 44px; }
+.bm-ss-pts b { color: var(--muted); font-weight: 600; }

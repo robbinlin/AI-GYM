@@ -5,7 +5,7 @@
 import { createMatch, validateMatch, teamPlayerMismatches } from '../model.js';
 
 const MISMATCH_ISSUE = '有擊球的隊伍和球員對不上，已清掉球員代碼，請確認';
-import { scoreTimeline } from '../rules.js';
+import { scoreTimeline, sideFor } from '../rules.js';
 import { isDoubles, playersOf, partnerOf, other, shotTypes, hitterCode } from '../vocab.js';
 import { slotAt } from './track.js';
 import { key } from './rally.js';
@@ -91,13 +91,19 @@ export function resolveIdentities(rallies, opts = {}) {
   const i0 = phys.findIndex(Boolean);
   const games = [];
   let override0 = null;
+  // 影片開始時的比分（opts.startScore，比賽設定填的；預設第 1 局 0-0）：第一個回合就看到發球時，用它的奇偶決定發球者應該站哪一區
+  const ss = opts.startScore || null, gameNo = ss?.game || 1;
+  const p0 = i0 === 0 && ss ? ss.points : { us: 0, opp: 0 };
   if (i0 >= 0) {
-    const st = serveTeam[i0];
-    games.push({ no: 1, firstServer: { team: st, player: firstId(st) }, firstReceiver: { team: other(st), player: firstId(other(st)) } });
-    if (phys[i0].side === '左') override0 = { index: i0, serveTeam: st, server: partnerOf(st, firstId(st), discipline), serveSide: '左' };
+    const st = serveTeam[i0], rt = other(st);
+    const exp = sideFor(st === 'Us' ? p0.us : p0.opp);
+    // 代號：發球那一刻各隊站右區的人是 A／1。開局安排記「第一球的發球者與接發者」（站在依分數奇偶的那一區）
+    const on = (team) => (exp === '右' ? firstId(team) : partnerOf(team, firstId(team), discipline));
+    games.push({ no: gameNo, firstServer: { team: st, player: on(st) }, firstReceiver: { team: rt, player: on(rt) } });
+    if (phys[i0].side !== exp) override0 = { index: i0, serveTeam: st, server: phys[i0].side === '右' ? firstId(st) : partnerOf(st, firstId(st), discipline), serveSide: phys[i0].side };
   }
   // 用計分規則推出每一回合開始時各隊站右區的代號
-  const skel = { meta: { discipline, scoring: { points: 21 } }, games, rallies: rallies.map((r, i) => ({ winner: winners[i], override: override0 && override0.index === i ? override0 : null })) };
+  const skel = { meta: { discipline, scoring: { points: opts.points || 21 }, ...(i0 === 0 && ss ? { startScore: ss } : { startScore: { game: gameNo, games: ss?.games || { us: 0, opp: 0 }, points: { us: 0, opp: 0 } } }) }, games, rallies: rallies.map((r, i) => ({ winner: winners[i], override: override0 && override0.index === i ? override0 : null })) };
   // i0 之前的回合沒有發球資訊：用 i0 的設定往前不推，直接沿用 i0 的對應
   const tl = scoreTimeline({ ...skel, rallies: skel.rallies.slice(Math.max(0, i0)) });
   // 雙打：計分規則推出的「站右區的代號」可能因為前面某一回合的得分方判斷錯而整段反過來。
@@ -234,13 +240,13 @@ export function buildAutoMatch(analysis, meta = {}) {
   const singles = !isDoubles(discipline);
   const rallies = analysis.rallies.filter(r => r.hits.length);
   for (const r of rallies) r.seg.nearTeam = nearTeam;
-  const id = resolveIdentities(rallies, { discipline, identity: analysis.params?.identity });
   const base = createMatch({ ...meta, discipline, mode: 'shot', id: meta.id, now: meta.now });
+  const id = resolveIdentities(rallies, { discipline, identity: analysis.params?.identity, startScore: base.meta.startScore || null, points: base.meta.scoring.points });
   if (id.games.length) base.games = id.games;
   else if (rallies.length) {
     // 沒有一個回合看到發球：第一局的發球方取第一個回合的第一拍（代號任意）
     const st = rallies[0].hits[0].team;
-    base.games = [{ no: 1, firstServer: { team: st, player: playersOf(st, discipline)[0] }, firstReceiver: { team: other(st), player: playersOf(other(st), discipline)[0] } }];
+    base.games = [{ no: base.meta.startScore?.game ?? 1, firstServer: { team: st, player: playersOf(st, discipline)[0] }, firstReceiver: { team: other(st), player: playersOf(other(st), discipline)[0] } }];
   }
   const out = [];
   rallies.forEach((r, i) => {

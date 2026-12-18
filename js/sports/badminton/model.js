@@ -3,7 +3,7 @@
 // 比分與發球資訊不存，每次由 rules.js 重新推導；這裡只負責讓 id、拍序、局數、擊球隊伍和推導結果保持一致。
 import { DISCIPLINE_IDS, SCORING, TEAMS, isDoubles, playersOf, END_TYPES, keyPlayers, SIDES, shotTypes, DIRECTIONS, INITIATIVES, FORMATIONS } from './vocab.js';
 import { isZone, isEndZone } from './zones.js';
-import { scoreTimeline } from './rules.js';
+import { scoreTimeline, startScoreErrors, scoringOf } from './rules.js';
 import { shotTeam } from './derive.js';
 
 export const VERSION = 1;
@@ -46,10 +46,23 @@ export function createMatch(opts = {}) {
       opp: { name: opts.oppName || '', players: defaultPlayers('Opp', discipline, opts.oppPlayers) },
       video: opts.video || null,
       mode: opts.mode === 'rally' ? 'rally' : 'shot',
+      ...(normStartScore(opts.startScore) ? { startScore: normStartScore(opts.startScore) } : {}),
     },
-    games: [{ no: 1, firstServer: { ...fs }, firstReceiver: { ...fr } }],
+    // 開局安排記在影片開始的那一局（沒有設定開始比分時就是第 1 局）
+    games: [{ no: normStartScore(opts.startScore)?.game ?? 1, firstServer: { ...fs }, firstReceiver: { ...fr } }],
     rallies: [],
   };
+}
+
+/**
+ * 影片開始時的比分（meta.startScore）整理成 { game, games:{us,opp}, points:{us,opp} }；第 1 局 0-0（預設）或沒有時回傳 null（不存）。
+ * 只整理格式，合不合法由 validateMatch（startScoreErrors）判斷。
+ */
+export function normStartScore(s) {
+  if (!s || typeof s !== 'object') return null;
+  const n = (v) => (v == null || v === '' ? 0 : Number(v));
+  const o = { game: n(s.game ?? 1), games: { us: n(s.games?.us), opp: n(s.games?.opp) }, points: { us: n(s.points?.us), opp: n(s.points?.opp) } };
+  return o.game === 1 && !o.games.us && !o.games.opp && !o.points.us && !o.points.opp ? null : o;
 }
 
 /** 一個空的回合（winner 為 null＝還沒記完）。id 與 game 由 syncMatch 決定。 */
@@ -142,7 +155,7 @@ function checkRallyAuto(a, tag, errors) {
   if (!Array.isArray(issues) || issues.some(x => !isStr(x))) errors.push(`${tag} 的自動分析問題清單（auto.issues）要是文字陣列`);
   return { conf: a.conf, winnerFrom: a.winnerFrom ?? null, issues: Array.isArray(issues) ? [...issues] : [] };
 }
-/** 檢查 match.track：{ hz, players: { 擊球者代碼: [[t, x, y]…] } }。 */
+/** 檢查 match.track：{ hz, players: { 擊球者代碼: [[t, x, y]…] }, segments?: [[t0, t1]…] }。 */
 function checkTrack(tk, disc, errors) {
   if (!tk || typeof tk !== 'object' || Array.isArray(tk)) { errors.push('球員位置（track）不是物件'); return null; }
   if (!(isNum(tk.hz) && tk.hz > 0)) errors.push(`球員位置的取樣率（track.hz）不正確：${tk.hz}`);
@@ -153,6 +166,11 @@ function checkTrack(tk, disc, errors) {
     if (!codes.includes(code)) { errors.push(`球員位置的球員代碼不正確：${code}`); continue; }
     if (!Array.isArray(arr) || arr.some(q => !Array.isArray(q) || q.length !== 3 || !q.every(isNum))) { errors.push(`${code} 的位置資料要是 [t, x, y] 的陣列`); continue; }
     players[code] = arr.map(q => [q[0], q[1], q[2]]);
+  }
+  // 主鏡頭的時段（自動分析才有；舊紀錄沒有時照舊）：[[t0, t1]…]，t0 ≤ t1，依時間排序
+  if (tk.segments != null) {
+    if (!Array.isArray(tk.segments) || tk.segments.some(q => !Array.isArray(q) || q.length !== 2 || !q.every(isNum) || q[0] > q[1])) { errors.push('主鏡頭的時段（track.segments）要是 [開始, 結束] 的陣列'); return { hz: tk.hz, players }; }
+    return { hz: tk.hz, players, segments: tk.segments.map(q => [q[0], q[1]]).sort((a, b) => a[0] - b[0]) };
   }
   return { hz: tk.hz, players };
 }
@@ -201,6 +219,13 @@ export function validateMatch(obj) {
     games: [], rallies: [],
   };
   if (meta.demo === true) out.meta.demo = true;
+  // 影片開始時的比分（可省略＝第 1 局 0-0）
+  if (meta.startScore != null) {
+    const ss = normStartScore(meta.startScore);
+    const errs = ss ? startScoreErrors(ss, scoringOf({ meta: { scoring: { points, keyPointFrom: kp } } })) : (typeof meta.startScore === 'object' ? [] : ['影片開始時的比分不是物件']);
+    errors.push(...errs);
+    if (ss && !errs.length) out.meta.startScore = ss;
+  }
   // 開局安排
   const okPlayer = (x) => x && TEAMS.includes(x.team) && playersOf(x.team, disc).includes(x.player);
   const games = Array.isArray(obj.games) ? obj.games : [];
@@ -212,7 +237,7 @@ export function validateMatch(obj) {
     if (out.games.some(x => x.no === g.no)) { errors.push(`第 ${g.no} 局的開局安排重複`); continue; }
     out.games.push({ no: g.no, firstServer: { team: g.firstServer.team, player: g.firstServer.player }, firstReceiver: { team: g.firstReceiver.team, player: g.firstReceiver.player } });
   }
-  if (!out.games.some(g => g.no === 1)) out.games.push({ no: 1, firstServer: { team: 'Us', player: playersOf('Us', disc)[0] }, firstReceiver: { team: 'Opp', player: playersOf('Opp', disc)[0] } });
+  if (!out.games.some(g => g.no === (out.meta.startScore?.game ?? 1))) out.games.push({ no: out.meta.startScore?.game ?? 1, firstServer: { team: 'Us', player: playersOf('Us', disc)[0] }, firstReceiver: { team: 'Opp', player: playersOf('Opp', disc)[0] } });
   out.games.sort((a, b) => a.no - b.no);
   // 回合與擊球
   if (obj.rallies !== undefined && !Array.isArray(obj.rallies)) { errors.push('rallies 應該是陣列'); return fail(); }

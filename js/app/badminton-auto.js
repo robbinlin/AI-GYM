@@ -39,6 +39,7 @@ export function createAutoFlow(app) {
   };
   const review = createAutoReview({
     accept: () => accept(), recalib: () => { review.close(); enterCalib(); }, cancel: () => { cleanup(); app.ctx.show('home'); },
+    getDownloads: () => app.ctx.getDownloads?.(),
   });
 
   function stepTo(step) {
@@ -239,7 +240,7 @@ export function createAutoFlow(app) {
     let audioIn = null;
     if (audio?.onsets) audioIn = { onsets: audio.onsets };
     else if (audio?.ok) audioIn = { samples: audio.samples, sampleRate: audio.sampleRate, t0: audio.t0 };
-    const out = core.analyzeObservations({ frames, cam, fps, audio: audioIn, meta: { discipline: base.meta.discipline, nearTeam: st.nearTeam, title: base.meta.title } });
+    const out = core.analyzeObservations({ frames, cam, fps, audio: audioIn, meta: { discipline: base.meta.discipline, nearTeam: st.nearTeam, title: base.meta.title, points: base.meta.scoring.points, ...(base.meta.startScore ? { startScore: base.meta.startScore } : {}) } });
     // 保留設定畫面填的名稱、計分制、影片資訊與比賽編號，換上自動分析的局、回合與球員位置
     let match = out.match;
     try { match = core.mergeAutoIntoMatch(base, out.match); } catch (e) { console.error(e); }
@@ -272,9 +273,10 @@ export function createAutoFlow(app) {
     const r = st.result; if (!r?.match) return;
     const file = st.file;
     const m = r.match;
+    const view = r.cam ? { cam: r.cam, nearTeam: st.nearTeam, segment: { t0: st.t0, t1: st.t1 } } : null;   // 標記畫面的標註用（球員在影片上的位置）
     st.url = null; st.file = null;     // 影片交給標記畫面
     cleanup();
-    app.openAutoMatch(m, file);
+    app.openAutoMatch(m, file, view);
   }
 
   function cleanup() {
