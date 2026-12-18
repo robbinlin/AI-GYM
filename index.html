@@ -47,6 +47,8 @@
         <label class="btn primary" for="bm-video-input" data-sport="badminton" hidden>選擇比賽影片</label>
         <input type="file" id="bm-video-input" accept="video/*" class="visually-hidden">
         <button type="button" class="btn" id="bm-btn-novideo" data-sport="badminton" hidden>不用影片，直接記錄</button>
+        <label class="btn" for="bm-auto-input" data-sport="badminton" hidden>自動分析影片</label>
+        <input type="file" id="bm-auto-input" accept="video/*" class="visually-hidden">
         <label class="btn ghost" for="bm-import" data-sport="badminton" hidden>載入紀錄檔（JSON）</label>
         <input type="file" id="bm-import" accept=".json,application/json" class="visually-hidden">
       </div>
@@ -850,6 +852,97 @@
     <div class="bm-nav" data-bm-nav></div>
     <div id="bm-analysis-host" class="bm-analysis"></div>
     <aside class="card bm-drill" id="bm-drill" tabindex="-1" hidden aria-label="對應的回合"></aside>
+  </section>
+
+  <!-- 羽球：自動分析影片（選片段 → 校正 → 比賽設定 → 分析 → 檢查） -->
+  <section id="view-bm-auto" class="view" hidden>
+    <ol class="vb-steps" id="bma-steps" aria-label="步驟">
+      <li data-step="segment">選片段</li>
+      <li data-step="calib">校正球場</li>
+      <li data-step="setup">比賽設定</li>
+      <li data-step="run">分析</li>
+      <li data-step="review">檢查</li>
+    </ol>
+    <div class="card" id="bma-seg-card" hidden>
+      <div class="card-head"><h2>選要分析的片段</h2><span class="sub" id="bma-seg-sub"></span></div>
+      <div class="stage" id="bma-seg-stage"><video id="bma-seg-video" class="stage-video" playsinline muted preload="auto"></video></div>
+      <div class="transport">
+        <button type="button" class="btn small primary" id="bma-seg-play">播放</button>
+        <input type="range" id="bma-seg-seek" min="0" max="1" step="0.01" value="0" aria-label="影片時間">
+        <span class="mono clock" id="bma-seg-clock"></span>
+      </div>
+      <div class="vb-seg-range">
+        <div class="vb-seg-end"><span>起點</span><b class="mono" id="bma-seg-t0"></b><button type="button" class="btn small" id="bma-seg-set0">設成目前時間</button></div>
+        <div class="vb-seg-end"><span>終點</span><b class="mono" id="bma-seg-t1"></b><button type="button" class="btn small" id="bma-seg-set1">設成目前時間</button></div>
+      </div>
+      <div class="vb-seg-bar" id="bma-seg-bar" aria-hidden="true"><i></i></div>
+      <p class="status" id="bma-seg-msg" role="status"></p>
+      <p class="fine" id="bma-seg-eta"></p>
+      <div class="actions">
+        <button type="button" class="btn primary" id="bma-seg-next">下一步：校正球場</button>
+        <button type="button" class="btn ghost" id="bma-seg-cancel">取消</button>
+      </div>
+    </div>
+    <div class="card" id="bma-calib-card" hidden>
+      <div class="card-head"><h2>校正球場</h2><span class="sub" id="bma-calib-sub"></span></div>
+      <p class="fine">在主鏡頭（拍到整個球場）的畫面上，照示意圖點出球場線的交點。至少 4 個地面點，點越多越準。只分析和這個畫面一樣的鏡頭，切到特寫或重播的畫面會自動略過。</p>
+      <div id="bma-calib-host"></div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="bma-calib-go" disabled>下一步：比賽設定</button>
+        <button type="button" class="btn" id="bma-calib-back">回上一步</button>
+        <button type="button" class="btn ghost" id="bma-calib-cancel">取消</button>
+      </div>
+    </div>
+    <div class="card" id="bma-run-card" hidden>
+      <div class="card-head"><h2 id="bma-run-title">分析中</h2><span class="sub" id="bma-run-sub"></span></div>
+      <p class="status" id="bma-run-status" role="status" aria-live="polite"></p>
+      <div class="progress" id="bma-run-progress"><i></i></div>
+      <dl class="kv bma-run-kv">
+        <dt>已用時間</dt><dd class="mono" id="bma-run-elapsed">—</dd>
+        <dt>估計剩餘</dt><dd class="mono" id="bma-run-eta">—</dd>
+        <dt>分析到</dt><dd class="mono" id="bma-run-at">—</dd>
+      </dl>
+      <p class="fine">分析時請保持這個頁面開著。影片只在這台裝置上處理，不會上傳。按「停止」會保留已經分析的部分。</p>
+      <div class="actions">
+        <button type="button" class="btn" id="bma-run-stop">停止，用已分析的部分</button>
+        <button type="button" class="btn ghost" id="bma-run-cancel">取消分析</button>
+      </div>
+    </div>
+    <div id="bma-review" hidden>
+      <header class="tn-head">
+        <p class="eyebrow" id="bma-rv-eyebrow"></p>
+        <h1>自動分析的結果 <em>請檢查</em></h1>
+        <p class="bm-caption">這是程式從影片自動判斷的結果，一定要檢查。擊球時刻、擊球者與站位是量出來的；球種只是依規則給的建議；沒把握的地方留空。</p>
+      </header>
+      <div class="bma-rv-grid">
+        <div class="card bma-rv-video-card">
+          <div class="stage bm-stage" id="bma-rv-stage"><video id="bma-rv-video" class="stage-video" playsinline muted preload="auto"></video><canvas id="bma-rv-overlay" class="bma-overlay" aria-hidden="true"></canvas></div>
+          <div class="transport">
+            <button type="button" class="btn small primary" id="bma-rv-play">播放</button>
+            <input type="range" id="bma-rv-seek" min="0" max="1" step="0.01" value="0" aria-label="影片時間">
+            <span class="mono clock" id="bma-rv-clock"></span>
+          </div>
+          <div class="transport wrap">
+            <label class="check"><input type="checkbox" id="bma-rv-ov" checked> 疊上球場線與球員</label>
+            <span class="fine" id="bma-rv-hitter" role="status"></span>
+          </div>
+          <div class="chart-legend" id="bma-rv-legend"></div>
+        </div>
+        <div class="card" id="bma-rv-report-card">
+          <div class="card-head"><h2>分析摘要</h2><span class="sub" id="bma-rv-report-sub"></span></div>
+          <div id="bma-rv-report"></div>
+          <div class="actions">
+            <button type="button" class="btn primary" id="bma-rv-accept">接受，進入標記畫面</button>
+            <button type="button" class="btn" id="bma-rv-recalib">重新校正再分析</button>
+            <button type="button" class="btn ghost" id="bma-rv-cancel">放棄這次分析</button>
+          </div>
+        </div>
+      </div>
+      <div class="card" id="bma-rv-rallies-card">
+        <div class="card-head"><h2>回合</h2><span class="sub" id="bma-rv-rallies-sub">點一個回合跳到影片，並列出各拍</span></div>
+        <div id="bma-rv-rallies"></div>
+      </div>
+    </div>
   </section>
 
   <!-- 羽球：回合重播 -->

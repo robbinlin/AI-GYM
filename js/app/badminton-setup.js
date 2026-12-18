@@ -6,7 +6,7 @@ import { createMatch, updateMeta, setGameStart } from '../sports/badminton/model
 import { $, h } from './badminton-dom.js';
 
 /**
- * opts：{ match（既有比賽，新比賽為 null）, video（{name,duration}｜null）, onDone(match), onCancel() }
+ * opts：{ match（既有比賽，新比賽為 null）, video（{name,duration}｜null）, onDone(match), onCancel(), auto（自動分析用：一定逐拍、按鈕改成「開始分析」）}
  */
 export function renderSetup(opts) {
   const host = $('#bm-setup-host');
@@ -55,14 +55,13 @@ export function renderSetup(opts) {
     h('div', { class: 'fields' },
       field('先發球', serverSel, '從右發球區發球。'),
       field('先接發', recvSel, '站在對方的右發球區。之後各局預設由上一局的贏方先發。')),
-    h('h3', {}, '標記方式'),
-    modeBox,
-    h('p', { class: 'fine' }, '逐拍：每一拍記球種與落點，可以看完整的戰術統計與 3D 重播。只記回合：每一分只記得分方、結局與拍數，比較快。之後都可以回來改。'),
+    ...(opts.auto ? [h('p', { class: 'fine', id: 'bm-setup-auto-note' }, '自動分析會逐拍產生紀錄。賽別決定要找 2 位還是 4 位球員；第一局的發球安排只用來核對，實際的發球方以影片裡判斷的為準。')]
+      : [h('h3', {}, '標記方式'), modeBox, h('p', { class: 'fine' }, '逐拍：每一拍記球種與落點，可以看完整的戰術統計與 3D 重播。只記回合：每一分只記得分方、結局與拍數，比較快。之後都可以回來改。')]),
   );
   const warn = h('div', { class: 'notice', id: 'bm-setup-warn', hidden: true });
   const err = h('p', { class: 'err', role: 'alert', hidden: true });
   f.append(warn, err, h('div', { class: 'actions' },
-    h('button', { type: 'submit', class: 'btn primary', id: 'bm-setup-save' }, m ? '儲存設定' : '開始記錄'),
+    h('button', { type: 'submit', class: 'btn primary', id: 'bm-setup-save' }, opts.auto ? '開始分析' : m ? '儲存設定' : '開始記錄'),
     h('button', { type: 'button', class: 'btn ghost', onclick: () => opts.onCancel() }, '取消')));
   host.append(f);
 
@@ -90,7 +89,7 @@ export function renderSetup(opts) {
       keyPointFrom: Number.isFinite(kp) && kp >= 0 ? kp : SCORING[+ptsSel.value].keyPointFrom,
       usName: v('usName'), oppName: v('oppName'), usPlayers: [v('usA'), v('usB')], oppPlayers: [v('opp1'), v('opp2')],
       firstServer: { team: st, player: sp }, firstReceiver: { team: rt, player: rp },
-      mode: f.querySelector('input[name="mode"]:checked')?.value === 'rally' ? 'rally' : 'shot',
+      mode: !opts.auto && f.querySelector('input[name="mode"]:checked')?.value === 'rally' ? 'rally' : 'shot',
     };
   }
   /** 會不會讓比分或發球重算。 */

@@ -112,9 +112,9 @@ export function createBadminton(ctx) {
     const box = $('#bm-vmarks'); box.textContent = '';
     if (!S.videoUrl || !S.match || !(video.duration > 0)) return;
     S.match.rallies.forEach((r, i) => {
-      const t = r.tStart ?? r.shots[0]?.t; if (!Number.isFinite(t)) return;
+      const t = r.tStart ?? r.shots[0]?.t; if (!Number.isFinite(t) || t > video.duration) return;
       const t1 = r.tEnd ?? r.shots.at(-1)?.t ?? t;
-      box.append(h('i', { class: r.winner === 'Us' ? 'us' : r.winner === 'Opp' ? 'opp' : '', style: `left:${(t / video.duration * 100).toFixed(2)}%;width:${Math.max(0.4, (t1 - t) / video.duration * 100).toFixed(2)}%`, title: r.id }));
+      box.append(h('i', { class: r.winner === 'Us' ? 'us' : r.winner === 'Opp' ? 'opp' : '', style: `left:${(t / video.duration * 100).toFixed(2)}%;width:${Math.max(0.4, (Math.min(t1, video.duration) - t) / video.duration * 100).toFixed(2)}%`, title: r.id }));
     });
   }
   const vUpd = () => { $('#bm-vclock').textContent = `${clock(video.currentTime)} / ${clock(video.duration)}`; $('#bm-vseek').value = video.currentTime; };
@@ -212,6 +212,23 @@ export function createBadminton(ctx) {
   }
   function startWithVideo(file) { cleanup(); attachVideo(file); startSetup({ name: file.name, duration: null }); }
   function startNoVideo() { cleanup(); startSetup(null); }
+  // ---------- 自動分析影片（第一次用到才載入）----------
+  let auto = null;
+  async function getAuto() {
+    if (!auto) {
+      const mod = await import('./badminton-auto.js');
+      auto = mod.createAutoFlow({ ctx, renderSetup: (o) => { renderNav(); renderSetup(o); $('#bm-setup-title').textContent = '比賽設定（自動分析）'; }, openAutoMatch, status });
+      api.auto = auto;
+    }
+    return auto;
+  }
+  async function startAuto(file) { cleanup(); (await getAuto()).start(file); }
+  /** 接受自動分析的結果：影片交給標記畫面，紀錄存到這台裝置，進入標記畫面。 */
+  function openAutoMatch(m, file) {
+    if (file) attachVideo(file);
+    openMatch(m);
+    status('已接受自動分析的結果。標「自動」的欄位是程式判斷的，球種標「建議」；請逐回合檢查。');
+  }
   function startDemo() { cleanup(); openMatch(makeDemoMatch(), { demo: true, view: 'bmanalysis' }); }
   async function importFile(file) {
     cleanup();
@@ -277,6 +294,7 @@ export function createBadminton(ctx) {
   const views = (n) => ({ bmtag: $('#view-bm-tag'), bmreplay: $('#view-bm-replay') })[n];
 
   function cleanup() {
+    auto?.cleanup();
     replay.close(); replay.releaseVideo();
     releaseVideo();
     S.match = null; S.demo = false; S.undo = []; S.redo = []; S.view = null; S.saveError = null;
@@ -285,7 +303,7 @@ export function createBadminton(ctx) {
   }
 
   const api = {
-    startWithVideo, startNoVideo, startDemo, importFile, renderHome, cleanup, continueMatch,
+    startWithVideo, startNoVideo, startDemo, importFile, renderHome, cleanup, continueMatch, startAuto, getAuto, auto: null,
     state: S,
     // 測試用入口
     get tag() { return tag; }, get analysis() { return analysis; }, get replay() { return replay; },

@@ -34,7 +34,7 @@ export function createAnalysis(app) {
     const t = h('table', { class: `bm-table ${cls}` }, h('thead', {}, h('tr', {}, ...head.map(x => h('th', {}, x)))), h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map(c => h('td', {}, c ?? '—'))))));
     return h('div', { class: 'table-wrap' }, t);
   }
-  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 匯出: 'export' };
+  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 匯出: 'export' };
   const section = (title, sub, ...kids) => h('section', { class: 'card bm-sec', id: `bm-sec-${SEC_ID[title] || 'x'}` }, h('div', { class: 'card-head' }, h('h2', {}, title), sub ? h('span', { class: 'sub' }, sub) : null), ...kids);
 
   // ---------- 回合清單（點數字之後） ----------
@@ -203,6 +203,29 @@ export function createAnalysis(app) {
     return section('球員與節奏', st.doubles ? '雙打' : '單打（略去隊形與被針對）', ...kids);
   }
 
+  // ---------- 移動（自動分析量到的球員位置，規格 11.5 第 6 項）----------
+  function moveSec(st) {
+    const m = M(), mv = st.movement;
+    const ORDER = ['Us_A', 'Us_B', 'Opp_1', 'Opp_2'];
+    const codes = Object.keys(mv.players).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+    const name = (code) => { const [t, p] = code.split('_'); return `${t === 'Us' ? '我方' : '對方'} ${p}${playerShort(m, t, p) !== p ? `（${playerShort(m, t, p)}）` : ''}`; };
+    const rows = codes.map(code => { const v = mv.players[code]; return [name(code), v.time > 0 ? `${num(v.distance, 0)} m` : '—', v.time > 0 ? `${num(v.time, 0)} 秒` : '—', num(v.avgSpeed, 2), num(v.maxSpeed, 2)]; });
+    const heats = codes.map(code => {
+      const v = mv.players[code], team = code.split('_')[0];
+      const max = Math.max(1e-9, ...ZONES.map(z => v.heat[z] || 0));
+      const cells = ZONES.map(z => { const { r, c } = zoneToScreen(team, z); const a = v.heat[z] || 0;
+        return { r, c, el: h('div', { class: 'bm-heat-cell', 'data-zone': String(z), style: `--a:${(a / max).toFixed(3)}`, title: `${z} ${ZONE_NAME[z]}` }, h('b', {}, v.heatN ? `${Math.round(a * 100)}%` : '—'), h('small', {}, String(z))) }; });
+      const g = h('div', { class: `bm-heat ${team === 'Opp' ? 'top' : 'bottom'}`, 'data-team': team === 'Us' ? 'Opp' : 'Us' });
+      cells.sort((a, b) => a.r - b.r || a.c - b.c).forEach(x => g.append(x.el));
+      return h('div', { class: 'bm-heat-wrap', 'data-code': code }, h('h3', {}, name(code)), g);
+    });
+    return section('移動', '自動分析量到的球員位置', 
+      table(['球員', '移動距離', '量到的時間', '平均速度（m/s）', '最高速度（m/s）'], rows, 'bm-move-table'),
+      h('h3', {}, '站位熱區（在自己半場各區停留的時間比例）'),
+      h('div', { class: 'bm-move-heat' }, ...heats),
+      h('p', { class: 'fine' }, `只算回合進行中、主鏡頭畫面、信心高的位置（${mv.rallies} 個回合）。距離與速度是腳點在地面上的移動，經過平滑；球員被擋住或量不到的時段不算。九宮格的方向和標記畫面的球場圖一樣（對方在上）。`));
+  }
+
   // ---------- 匯出 ----------
   function exportSec() {
     const m = M();
@@ -251,13 +274,15 @@ export function createAnalysis(app) {
     host.textContent = '';
     const notes = h('div', { class: 'bm-notes' });
     if (app.isDemo()) notes.append(h('div', { class: 'notice info bm-demo-note' }, h('b', {}, '模擬資料'), '這是程式用固定亂數產生的模擬女雙比賽，用來示範功能，不是真實比賽；修改不會存到這台裝置。'));
-    notes.append(h('div', { class: 'notice' }, h('b', {}, '這些數字來自人工標記'), `統計是依你標記的內容計算，不是自動判讀；分母小於 ${DEFAULTS.smallSample} 的比率標「樣本少」，只能當參考。`));
+    if (m.rallies.some(r => r.auto)) notes.append(h('div', { class: 'notice', id: 'bm-auto-stat-note' }, h('b', {}, '這場的紀錄來自自動分析'), `回合、擊球時刻、擊球者與站位是程式從影片判斷的，球種是規則建議；請先在標記畫面檢查、修正，統計才可靠。分母小於 ${DEFAULTS.smallSample} 的比率標「樣本少」，只能當參考。`));
+    else notes.append(h('div', { class: 'notice' }, h('b', {}, '這些數字來自人工標記'), `統計是依你標記的內容計算，不是自動判讀；分母小於 ${DEFAULTS.smallSample} 的比率標「樣本少」，只能當參考。`));
     host.append(notes, filterBar(st), jumpRow());
     if (!st.overview.rallies) {
       host.append(h('div', { class: 'card' }, h('p', {}, '這個篩選條件下沒有已記完的回合。')));
     } else {
       host.append(overview(st, dm), lengths(st), coach(st));
       if (dm.some(d => d.shots.length)) host.append(shotsSec(st, dm), landingSec(st, dm), playersSec(st));
+      if (st.movement && Object.keys(st.movement.players).length) host.append(moveSec(st));
       else host.append(h('div', { class: 'card' }, h('p', { class: 'fine' }, '這場只記了回合，沒有逐拍資料，所以沒有球種、方向、落點與球員的統計。')));
     }
     host.append(exportSec());

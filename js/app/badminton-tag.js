@@ -14,6 +14,22 @@ import { $, h, clock, num, srcTag, choiceRow, playerShort, teamName } from './ba
 export const TYPE_KEYS = 'QWERTYUIASDFGJKLZXCVBM';
 
 /**
+ * 自動分析的紀錄（規格 11.5）：shot.auto.fields 列出哪些欄位是程式從影片判斷的。使用者改了某個欄位，就把它從 fields 移除
+ * （和修改放在同一次 commit，復原時一起回來）。沒有 auto 的拍子原樣回傳 patch。
+ */
+export function withAutoEdited(shot, patch) {
+  const a = shot?.auto;
+  if (!a || !Array.isArray(a.fields)) return patch;
+  const fields = a.fields.filter(f => !(f in patch));
+  if (fields.length === a.fields.length) return patch;
+  return { ...patch, auto: { ...a, fields, ...('type' in patch ? { typeSuggested: false } : {}) } };
+}
+/** 這一拍的某個欄位是不是自動分析帶出來、使用者還沒改過的。 */
+export const isAutoField = (shot, f) => !!shot?.auto && Array.isArray(shot.auto.fields) && shot.auto.fields.includes(f);
+/** 「建議」的小標記（球種）。 */
+const suggestTag = () => h('span', { class: 'bm-src suggest', title: '自動分析依規則建議的球種，請確認；點別的球種就換成你的' }, '建議');
+
+/**
  * app：{ match（getter）, commit(m, opts), undo(), redo(), video, prefs, setPref(k,v), openReplay(i), status(msg) }
  * video：{ has(), time(), seek(t), play(), pause(), paused(), frame(dir), back(sec) }
  */
@@ -86,11 +102,11 @@ export function createTagView(app) {
   function setShot(patch, label) {
     const i = T.cursor, k = T.sel, m = M();
     if (i == null || !m.rallies[i]?.shots[k]) return;
-    let next = updateShot(m, i, k, patch);
+    let next = updateShot(m, i, k, withAutoEdited(m.rallies[i].shots[k], patch));
     // 落點改了：下一拍的起點如果是自動帶的（等於舊落點或空的），跟著改
     if ('endZone' in patch) {
       const nx = m.rallies[i].shots[k + 1], old = m.rallies[i].shots[k].endZone;
-      if (nx && (nx.startZone == null || nx.startZone === old)) next = updateShot(next, i, k + 1, { startZone: isZone(patch.endZone) ? patch.endZone : null });
+      if (nx && (nx.startZone == null || nx.startZone === old)) next = updateShot(next, i, k + 1, withAutoEdited(nx, { startZone: isZone(patch.endZone) ? patch.endZone : null }));
     }
     app.commit(next, { label });
   }
@@ -133,7 +149,13 @@ export function createTagView(app) {
     T.liveOpen = true; T.cursor = M().rallies.length - 1; T.ending = true;
     render();
   }
-  function setRally(patch, label) { if (T.cursor == null) return; app.commit(updateRally(M(), T.cursor, patch), { label }); render(); }
+  function setRally(patch, label) {
+    if (T.cursor == null) return;
+    // 自動分析由下一回合的發球方推出的得分方：使用者改了得分方，就不再標「自動」
+    const r = M().rallies[T.cursor];
+    if ('winner' in patch && r?.auto?.winnerFrom) patch = { ...patch, auto: { ...r.auto, winnerFrom: null } };
+    app.commit(updateRally(M(), T.cursor, patch), { label }); render();
+  }
   function deleteShot() {
     const i = T.cursor, r = M().rallies[i]; if (!r?.shots[T.sel]) return;
     app.commit(removeShot(M(), i, T.sel), { label: '刪除一拍' });
@@ -267,30 +289,32 @@ export function createTagView(app) {
     const head = h('div', { class: 'bm-shot-head' },
       h('b', {}, `第 ${k + 1} 拍`),
       h('span', { class: `bm-team-tag ${ds.team === 'Us' ? 'us' : 'opp'}` }, `${teamName(m, ds.team)}擊球`, srcTag('auto')),
-      h('span', { class: 'mono sub' }, Number.isFinite(s.t) ? clock(s.t) : '沒有時間'));
+      h('span', { class: 'mono sub' }, Number.isFinite(s.t) ? clock(s.t) : '沒有時間'), isAutoField(s, 't') ? srcTag('auto') : null,
+      s.auto && Number.isFinite(s.auto.conf) ? h('span', { class: 'fine bm-auto-conf', title: '自動分析對這一拍的信心' }, `信心 ${Math.round(s.auto.conf * 100)}%`) : null);
     box.append(head);
     // 擊球者（雙打）
     if (dbl()) {
       const pred = predictPlayer(m, i, k);
-      const src = s.player ? (s.player === pred ? 'auto' : 'manual') : null;
+      const src = s.player ? (s.player === pred || isAutoField(s, 'player') ? 'auto' : 'manual') : null;
       const opts = playersOf(ds.team, disc()).map(p => ({ value: p, label: playerShort(m, ds.team, p) === p ? `${ds.team === 'Us' ? '我方' : '對方'} ${p}` : playerShort(m, ds.team, p) }));
       box.append(h('div', { class: 'bm-field' }, h('span', { class: 'bm-label' }, '擊球者', srcTag(src), h('kbd', { class: 'bm-key' }, 'P')),
         choiceRow({ options: opts, value: ds.player, src, cls: 'bm-players', label: '擊球者', onPick: (v) => setShot({ player: v ?? pred }, '擊球者') })));
     }
     // 球種
     const groups = shotTypeOptions(disc(), k + 1);
-    const typeBox = h('div', { class: 'bm-field' }, h('span', { class: 'bm-label' }, '球種', s.type ? srcTag('manual') : h('span', { class: 'bm-need' }, '請選')));
+    const typeSug = !!s.type && isAutoField(s, 'type');
+    const typeBox = h('div', { class: 'bm-field' }, h('span', { class: 'bm-label' }, '球種', s.type ? (typeSug ? suggestTag() : srcTag('manual')) : h('span', { class: 'bm-need' }, '請選')));
     let n = 0;
     const tg = h('div', { class: 'bm-types' });
     for (const g of groups) {
       tg.append(h('div', { class: 'bm-type-group' }, h('span', { class: 'bm-group' }, g.group),
-        choiceRow({ options: g.types.map(t => ({ value: t, label: t, key: TYPE_KEYS[n++] })), value: s.type, src: 'manual', allowClear: true, label: g.group, onPick: (v) => { setShot({ type: v }, '球種'); T.reveal = v ? '.bm-court-wrap' : null; render(); } })));
+        choiceRow({ options: g.types.map(t => ({ value: t, label: t, key: TYPE_KEYS[n++] })), value: s.type, src: typeSug ? 'suggest' : 'manual', allowClear: !typeSug, label: g.group, onPick: (v) => { setShot({ type: v }, '球種'); T.reveal = v ? '.bm-court-wrap' : null; render(); } })));
     }
     typeBox.append(tg);
     box.append(typeBox);
     // 球場：起點與落點
     const predS = predictStart(m, i, k);
-    const startSrc = s.startZone != null ? (s.startZone === predS ? 'auto' : 'manual') : null;
+    const startSrc = s.startZone != null ? (s.startZone === predS || isAutoField(s, 'startZone') ? 'auto' : 'manual') : null;
     const isLast = k === r.shots.length - 1;
     box.append(h('div', { class: 'bm-field' },
       h('span', { class: 'bm-label' }, '起點與落點',
@@ -348,7 +372,9 @@ export function createTagView(app) {
             h('button', { type: 'button', class: 'btn small', id: 'bm-set-end', onclick: () => setRally({ tEnd: now() }, '結束時間') }, `結束 ${clock(r.tEnd)}`))));
       }
     }
-    box.append(row('得分方', 'winner', [{ value: 'Us', label: `${teamName(m, 'Us')}得分` }, { value: 'Opp', label: `${teamName(m, 'Opp')}得分` }], d.winner));
+    const winEff = r.auto?.winnerFrom && r.winner && d.winner.v === r.winner ? { ...d.winner, src: 'auto' } : d.winner;
+    box.append(row('得分方', 'winner', [{ value: 'Us', label: `${teamName(m, 'Us')}得分` }, { value: 'Opp', label: `${teamName(m, 'Opp')}得分` }], winEff));
+    if (r.auto?.issues?.length) box.append(h('p', { class: 'fine bm-warn', id: 'bm-auto-issues' }, `自動分析的提醒：${r.auto.issues.join('、')}`));
     box.append(row('結局性質', 'endType', END_TYPES.map(v => ({ value: v, label: v })), d.endType));
     box.append(row('失分原因', 'errorReason', errorReasons(disc()).map(v => ({ value: v, label: v })), d.errorReason));
     if (dbl()) box.append(row('關鍵責任人', 'keyPlayer', keyPlayers(disc()).map(v => ({ value: v, label: v === 'AB配合' ? 'AB 配合' : playerShort(m, 'Us', v) !== v ? `${v}（${playerShort(m, 'Us', v)}）` : v })), d.keyPlayer));
@@ -430,6 +456,7 @@ export function createTagView(app) {
         d.endType.v ? h('span', { class: 'dim' }, d.endType.v) : null,
         d.pattern.v ? h('span', { class: 'dim' }, d.pattern.v) : null,
         e.isKeyPoint ? h('span', { class: 'bm-badge key' }, '關鍵') : null,
+        r.auto ? h('span', { class: `bm-badge bm-auto-badge ${r.auto.conf >= 0.7 ? 'good' : r.auto.conf >= 0.4 ? 'warn' : 'bad'}`, title: (r.auto.issues || []).join('、') || '自動分析產生的回合' }, r.auto.issues?.length ? `自動・${r.auto.issues.length} 個提醒` : '自動') : null,
         Number.isFinite(r.tStart ?? r.shots[0]?.t) ? h('span', { class: 'mono dim' }, clock(r.tStart ?? r.shots[0]?.t)) : null));
       if (on) {
         li.append(h('div', { class: 'bm-rally-acts' },

@@ -21,6 +21,7 @@ const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') 
 const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
 const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), jumprec: $('#view-jumprec'), result: $('#view-result'), jump: $('#view-jump'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb'), bmsetup: $('#view-bm-setup'), bmtag: $('#view-bm-tag'), bmanalysis: $('#view-bm-analysis'), bmreplay: $('#view-bm-replay') };
+views.bmauto = $('#view-bm-auto');   // 羽球自動分析影片
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false, jumpView: null };
 
 function show(name) {
@@ -116,6 +117,13 @@ $('#bm-video-input').addEventListener('change', async (ev) => {
   if (!file) return;
   homeError(''); cleanup();
   try { (await loadBadminton()).startWithVideo(file); } catch (e) { console.error(e); show('home'); homeError(BM_LOAD_FAIL); }
+});
+$('#bm-auto-input').addEventListener('change', async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = '';
+  if (!file) return;
+  homeError(''); cleanup();
+  try { (await loadBadminton()).startAuto(file); } catch (e) { console.error(e); show('home'); homeError(BM_LOAD_FAIL); }
 });
 $('#bm-btn-novideo').addEventListener('click', async () => {
   homeError(''); cleanup();

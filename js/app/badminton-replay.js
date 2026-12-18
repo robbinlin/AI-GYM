@@ -29,6 +29,9 @@ export function createReplayView(app) {
     R.rp = rp;
     const tl = scoreTimeline(m)[i], r = m.rallies[i];
     $('#bm-rp-title').textContent = `${r.id} 回合重播`;
+    // 自動分析的紀錄有量到的球員位置（match.track）：3D 重播用量到的位置，說明文字跟著改
+    const cap = $('#bm-rp-caption'); cap.dataset.base ??= cap.textContent;
+    cap.textContent = m.track ? '球員位置是從影片量到的（量不到的時段依區域補上）；球的弧線依球種推估，不是量測到的軌跡。' : cap.dataset.base;
     $('#bm-rp-eyebrow').textContent = '';
     $('#bm-rp-eyebrow').append(...[
       h('span', {}, setScoreStr(tl)), h('span', {}, `發球 ${serverInfoStr(tl)}`), h('span', {}, `${rp.shots.length} 拍`),

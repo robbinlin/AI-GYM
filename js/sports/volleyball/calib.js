@@ -150,13 +150,16 @@ export function calibrate(points, opts = {}) {
   if (plausibleCam(first)) return first;
   // 不合理（相機在地面以下或重投影誤差大）：可能是點標反了（左右鏡射、兩隊對調）。試球場的對稱換標，
   // 換標後合理且誤差最小的就採用，並在結果裡註明用了哪一種換標。
+  // 其他球場（羽球）可以用 opts.landmarks／opts.relabelings／opts.relabelNames 換掉排球的地標表；沒給時照舊用排球的。
+  const relabelings = opts.relabelings || RELABELINGS;
+  const relabelNames = opts.relabelNames || RELABEL_NAME;
   let best = null;
-  for (const [name, fn] of Object.entries(RELABELINGS)) {
+  for (const [name, fn] of Object.entries(relabelings)) {
     const c = calibrateOnce(points.map(p => ({ ...p, id: fn(p.id) })), opts);
     if (plausibleCam(c) && (!best || c.rmsPx < best.rmsPx)) best = { ...c, relabeled: name };
   }
   if (best) {
-    best.warnings = [`地標的標記可能反了，已自動改用「${RELABEL_NAME[best.relabeled]}」的對應（原本的重投影誤差 ${first.rmsPx.toFixed(1)} px，相機高度 ${first.C[2].toFixed(2)} m）`];
+    best.warnings = [`地標的標記可能反了，已自動改用「${relabelNames[best.relabeled] || best.relabeled}」的對應（原本的重投影誤差 ${first.rmsPx.toFixed(1)} px，相機高度 ${first.C[2].toFixed(2)} m）`];
     best.groundSigma = (x, y) => groundSigmaOf(best, x, y);
     return best;
   }
@@ -215,7 +218,7 @@ function calibrateOnce(points, opts = {}) {
   const cx = width / 2, cy = height / 2;
   // 像素橫向倍數（預設 1＝正方形）：先把 u 除回正方形像素的座標，照正方形像素解，最後再放回相機裡
   const aspect = opts.aspect ?? 1;
-  const lmk = new Map(landmarks(netHeight).map(l => [l.id, l]));
+  const lmk = new Map((opts.landmarks || landmarks(netHeight)).map(l => [l.id, l]));
   const obs = [];
   for (const p of points) {
     const l = lmk.get(p.id);

@@ -58,6 +58,7 @@ export function newRally(o = {}) {
     id: '', game: 1, tStart: o.tStart ?? null, tEnd: o.tEnd ?? null, shots: (o.shots || []).map(newShot),
     totalShots: o.totalShots ?? null, winner: o.winner ?? null, endType: o.endType ?? null, errorReason: o.errorReason ?? null,
     keyPlayer: o.keyPlayer ?? null, pattern: o.pattern ?? null, override: o.override ?? null, note: o.note ?? '',
+    ...(o.auto ? { auto: clone(o.auto) } : {}),
   };
 }
 
@@ -67,6 +68,7 @@ export function newShot(o = {}) {
     no: o.no ?? 0, t: o.t ?? null, team: o.team ?? null, player: o.player ?? null,
     startZone: o.startZone ?? null, endZone: o.endZone ?? null, type: o.type ?? null,
     direction: o.direction ?? null, initiative: o.initiative ?? null, formation: o.formation ?? null,
+    ...(o.auto ? { auto: clone(o.auto) } : {}),
   };
 }
 
@@ -118,6 +120,42 @@ export const updateMeta = (match, patch, opts) => edit(match, m => Object.assign
 const isStr = (v) => typeof v === 'string';
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const nullOr = (v, ok) => v === null || v === undefined || ok(v);
+
+// ---------- 自動分析的附加欄位（規格 11.5 第 5 項）；沒有的舊紀錄照舊 ----------
+/** shot.auto 的 fields 可以列的欄位（使用者改過的欄位由介面移除）。 */
+export const AUTO_SHOT_FIELDS = ['t', 'team', 'player', 'startZone', 'endZone', 'type'];
+const isConf = (v) => isNum(v) && v >= 0 && v <= 1;
+/** 檢查 shot.auto；回傳整理過的物件，錯誤推進 errors。 */
+function checkShotAuto(a, tag, errors) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) { errors.push(`${tag} 的自動分析資訊（auto）不是物件`); return null; }
+  if (!isConf(a.conf)) errors.push(`${tag} 的自動分析信心（auto.conf）要是 0–1 的數字`);
+  const fields = a.fields ?? [];
+  if (!Array.isArray(fields) || fields.some(f => !AUTO_SHOT_FIELDS.includes(f))) errors.push(`${tag} 的自動欄位清單（auto.fields）不正確`);
+  if (a.typeSuggested !== undefined && typeof a.typeSuggested !== 'boolean') errors.push(`${tag} 的 auto.typeSuggested 要是 true／false`);
+  return { conf: a.conf, fields: Array.isArray(fields) ? [...fields] : [], typeSuggested: !!a.typeSuggested };
+}
+function checkRallyAuto(a, tag, errors) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) { errors.push(`${tag} 的自動分析資訊（auto）不是物件`); return null; }
+  if (!isConf(a.conf)) errors.push(`${tag} 的自動分析信心（auto.conf）要是 0–1 的數字`);
+  if (!nullOr(a.winnerFrom, v => v === 'nextServe')) errors.push(`${tag} 的得分方來源（auto.winnerFrom）只能是 nextServe 或 null`);
+  const issues = a.issues ?? [];
+  if (!Array.isArray(issues) || issues.some(x => !isStr(x))) errors.push(`${tag} 的自動分析問題清單（auto.issues）要是文字陣列`);
+  return { conf: a.conf, winnerFrom: a.winnerFrom ?? null, issues: Array.isArray(issues) ? [...issues] : [] };
+}
+/** 檢查 match.track：{ hz, players: { 擊球者代碼: [[t, x, y]…] } }。 */
+function checkTrack(tk, disc, errors) {
+  if (!tk || typeof tk !== 'object' || Array.isArray(tk)) { errors.push('球員位置（track）不是物件'); return null; }
+  if (!(isNum(tk.hz) && tk.hz > 0)) errors.push(`球員位置的取樣率（track.hz）不正確：${tk.hz}`);
+  const codes = TEAMS.flatMap(team => playersOf(team, disc).map(p => `${team}_${p}`));
+  const players = {};
+  if (!tk.players || typeof tk.players !== 'object' || Array.isArray(tk.players)) { errors.push('球員位置（track.players）不是物件'); return null; }
+  for (const [code, arr] of Object.entries(tk.players)) {
+    if (!codes.includes(code)) { errors.push(`球員位置的球員代碼不正確：${code}`); continue; }
+    if (!Array.isArray(arr) || arr.some(q => !Array.isArray(q) || q.length !== 3 || !q.every(isNum))) { errors.push(`${code} 的位置資料要是 [t, x, y] 的陣列`); continue; }
+    players[code] = arr.map(q => [q[0], q[1], q[2]]);
+  }
+  return { hz: tk.hz, players };
+}
 
 /**
  * 驗證並補預設。回傳 { ok, errors:[原因…], match }；ok 為 false 時 match 為 null。
@@ -212,7 +250,9 @@ export function validateMatch(obj) {
       if (!nullOr(s.direction, v => DIRECTIONS.includes(v))) errors.push(`${st} 的方向不正確：${s.direction}`);
       if (!nullOr(s.initiative, v => INITIATIVES.includes(v))) errors.push(`${st} 的主動性不正確：${s.initiative}`);
       if (!nullOr(s.formation, v => FORMATIONS.includes(v))) errors.push(`${st} 的隊形不正確：${s.formation}`);
+      if (s.auto != null) checkShotAuto(s.auto, st, errors);
     });
+    const rAuto = r.auto != null ? checkRallyAuto(r.auto, tag, errors) : null;
     if (errors.length > e0) return;
     out.rallies.push({
       id: '', game: 1, tStart: r.tStart ?? null, tEnd: r.tEnd ?? null,
@@ -221,8 +261,26 @@ export function validateMatch(obj) {
       keyPlayer: r.keyPlayer ?? null, pattern: r.pattern ?? null,
       override: o && (o.serveTeam || o.server || o.serveSide) ? { serveTeam: o.serveTeam ?? null, server: o.server ?? null, serveSide: o.serveSide ?? null } : null,
       note: isStr(r.note) ? r.note : '',
+      ...(rAuto ? { auto: rAuto } : {}),
     });
+    const last = out.rallies[out.rallies.length - 1];
+    (r.shots || []).forEach((s, k) => { if (s.auto != null) last.shots[k].auto = checkShotAuto(s.auto, '', []); });
   });
+  if (obj.track != null) { const tk = checkTrack(obj.track, disc, errors); if (tk) out.track = tk; }
   if (errors.length) return fail();
-  return { ok: true, errors: [], match: syncMatch(out, { touch: false }) };
+  const synced = syncMatch(out, { touch: false });
+  // 擊球隊伍由發球方與輪流推出來；雙打的球員代碼插入、刪除回合後可能暫時不屬於那一隊（見 syncMatch 的說明），
+  // 這種情形不拒絕（推導時當成沒填），但回報出來，介面與自動分析都要能看到
+  const warnings = teamPlayerMismatches(synced).map(x => `${x.rallyId} 第 ${x.no} 拍：擊球隊伍是 ${x.team}，球員代碼卻是 ${x.player}`);
+  return { ok: true, errors: [], warnings, match: synced };
+}
+
+/** 擊球隊伍和球員代碼不一致的拍（我方只能是 A／B、對方只能是 1／2）。回傳 [{ rally（索引）, rallyId, no, team, player }]。 */
+export function teamPlayerMismatches(match) {
+  const disc = match.meta.discipline;
+  const out = [];
+  (match.rallies || []).forEach((r, i) => (r.shots || []).forEach(s => {
+    if (s.player != null && s.team && !playersOf(s.team, disc).includes(s.player)) out.push({ rally: i, rallyId: r.id, no: s.no, team: s.team, player: s.player });
+  }));
+  return out;
 }

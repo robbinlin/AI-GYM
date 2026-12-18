@@ -38,6 +38,20 @@ export function zonePoint(team, zone, singles = false) {
 }
 
 /**
+ * 區域代表點的反向：位置（比賽座標）→ 那個半場主人視角的九宮格區域。排的界線：前排＝網到前發球線，
+ * 中排與後排平分前發球線到底線（和 ROW_DEPTH 的中心一致）；欄三等分。站在界外（例如底線後面）時歸到最近的格；
+ * 位置在另一隊的半場（離網超過 0.3 m）或離球場線超過 margin 公尺時回傳 null。自動分析（量到的位置）與移動統計共用。
+ */
+export function zoneAtPoint(team, x, y, singles = false, margin = 2.5) {
+  const w = singles ? COURT.widthSingles : COURT.widthDoubles;
+  const depth = team === 'Us' ? -y : y;      // 離網的距離（自己半場為正）
+  if (!(depth > -0.3) || depth > COURT.halfLength + margin || Math.abs(x) > w / 2 + margin) return null;
+  const row = depth < COURT.shortServiceLine ? 0 : depth < (ROW_DEPTH[1] + ROW_DEPTH[2]) / 2 ? 1 : 2;
+  const lat = x < -w / 6 ? -1 : x > w / 6 ? 1 : 0;   // 世界座標的左右（zoneLateral 的反向）
+  return row * 3 + (team === 'Us' ? lat + 1 : 1 - lat) + 1;
+}
+
+/**
  * 球種的類別，決定：預設飛行時間、擊球高度、弧線最高點、出界方向。
  * smash 殺球類（下壓直線）、drive 平抽擋（平飛）、net 網前、drop 吊球、lift 高遠與挑球、
  * clear2 平高球、serveShort 發短、serveLong 發高遠與偷後場、serveFlat 發平快、other 其他或沒填。
@@ -224,7 +238,30 @@ export function buildReplay(match, rallyIndex, opts = {}) {
       }
     }
   });
-  if (fillNotes.start.length) notes.push(`第 ${fillNotes.start.join('、')} 拍缺起點，用上一拍落點、發球站位或該球種常見的位置`);
+  // ---------- 量到的球員位置（自動分析的 match.track）：有就用，擊球那一刻也以量到的為準 ----------
+  let measured = false;
+  if (match.track?.players && timed && Number.isFinite(shots[0].t)) {
+    const base = shots[0].t;   // 回合內的時間 0＝第一拍的影片時刻
+    const tEndLocal = t0s[t0s.length - 1] + TAIL_SEC;
+    const at = (arr, tv) => trackAt(arr, tv);
+    for (const pl of players) {
+      const arr = match.track.players[pl.id];
+      if (!arr || !arr.length) continue;
+      const inWin = arr.filter(q => q[0] >= base - 0.5 && q[0] <= base + tEndLocal + 0.2);
+      if (inWin.length < 3) continue;
+      // 量到的樣本取代標記推出的關鍵點；中間沒量到的時段（超過 1 秒）保留原本推的關鍵點
+      const keep = pl.keys.filter(k => !inWin.some(q => Math.abs(q[0] - base - k.t) < 1.0));
+      pl.keys = keep.concat(inWin.map(q => ({ t: q[0] - base, ...clampPos({ x: q[1], y: q[2] }, pl.team, singles) }))).sort((a, b) => a.t - b.t);
+      measured = true;
+    }
+    shots.forEach((s, k) => {
+      const arr = match.track.players[hitterIds[k]];
+      const q = arr ? at(arr, base + t0s[k]) : null;
+      if (q) fromPts[k] = clampPos(q, P[hitterIds[k]].team, singles);
+    });
+    if (measured) notes.push('球員位置來自影片的自動量測（沒量到的時段才用標記推估）');
+  }
+  if (fillNotes.start.length && !measured) notes.push(`第 ${fillNotes.start.join('、')} 拍缺起點，用上一拍落點、發球站位或該球種常見的位置`);
   if (fillNotes.player.length) notes.push(`第 ${fillNotes.player.join('、')} 拍沒有填是哪一位打的，取離擊球點最近的那位`);
 
   // ---------- 球路 ----------
@@ -265,11 +302,27 @@ export function buildReplay(match, rallyIndex, opts = {}) {
   const last = segs.at(-1);
   const duration = last.t1 + TAIL_SEC;
   return {
-    ok: true, rallyId: rally.id, duration, court,
+    ok: true, rallyId: rally.id, duration, court, measured,
     players: players.map(({ player, ...p }) => p),
     shots: segs, timed, notes,
     illustrative: true,   // 依標記重建的示意重播
   };
+}
+
+/** match.track 的一位球員在影片時刻 tv 的位置（相鄰樣本線性內插；最近的樣本超過 maxGap 秒回傳 null）。 */
+export function trackAt(arr, tv, maxGap = 0.5) {
+  if (!arr?.length) return null;
+  let lo = 0, hi = arr.length - 1;
+  if (tv <= arr[0][0]) return arr[0][0] - tv <= maxGap ? { x: arr[0][1], y: arr[0][2] } : null;
+  if (tv >= arr[hi][0]) return tv - arr[hi][0] <= maxGap ? { x: arr[hi][1], y: arr[hi][2] } : null;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (arr[m][0] <= tv) lo = m; else hi = m; }
+  const a = arr[lo], b = arr[hi];
+  if (b[0] - a[0] > 2 * maxGap) {
+    const n = tv - a[0] < b[0] - tv ? a : b;
+    return Math.abs(n[0] - tv) <= maxGap ? { x: n[1], y: n[2] } : null;
+  }
+  const u = (tv - a[0]) / (b[0] - a[0] || 1);
+  return { x: lerp(a[1], b[1], u), y: lerp(a[2], b[2], u) };
 }
 
 /** 一段球路在時刻 t（t0 ≤ t ≤ t1）的位置。 */

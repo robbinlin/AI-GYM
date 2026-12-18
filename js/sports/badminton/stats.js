@@ -6,6 +6,7 @@ import { isDoubles, playersOf, hitterCode, SHOT_BINS, shotBin, DEFAULTS, DIRECTI
 import { ZONES, zoneRow } from './zones.js';
 import { deriveMatch } from './derive.js';
 import { gameScores, serverInfoStr, receiverInfoStr, scoreTimeline } from './rules.js';
+import { zoneAtPoint } from './replay.js';
 
 /** 比率物件。ids＝分子的回合 id，all＝分母的回合 id（以回合為單位時）。 */
 export function ratio(n, d, ids = [], all = [], small = DEFAULTS.smallSample) {
@@ -165,5 +166,60 @@ export function computeStats(match, filter = {}, opts = {}) {
     doubles: dbl, rallyIds: ids(set),
     overview, bins, serveWin, byServer, keyPoint, afterLong, errorReasons, keyPlayers,
     smash, assist, setupDirect, byType, direction, landing, frontBack, targeted, lostInitiative, transitions,
+    // 自動分析量到的球員位置（match.track）才有；沒有時為 null，其他數字不受影響
+    movement: match.track ? movementStats(match, { rallyIds: ids(set) }) : null,
   };
+}
+
+// ---------- 移動統計（規格 11.5 第 6 項） ----------
+export const MOVE_DEFAULTS = { maxStepGap: 0.45, vMax: 9, smoothN: 3 };
+
+/**
+ * 每位球員的移動距離、平均與最高速度（平滑後）、站位熱區（九宮格的停留時間比例）。資料來自 match.track（自動分析時只放
+ * 主機位、信心高的樣本）。opts：{ rallyIds（只算這些回合的時間範圍；回合沒有時間時算全部）, maxStepGap（相鄰樣本超過這個秒數不連起來）, vMax（超過視為量測跳動，丟掉）}。
+ * 回傳 { players: { 代碼: { distance（m）, time（s）, avgSpeed, maxSpeed（m/s）, samples, heat: { 1..9: 比例 }, heatN } }, rallies（用到幾個回合的時間）}；沒有 track 回傳 null。
+ */
+export function movementStats(match, opts = {}) {
+  const tk = match.track;
+  if (!tk || !tk.players) return null;
+  const P = { ...MOVE_DEFAULTS, ...opts };
+  const singles = !isDoubles(match.meta.discipline);
+  const want = opts.rallyIds ? new Set(opts.rallyIds) : null;
+  const wins = (match.rallies || []).filter(r => (!want || want.has(r.id)) && Number.isFinite(r.tStart) && Number.isFinite(r.tEnd)).map(r => [r.tStart, r.tEnd]);
+  const useAll = !wins.length && !want;
+  const inWin = (t) => useAll || wins.some(([a, b]) => t >= a - 1e-6 && t <= b + 1e-6);
+  const players = {};
+  for (const [code, arr0] of Object.entries(tk.players)) {
+    const team = code.split('_')[0];
+    const arr = arr0.filter(q => inWin(q[0]));
+    // 平滑：連續的一段裡做 smoothN 點移動平均
+    const sm = arr.map((q, i) => {
+      const h = (P.smoothN - 1) >> 1;
+      let sx = 0, sy = 0, c = 0;
+      for (let j = i - h; j <= i + h; j++) {
+        const r = arr[j];
+        if (!r || Math.abs(r[0] - q[0]) > P.maxStepGap * (Math.abs(j - i))) continue;
+        sx += r[1]; sy += r[2]; c++;
+      }
+      return [q[0], sx / c, sy / c];
+    });
+    let distance = 0, time = 0, maxSpeed = 0;
+    const speeds = [];
+    for (let i = 1; i < sm.length; i++) {
+      const dt = sm[i][0] - sm[i - 1][0];
+      if (!(dt > 0) || dt > P.maxStepGap) { speeds.push(null); continue; }
+      const d = Math.hypot(sm[i][1] - sm[i - 1][1], sm[i][2] - sm[i - 1][2]);
+      const v = d / dt;
+      if (v > P.vMax) { speeds.push(null); continue; }
+      distance += d; time += dt; speeds.push(v);
+    }
+    // 最高速度：相鄰兩步的平均（再平滑一次，避免單一步的雜訊）
+    for (let i = 1; i < speeds.length; i++) if (speeds[i] != null && speeds[i - 1] != null) maxSpeed = Math.max(maxSpeed, (speeds[i] + speeds[i - 1]) / 2);
+    const heat = Object.fromEntries(ZONES.map(z => [z, 0]));
+    let heatN = 0;
+    for (const q of arr) { const z = zoneAtPoint(team, q[1], q[2], singles); if (z) { heat[z]++; heatN++; } }
+    if (heatN) for (const z of ZONES) heat[z] /= heatN;
+    players[code] = { distance, time, avgSpeed: time > 0 ? distance / time : null, maxSpeed: time > 0 ? maxSpeed : null, samples: arr.length, heat, heatN };
+  }
+  return { players, rallies: wins.length };
 }

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node tools/serve.mjs 8765 .",
     "fetch-vendor": "sh tools/fetch_vendor.sh",
-    "test": "node --test tests/unit/core.test.mjs tests/unit/squat-feedback.test.mjs tests/unit/jump.test.mjs tests/unit/tennis.test.mjs tests/unit/volleyball.test.mjs tests/unit/volleyball-ui.test.mjs tests/unit/volleyball-roi.test.mjs tests/unit/volleyball-observe.test.mjs tests/unit/badminton.test.mjs",
+    "test": "node --test tests/unit/core.test.mjs tests/unit/squat-feedback.test.mjs tests/unit/jump.test.mjs tests/unit/tennis.test.mjs tests/unit/volleyball.test.mjs tests/unit/volleyball-ui.test.mjs tests/unit/volleyball-roi.test.mjs tests/unit/volleyball-observe.test.mjs tests/unit/badminton.test.mjs tests/unit/badminton_auto.test.mjs",
     "report:volleyball": "node tests/vb_report.mjs",
     "test:synth": "sh tests/run_synth_all.sh",
     "test:kin": "node tests/kin_check.mjs"

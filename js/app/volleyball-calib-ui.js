@@ -7,6 +7,7 @@ import { NET_HEIGHT, HALF_LEN, HALF_WID, RELABELINGS } from '../sports/volleybal
 import { project, calibrate } from '../sports/volleyball/calib.js';
 import { DIAGRAM_LAYOUTS, CLICK_ORDER, diagramPoints, nextLandmark, swapSides, assessCalibration, cameraSide, projectCourt, remainingLandmarks, countGround } from '../sports/volleyball/ui-calib.js';
 import { h, svg, fmtTime } from './volleyball-dom.js';
+import { volleyballLooksLikeBadminton } from '../sports/badminton/auto/court.js';
 
 const HIT_PX = 22;          // 點中既有的點：螢幕上 22 px 內
 const HIT_PX_PLACING = 8;   // 正在放新點時的判定範圍
@@ -299,6 +300,8 @@ export function createCalibUI(host, opts) {
     if (st.autoFix) kids.push(h('div', { class: 'vb-autofix', role: 'alert' }, h('p', { text: st.autoFix }),
       h('button', { type: 'button', class: 'btn small ghost', id: 'vb-autofix-ok', onclick: () => { st.autoFix = null; renderVerdict(); } }, '知道了')));
     for (const l of A.lines) kids.push(h('p', { class: 'fine', text: l }));
+    // 同一組點換成羽球場對得好很多（不論排球的校正判定如何）：提醒改用羽球
+    if (st.points.length >= 5) { let bd = null; try { bd = volleyballLooksLikeBadminton(st.points, { width: W, height: H, netHeight }); } catch { bd = null; } if (bd?.badmintonFits) kids.push(h('p', { class: 'fine vb-bd-hint', text: '這看起來是羽球場，請改用羽球的自動分析。' })); }
     if (A.cam && A.level !== 'bad') kids.push(h('p', { class: 'fine', text: cameraSide(A.cam).text }));
     if (A.cam) {
       const rem = remainingLandmarks(st.points, A.cam, { width: W, height: H, netHeight }).filter(r => r.inImage);
