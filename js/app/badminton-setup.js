@@ -38,6 +38,9 @@ export function renderSetup(opts) {
   const ssPrev = select('ssPrev', [['Us', '我方'], ['Opp', '對方']], ss0?.games?.opp > ss0?.games?.us ? 'Opp' : 'Us');
   const ssPrevField = field('第 1 局的贏方', ssPrev);
   const ssUs = num('ssUs', ss0?.points.us, '我方分數'), ssOpp = num('ssOpp', ss0?.points.opp, '對方分數');
+  // 精華剪輯（回合之間不連續）：得分方不能從下一回合的發球方推，比分也不能累計
+  const editedIn = h('input', { type: 'checkbox', name: 'edited', id: 'bm-setup-edited', checked: meta?.edited === true ? true : null });
+  const editedBox = h('label', { class: 'check bm-edited' }, editedIn, '這段影片是精華剪輯（回合之間不連續）');
   const startHead = h('h3', {}, '第一局開局');
   const serverNote = h('small', {}, '從右發球區發球。'), recvNote = h('small', {}, '站在對方的右發球區。之後各局預設由上一局的贏方先發。');
   const modeBox = h('div', { class: 'bm-choices', role: 'radiogroup', 'aria-label': '標記模式' },
@@ -67,6 +70,8 @@ export function renderSetup(opts) {
       ssPrevField,
       h('label', { class: 'field' }, h('span', {}, '這一局的比分（我方：對方）'), h('span', { class: 'bm-ss-pts' }, ssUs, h('b', {}, '：'), ssOpp))),
     h('p', { class: 'fine' }, '影片從比賽中途開始（例如只剪了一段）時填這裡；從頭拍的比賽維持第 1 局 0：0。之後的比分、發球站位、統計與匯出的 Set_Score 都從這個比分接著算。'),
+    editedBox,
+    h('p', { class: 'fine', id: 'bm-setup-edited-note' }, '精彩片段、集錦這類影片，前後兩個回合在比賽裡不一定相連（比分會跳）。勾選後不會從下一回合推得分方、不累計比分（顯示「比分未記錄」），每一回合的發球方以畫面為準；得分方請自己填。'),
     startHead,
     h('div', { class: 'fields' },
       h('label', { class: 'field' }, h('span', {}, '先發球'), serverSel, serverNote),
@@ -116,6 +121,7 @@ export function renderSetup(opts) {
       firstServer: { team: st, player: sp }, firstReceiver: { team: rt, player: rp },
       mode: !opts.auto && f.querySelector('input[name="mode"]:checked')?.value === 'rally' ? 'rally' : 'shot',
       startScore: readStart(),
+      edited: editedIn.checked,
     };
   }
   function readStart() {
@@ -127,7 +133,7 @@ export function renderSetup(opts) {
   /** 會不會讓比分或發球重算。 */
   function affects(o) {
     if (!m || !hasRallies) return false;
-    return o.points !== meta.scoring.points || JSON.stringify(o.startScore) !== JSON.stringify(normStartScore(meta.startScore)) || o.keyPointFrom !== meta.scoring.keyPointFrom
+    return o.points !== meta.scoring.points || o.edited !== (meta.edited === true) || JSON.stringify(o.startScore) !== JSON.stringify(normStartScore(meta.startScore)) || o.keyPointFrom !== meta.scoring.keyPointFrom
       || o.firstServer.team !== g1.firstServer.team || o.firstServer.player !== g1.firstServer.player
       || o.firstReceiver.team !== g1.firstReceiver.team || o.firstReceiver.player !== g1.firstReceiver.player;
   }
@@ -135,7 +141,7 @@ export function renderSetup(opts) {
     const o = read();
     warn.hidden = !affects(o);
     warn.textContent = '';
-    if (!warn.hidden) warn.append(h('b', {}, '比分與發球會重算'), `你改了計分制、關鍵分門檻、開始比分或開局的發球安排。已記的 ${m.rallies.length} 個回合會用新設定重新推算比分、發球與統計（回合本身不會被刪掉，可以再改回來）。`);
+    if (!warn.hidden) warn.append(h('b', {}, '比分與發球會重算'), `你改了計分制、關鍵分門檻、開始比分、精華剪輯或開局的發球安排。已記的 ${m.rallies.length} 個回合會用新設定重新推算比分、發球與統計（回合本身不會被刪掉，可以再改回來）。`);
   }
   f.addEventListener('input', (e) => { if (['usA', 'usB', 'opp1', 'opp2'].includes(e.target?.name)) refreshPlayers(); else { refreshStart(); refreshWarn(); } err.hidden = true; });
   f.addEventListener('change', (e) => { if (e.target === discSel || e.target === serverSel) refreshPlayers(); else { refreshStart(); refreshWarn(); } });
@@ -159,7 +165,7 @@ export function renderSetup(opts) {
       title: o.title, date: o.date, event: o.event, discipline: o.discipline, mode: o.mode,
       scoring: { points: o.points, keyPointFrom: o.keyPointFrom },
       us: { name: o.usName, players: players('Us', o.usPlayers) }, opp: { name: o.oppName, players: players('Opp', o.oppPlayers) },
-      startScore: o.startScore,
+      startScore: o.startScore, edited: o.edited,
     });
     next = setGameStart(next, o.startScore?.game ?? 1, o.firstServer, o.firstReceiver);
     opts.onDone(next);

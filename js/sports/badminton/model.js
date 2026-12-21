@@ -1,7 +1,7 @@
 // 羽球比賽紀錄的資料模型（規格第 3 節）：建立、驗證與補預設、以及增刪改回合與擊球。
 // 存檔、匯出、匯入都是同一份 JSON。所有修改函式都回傳新的 match（不改傳進來的那份），介面做復原時直接保留舊物件即可。
 // 比分與發球資訊不存，每次由 rules.js 重新推導；這裡只負責讓 id、拍序、局數、擊球隊伍和推導結果保持一致。
-import { DISCIPLINE_IDS, SCORING, TEAMS, isDoubles, playersOf, END_TYPES, keyPlayers, SIDES, shotTypes, DIRECTIONS, INITIATIVES, FORMATIONS } from './vocab.js';
+import { DISCIPLINE_IDS, SCORING, TEAMS, isDoubles, playersOf, END_TYPES, keyPlayers, SIDES, shotTypes, DIRECTIONS, INITIATIVES, FORMATIONS, GAMES_TO_WIN } from './vocab.js';
 import { isZone, isEndZone } from './zones.js';
 import { scoreTimeline, startScoreErrors, scoringOf } from './rules.js';
 import { shotTeam } from './derive.js';
@@ -26,7 +26,8 @@ export function makeMatchId(t = nowIso(), random = Math.random) {
 
 /**
  * 建立一場新比賽。opts：{ discipline, points(21|15), keyPointFrom, title, date, event, usName, oppName,
- *   usPlayers:[名稱…], oppPlayers:[名稱…], mode('shot'|'rally'), video, firstServer, firstReceiver, id, now, random（產生 id 尾碼的亂數來源） }
+ *   usPlayers:[名稱…], oppPlayers:[名稱…], mode('shot'|'rally'), video, firstServer, firstReceiver, id, now, random（產生 id 尾碼的亂數來源）,
+ *   edited（精華剪輯：回合之間不連續）, sideChanges（換邊：[{ t, nearTeam, game }]，見 rules.js） }
  */
 export function createMatch(opts = {}) {
   const discipline = DISCIPLINE_IDS.includes(opts.discipline) ? opts.discipline : 'WD';
@@ -47,6 +48,8 @@ export function createMatch(opts = {}) {
       video: opts.video || null,
       mode: opts.mode === 'rally' ? 'rally' : 'shot',
       ...(normStartScore(opts.startScore) ? { startScore: normStartScore(opts.startScore) } : {}),
+      ...(opts.edited === true ? { edited: true } : {}),
+      ...(Array.isArray(opts.sideChanges) && opts.sideChanges.length ? { sideChanges: normSideChanges(opts.sideChanges) } : {}),
     },
     // 開局安排記在影片開始的那一局（沒有設定開始比分時就是第 1 局）
     games: [{ no: normStartScore(opts.startScore)?.game ?? 1, firstServer: { ...fs }, firstReceiver: { ...fr } }],
@@ -63,6 +66,29 @@ export function normStartScore(s) {
   const n = (v) => (v == null || v === '' ? 0 : Number(v));
   const o = { game: n(s.game ?? 1), games: { us: n(s.games?.us), opp: n(s.games?.opp) }, points: { us: n(s.points?.us), opp: n(s.points?.opp) } };
   return o.game === 1 && !o.games.us && !o.games.opp && !o.points.us && !o.points.opp ? null : o;
+}
+
+/** 換邊的時間上限（影片秒數）：24 小時。比這個大的（例如 1e308）四捨五入後會變成 Infinity、存檔後變成 null，所以當成錯誤。 */
+export const SIDE_CHANGE_MAX_T = 24 * 3600;
+/** 換邊清單整理成 [{ t, nearTeam, game }]（依時間排序，t 取到 0.01 秒）。只整理格式，合不合法由 sideChangeErrors 判斷。 */
+export function normSideChanges(a) {
+  if (!Array.isArray(a)) return [];
+  return a.map(c => ({ t: Math.round(Number(c?.t) * 100) / 100, nearTeam: c?.nearTeam, game: c?.game == null || c?.game === '' ? null : Number(c.game) }))
+    .sort((x, y) => x.t - y.t);
+}
+/** 檢查換邊清單（validateMatch 用）。回傳錯誤清單。 */
+export function sideChangeErrors(a) {
+  if (!Array.isArray(a)) return ['換邊（sideChanges）要是陣列'];
+  const errs = [];
+  a.forEach((c, k) => {
+    const tag = `第 ${k + 1} 個換邊`;
+    if (!c || typeof c !== 'object') { errs.push(`${tag} 不是物件`); return; }
+    // 時間要是 0–24 小時的有限數字，而且取到 0.01 秒以後還是有限的（normSideChanges 會四捨五入）
+    if (!(typeof c.t === 'number' && Number.isFinite(c.t) && c.t >= 0 && c.t <= SIDE_CHANGE_MAX_T && Number.isFinite(Math.round(c.t * 100) / 100))) errs.push(`${tag} 的時間不正確（要在 0–${SIDE_CHANGE_MAX_T} 秒）：${c.t}`);
+    if (!TEAMS.includes(c.nearTeam)) errs.push(`${tag} 的近端隊伍只能是 Us 或 Opp：${c.nearTeam}`);
+    if (!(c.game == null || (Number.isInteger(c.game) && c.game >= 2 && c.game <= 2 * GAMES_TO_WIN - 1))) errs.push(`${tag} 的局數只能是 2–${2 * GAMES_TO_WIN - 1} 或空白：${c.game}`);
+  });
+  return errs;
 }
 
 /** 一個空的回合（winner 為 null＝還沒記完）。id 與 game 由 syncMatch 決定。 */
@@ -219,6 +245,20 @@ export function validateMatch(obj) {
     games: [], rallies: [],
   };
   if (meta.demo === true) out.meta.demo = true;
+  // 精華剪輯（回合之間不連續）：只能是 true／false，false 不存
+  if (meta.edited != null && typeof meta.edited !== 'boolean') errors.push(`精華剪輯（edited）只能是 true 或 false：${meta.edited}`);
+  else if (meta.edited === true) out.meta.edited = true;
+  // 換邊（可省略）
+  if (meta.sideChanges != null) {
+    const errs = sideChangeErrors(meta.sideChanges);
+    errors.push(...errs);
+    if (!errs.length && meta.sideChanges.length) {
+      // 整理後再檢查一次（例如四捨五入以後超出範圍），確保存下去的紀錄重新讀進來一定通過
+      const norm = normSideChanges(meta.sideChanges);
+      const errs2 = sideChangeErrors(norm);
+      if (errs2.length) errors.push(...errs2); else out.meta.sideChanges = norm;
+    }
+  }
   // 影片開始時的比分（可省略＝第 1 局 0-0）
   if (meta.startScore != null) {
     const ss = normStartScore(meta.startScore);

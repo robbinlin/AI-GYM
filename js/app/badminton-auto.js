@@ -36,10 +36,13 @@ export function createAutoFlow(app) {
     file: null, url: null, video: null, duration: 0, t0: 0, t1: 0, ac: null,
     calibUI: null, calib: null, calibW: 0, calibH: 0, nearTeam: 'Us',
     setup: null, abort: null, stopped: false, obs: null, result: null, audio: null, injected: null,
+    sideChanges: null,   // 換邊：null＝自動偵測；陣列＝使用者在檢查畫面確認過的（[{ t, nearTeam, game }]）
+    lastInput: null,     // 上一次交給核心的觀測（換邊、精華剪輯改了以後重新分析用，不用重跑影片）
   };
   const review = createAutoReview({
     accept: () => accept(), recalib: () => { review.close(); enterCalib(); }, cancel: () => { cleanup(); app.ctx.show('home'); },
     getDownloads: () => app.ctx.getDownloads?.(),
+    reanalyze: (o) => reanalyze(o),
   });
 
   function stepTo(step) {
@@ -179,7 +182,7 @@ export function createAutoFlow(app) {
     const cam = st.calib?.assessment?.cam;
     if (!cam || !st.setup) return;
     stepTo('run');
-    st.stopped = false; st.cancelled = false; st.obs = null; st.result = null;
+    st.stopped = false; st.cancelled = false; st.obs = null; st.result = null; st.sideChanges = null;
     const status = $('#bma-run-status'), bar = $('#bma-run-progress i');
     $('#bma-run-title').textContent = '分析中';
     $('#bma-run-sub').textContent = `${clock(st.t0)}–${clock(st.t1)}`;
@@ -234,19 +237,41 @@ export function createAutoFlow(app) {
   }
 
   /** 交給核心：觀測（＋聲音）→ { match, report }，然後打開檢查畫面。 */
-  async function analyze({ frames, cam, fps, audio, observeMeta = null, aborted = false, simulated = false, calibPoints = null }) {
+  async function analyze(input) {
+    const { frames, cam, fps, audio, observeMeta = null, aborted = false, simulated = false, calibPoints = null } = input;
+    st.lastInput = input;
     const core = await import('../sports/badminton/auto/index.js');
     const base = st.setup;
     let audioIn = null;
     if (audio?.onsets) audioIn = { onsets: audio.onsets };
     else if (audio?.ok) audioIn = { samples: audio.samples, sampleRate: audio.sampleRate, t0: audio.t0 };
-    const out = core.analyzeObservations({ frames, cam, fps, audio: audioIn, meta: { discipline: base.meta.discipline, nearTeam: st.nearTeam, title: base.meta.title, points: base.meta.scoring.points, ...(base.meta.startScore ? { startScore: base.meta.startScore } : {}) } });
+    // 精華剪輯（比賽設定勾的）與換邊（檢查畫面確認過的；沒有就讓核心自動偵測）
+    const out = core.analyzeObservations({ frames, cam, fps, audio: audioIn, meta: {
+      discipline: base.meta.discipline, nearTeam: st.nearTeam, title: base.meta.title, points: base.meta.scoring.points,
+      ...(base.meta.startScore ? { startScore: base.meta.startScore } : {}),
+      ...(base.meta.edited === true ? { edited: true } : {}),
+      ...(Array.isArray(st.sideChanges) ? { sideChanges: st.sideChanges } : {}),
+    } });
     // 保留設定畫面填的名稱、計分制、影片資訊與比賽編號，換上自動分析的局、回合與球員位置
     let match = out.match;
     try { match = core.mergeAutoIntoMatch(base, out.match); } catch (e) { console.error(e); }
     st.result = { match, report: out.report, cam, frames, observeMeta, aborted, simulated, audioUsed: !!audioIn, audioReason: audio && !audio.ok && !audio.onsets ? audio.reason : null, calibPoints };
     stepTo('review');
     review.open({ result: st.result, file: st.file, url: st.url, segment: { t0: st.t0, t1: st.t1 }, nearTeam: st.nearTeam, noAudioMsg: NO_AUDIO_MSG });
+  }
+
+  /**
+   * 檢查畫面改了換邊或精華剪輯：用同一份觀測重新交給核心（很快，不用重跑影片）。
+   * o：{ sideChanges?:[{ t, nearTeam, game }], edited?: boolean }
+   */
+  async function reanalyze(o = {}) {
+    if (!st.lastInput || !st.setup) return;
+    if (Array.isArray(o.sideChanges)) st.sideChanges = o.sideChanges.map(c => ({ t: c.t, nearTeam: c.nearTeam, game: c.game ?? null }));
+    if (typeof o.edited === 'boolean') {
+      const { updateMeta } = await import('../sports/badminton/model.js');
+      st.setup = updateMeta(st.setup, { edited: o.edited }, { touch: false });
+    }
+    await analyze(st.lastInput);
   }
 
   /**
@@ -265,7 +290,8 @@ export function createAutoFlow(app) {
     st.nearTeam = o.meta?.nearTeam || 'Us';
     st.t0 = o.frames[0]?.t ?? 0; st.t1 = o.frames.at(-1)?.t ?? 0;
     st.duration = Math.max(st.duration, st.t1);
-    st.setup = st.setup || createMatch({ discipline: o.meta?.discipline || 'MD', title: '自動分析（模擬資料）', mode: 'shot' });
+    st.setup = st.setup || createMatch({ discipline: o.meta?.discipline || 'MD', title: '自動分析（模擬資料）', mode: 'shot', edited: o.meta?.edited === true });
+    st.sideChanges = Array.isArray(o.meta?.sideChanges) ? o.meta.sideChanges : null;
     await analyze({ frames: o.frames, cam, fps: o.fps || DEFAULT_FPS, audio: o.audio ? { onsets: o.audio.onsets } : { ok: false, reason: 'none' }, simulated: true, calibPoints: o.calibPoints });
   }
 
@@ -287,8 +313,8 @@ export function createAutoFlow(app) {
     const v = $('#bma-seg-video'); v.pause(); v.removeAttribute('src'); try { v.load(); } catch { /* 忽略 */ }
     if (st.video) { st.video.pause(); st.video.removeAttribute('src'); try { st.video.load(); } catch { /* 忽略 */ } st.video = null; }
     if (st.url) URL.revokeObjectURL(st.url);
-    Object.assign(st, { file: null, url: null, duration: 0, calib: null, setup: null, obs: null, result: null, audio: null, nearTeam: 'Us', stopped: false, cancelled: false });
+    Object.assign(st, { file: null, url: null, duration: 0, calib: null, setup: null, obs: null, result: null, audio: null, nearTeam: 'Us', stopped: false, cancelled: false, sideChanges: null, lastInput: null });
   }
 
-  return { start, setSegment, inject, cleanup, state: st, get review() { return review; }, get calibUI() { return st.calibUI; }, enterSetup, run };
+  return { start, setSegment, inject, reanalyze, cleanup, state: st, get review() { return review; }, get calibUI() { return st.calibUI; }, enterSetup, run };
 }

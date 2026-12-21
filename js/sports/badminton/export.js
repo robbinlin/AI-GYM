@@ -95,7 +95,7 @@ export function summaryText(match) {
   const usName = m.us.name || TEAM_NAME.Us, oppName = m.opp.name || TEAM_NAME.Opp;
   const lines = [];
   lines.push(`${m.title || '羽球比賽紀錄'}${m.date ? `（${m.date}）` : ''}`);
-  lines.push(`${usName} vs ${oppName}　${gameScores(match).map(g => `${g.us}-${g.opp}`).join('、') || '尚無比分'}`);
+  lines.push(`${usName} vs ${oppName}　${m.edited === true ? '精華剪輯（比分未記錄）' : gameScores(match).map(g => `${g.us}-${g.opp}`).join('、') || '尚無比分'}`);
   lines.push(`回合數 ${st.overview.rallies}，平均 ${st.overview.shots.avg != null ? st.overview.shots.avg.toFixed(1) : '—'} 拍，最長 ${st.overview.shots.max ?? '—'} 拍`);
   lines.push(`我方發球局勝率 ${pct(st.serveWin.Us)}；接發局勝率 ${pct(st.serveWin.Opp)}`);
   lines.push(`關鍵分勝率 ${pct(st.keyPoint.key.win)}；非關鍵分 ${pct(st.keyPoint.other.win)}`);

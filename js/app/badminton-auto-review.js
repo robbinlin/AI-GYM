@@ -6,6 +6,8 @@ import { $, h, clock, num, playerShort, teamName, PLAYER_COLOR } from './badmint
 import { createPlaybackOverlay, drawPlayerMarkers } from './badminton-share.js';
 import { inMainView } from '../sports/badminton/share.js';
 import { exportButtonState, openExportDialog } from './badminton-share-export.js';
+import { GAMES_TO_WIN } from '../sports/badminton/vocab.js';
+import { addSideChange, removeSideChange, setSideChangeGame, snapSideChangeTime } from '../sports/badminton/auto/sides.js';
 
 const LINE_COLOR = { line: 'rgba(95,227,240,0.85)', singles: 'rgba(155,217,227,0.6)', net: 'rgba(255,200,87,0.9)', post: 'rgba(220,232,238,0.8)' };
 
@@ -53,6 +55,7 @@ export function createAutoReview(cb) {
   $('#bma-rv-play').addEventListener('click', () => (video.paused ? video.play().catch(() => {}) : video.pause()));
   $('#bma-rv-seek').addEventListener('input', (e) => { video.currentTime = +e.target.value; draw(); });
   $('#bma-rv-ov').addEventListener('change', () => draw());
+  $('#bma-rv-side-add').addEventListener('click', () => addSideChangeHere());
   video.addEventListener('play', () => { $('#bma-rv-play').textContent = '暫停'; loop(); });
   video.addEventListener('pause', () => { $('#bma-rv-play').textContent = '播放'; });
   video.addEventListener('timeupdate', () => upd());
@@ -124,7 +127,8 @@ export function createAutoReview(cb) {
     const notes = [];
     if (!r.audioUsed) notes.push(D.noAudioMsg + (r.audioReason === 'long' ? '（影片超過 20 分鐘，為了避免瀏覽器記憶體不足，沒有讀聲音；可以先把比賽剪成較短的檔案。）' : r.audioReason === 'silent' ? '（這段的聲音幾乎是靜音。）' : ''));
     if (r.aborted) notes.push(`分析中途停止：只用了 ${clock(D.segment.t0)} 到 ${clock(r.frames.at(-1)?.t ?? D.segment.t0)} 的部分。`);
-    for (const w of rep.warnings || []) notes.push(w);
+    // 換邊與精華剪輯有自己的區塊（下面），這裡不重複
+    for (const w of rep.warnings || []) if (!w.includes('精華剪輯') && !w.includes('換邊')) notes.push(w);
     // 很多回合沒看到發球（轉播的常態）：一行總說明，回合列表的拍數改成「至少 N 拍」
     const nNoServe = m.rallies.filter((x, i) => noServeSeen(x, rep, i)).length;
     if (nNoServe >= 2 && nNoServe >= 0.25 * m.rallies.length) notes.push(`${m.rallies.length} 個回合裡有 ${nNoServe} 個沒看到發球。${NO_SERVE_NOTE}拍數是看到的部分，實際至少這麼多拍。`);
@@ -136,6 +140,18 @@ export function createAutoReview(cb) {
           : '找到了球員，但判斷不出完整的回合（發球與輪流擊球），所以沒有產生回合。可以換一段有完整回合的影片再試。');
     }
     for (const n of notes) box.append(h('p', { class: `notice warn bma-note${n.includes(NO_SERVE_NOTE) ? ' bma-noserve' : ''}` }, n));
+    // 精華剪輯：看起來像（建議勾選，不擋接受）；或已經勾了（說明得分方留空）
+    const ed = rep.edited || {};
+    if (ed.suggest && cb.reanalyze) {
+      box.append(h('div', { class: 'notice warn bma-edited-suggest', id: 'bma-rv-edited-suggest' },
+        h('b', {}, '這段影片可能是精華剪輯（回合不連續）'),
+        h('span', {}, `有 ${ed.conflicts} 個回合的發球站位和「上一回合的得分方」推出來的比分對不上（比對了 ${ed.checks} 次）。精彩片段、集錦裡前後兩個回合在比賽裡不一定相連，得分方就不能從下一回合的發球方推。建議勾選「這段影片是精華剪輯（回合之間不連續）」：得分方會留空讓你填，比分不累計。這只是建議，不勾也可以接受。`),
+        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small', id: 'bma-rv-edited-apply', onclick: () => reanalyze({ edited: true }) }, '改成精華剪輯並重新分析'))));
+    } else if (m.meta.edited === true) {
+      box.append(h('div', { class: 'notice bma-edited-on', id: 'bma-rv-edited-on' },
+        h('b', {}, '精華剪輯'), h('span', {}, '：回合之間不連續，所以得分方都留空（在標記畫面手動填），比分不累計（顯示「比分未記錄」），每一回合的發球方以畫面為準。'),
+        cb.reanalyze ? h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small ghost', id: 'bma-rv-edited-off', onclick: () => reanalyze({ edited: false }) }, '不是精華剪輯，重新分析')) : null));
+    }
     box.append(h('p', { class: 'fine' }, '顏色：綠＝信心高、黃＝信心中、紅＝信心低。接受後，在標記畫面上自動帶出的欄位標「自動」、球種標「建議」，改過的就變成你的值。'));
     $('#bma-rv-accept').disabled = !m.rallies.length;
   }
@@ -185,6 +201,74 @@ export function createAutoReview(cb) {
     renderRallies();
   }
 
+  // ---------- 換邊（哪一隊靠近鏡頭）----------
+  const pctText = (c) => `${Math.round(c * 100)}%`;
+  /** 目前套用的換邊（核心這次實際用的）。 */
+  const appliedSides = () => (R.data?.result.report?.sides?.applied || []).map(c => ({ t: c.t, nearTeam: c.nearTeam, game: c.game ?? null }));
+  /** 換邊編輯的共同設定：影片開始時的近端與局數（局數依時間重新編號用，見 auto/sides.js 的 addSideChange 等）。 */
+  const sideOpts = () => ({ initialNear: R.data?.nearTeam === 'Opp' ? 'Opp' : 'Us', startGame: R.data?.result.match.meta.startScore?.game || 1 });
+  function reanalyze(o) {
+    if (!cb.reanalyze) return;
+    $('#bma-rv-sides-status').textContent = '重新分析中…';
+    Promise.resolve().then(() => cb.reanalyze(o)).catch(e => { console.error(e); $('#bma-rv-sides-status').textContent = `重新分析失敗：${e?.message || e}`; });
+  }
+  const setSides = (list) => reanalyze({ sideChanges: list.map(c => ({ t: c.t, nearTeam: c.nearTeam, game: c.game ?? null })) });
+  /**
+   * 「從這裡開始兩隊換邊」：使用者通常在換邊之後才停下來，停的地方常常已經在下一個回合裡。換邊的時刻對齊到前面那次切鏡頭的空檔
+   * （沒有切鏡頭時對齊到這一回合開始之前），追蹤才不會在回合中間被切開；已經在空檔裡就照用。
+   */
+  function addSideChangeHere() {
+    if (!R.data) return;
+    const t0 = video.readyState >= 1 ? video.currentTime : +$('#bma-rv-seek').value;
+    const m = R.data.result.match;
+    const snap = snapSideChangeTime(t0, { segments: m.track?.segments || [], rallies: m.rallies || [] });
+    const t = snap.t;
+    const cur = appliedSides();
+    if (cur.some(c => Math.abs(c.t - t) < 1)) { $('#bma-rv-sides-status').textContent = `${clock(t)} 已經有一個換邊。`; return; }
+    setSides(addSideChange(cur, { t }, sideOpts()));
+    if (snap.how === 'cut' || snap.how === 'rally') {
+      R.snapNote = `換邊放在 ${clock(t)}（${snap.how === 'cut' ? '前面那次切鏡頭的空檔' : '這一回合開始之前'}），不會把回合切開。`;
+    }
+  }
+  function renderSides() {
+    const D = R.data, m = D.result.match, rep = D.result.report || {};
+    const host = $('#bma-rv-sides'); host.textContent = '';
+    $('#bma-rv-sides-status').textContent = R.snapNote || '';
+    R.snapNote = null;
+    $('#bma-rv-side-add').disabled = !cb.reanalyze;
+    const sides = rep.sides || { applied: [], detected: [] };
+    const applied = sides.applied || [], sugg = (sides.detected || []).filter(d => !d.applied);
+    host.append(h('p', { class: 'fine', id: 'bma-rv-sides-start' }, `影片開始時靠近鏡頭的是 ${teamName(m, D.nearTeam === 'Opp' ? 'Opp' : 'Us')}（校正時選的）。`));
+    if (!applied.length && !sugg.length) { host.append(h('p', { class: 'fine', id: 'bma-rv-sides-none' }, '沒有換邊：整段都是同一隊靠近鏡頭。')); return; }
+    const ul = h('ol', { class: 'bma-sides' });
+    // 換邊的原因：開新局（局數依時間自動編：前面每一個開新局的換邊各算一局）或第 3 局中場。增刪改任何一個都會重新編號
+    const maxGame = 2 * GAMES_TO_WIN - 1;
+    const gameSel = (c, k) => {
+      const prevGame = applied.slice(0, k).reduce((g, x) => (x.game != null ? x.game : g), sideOpts().startGame);
+      const nextGame = c.game ?? prevGame + 1;
+      const opts = [[String(nextGame), `第 ${nextGame} 局開始`, nextGame > maxGame], ['', `第 ${maxGame} 局中場（11 分）`, false]];
+      const sel = h('select', { 'aria-label': '換邊的原因', class: 'bma-side-game' }, ...opts.map(([v, l, dis]) => h('option', { value: v, selected: String(c.game ?? '') === v ? true : null, disabled: dis ? true : null }, l)));
+      sel.addEventListener('change', () => setSides(setSideChangeGame(appliedSides(), k, sel.value !== '', sideOpts())));
+      return sel;
+    };
+    applied.forEach((c, k) => {
+      const d = (sides.detected || []).find(x => x.applied && Math.abs(x.t - c.t) < 2);
+      ul.append(h('li', { class: 'bma-side applied', 'data-t': String(c.t) },
+        h('button', { type: 'button', class: 'btn small ghost mono', onclick: () => seek(c.t + 0.5) }, clock(c.t)),
+        h('span', {}, '之後靠近鏡頭：', h('b', { class: c.nearTeam === 'Us' ? 'us' : 'opp' }, teamName(m, c.nearTeam))),
+        gameSel(c, k),
+        h('span', { class: `bm-badge${d ? '' : ' bm-src'}` }, d ? `自動找到・信心 ${pctText(d.conf)}` : sides.auto ? '自動找到' : '你設定的'),
+        h('button', { type: 'button', class: 'btn small ghost bma-side-remove', onclick: () => setSides(removeSideChange(appliedSides(), k, sideOpts())) }, '移除')));
+    });
+    for (const d of sugg) {
+      ul.append(h('li', { class: 'bma-side suggest', 'data-t': String(d.t) },
+        h('button', { type: 'button', class: 'btn small ghost mono', onclick: () => seek(d.t + 0.5) }, clock(d.t)),
+        h('span', {}, `可能在這裡換邊（兩隊的上衣顏色在切鏡頭前後對調，信心 ${pctText(d.conf)}），還沒有套用`),
+        h('button', { type: 'button', class: 'btn small bma-side-apply', onclick: () => setSides(addSideChange(appliedSides(), { t: d.t, nearTeam: d.nearTeam, game: d.game === null ? null : undefined }, sideOpts())) }, '套用')));
+    }
+    host.append(ul);
+  }
+
   // ---------- 觀看與分享：播放時的標註、即時數據、匯出標註影片 ----------
   $('#bma-rv-export').addEventListener('click', () => {
     const D = R.data; if (!D?.url) return;
@@ -212,7 +296,7 @@ export function createAutoReview(cb) {
       if (data.url) { if (video.src !== data.url) video.src = data.url; }
       else { video.pause(); video.removeAttribute('src'); try { video.load(); } catch { /* 忽略 */ } const W = data.result.cam?.width || 1280, H = data.result.cam?.height || 720; stage.style.aspectRatio = `${W} / ${H}`; $('#bma-rv-seek').max = Math.max(1, data.result.frames.at(-1)?.t || 1); }
       R.ro?.disconnect(); R.ro = new ResizeObserver(() => fit()); R.ro.observe(stage);
-      renderReport(); renderRallies(); legend(data.result.match);
+      renderReport(); renderSides(); renderRallies(); legend(data.result.match);
       shareSetup(data);
       requestAnimationFrame(fit);
     },
@@ -222,6 +306,6 @@ export function createAutoReview(cb) {
       R.data = null; R.sel = null;
       R.share?.draw();
     },
-    select, draw, get state() { return R; },
+    select, draw, addSideChangeHere, get state() { return R; },
   };
 }

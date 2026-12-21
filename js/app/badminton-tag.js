@@ -57,7 +57,7 @@ export function createTagView(app) {
   }
   /** 起點的預測：第 1 拍＝發球站位（右區→前右 3、左區→前左 1）；之後＝上一拍的落點（同一個半場、同一隊視角）。 */
   function predictStart(m, i, k) {
-    if (k === 0) { const tl = scoreTimeline(m)[i]; return tl.serveSide === '右' ? 3 : 1; }
+    if (k === 0) { const tl = scoreTimeline(m)[i]; return tl.serveSide === '右' ? 3 : tl.serveSide === '左' ? 1 : null; }
     const prev = m.rallies[i].shots[k - 1];
     return isZone(prev?.endZone) ? prev.endZone : null;
   }
@@ -190,12 +190,14 @@ export function createTagView(app) {
 
   // ---------- 畫面 ----------
   function renderScore() {
-    const m = M(), st = matchState(m);
+    // 下一回合：有影片時當成在目前的影片時間開始（已經過了的換邊會開新局）
+    const m = M(), st = matchState(m, { t: now() });
     const i = T.cursor ?? liveIndex();
     const e = i != null ? st.timeline[i] : st.next;
     const over = st.timeline.at(-1)?.matchOver;
     const games = st.games.filter(g => g.complete);
-    const won = { Us: games.filter(g => g.winner === 'Us').length, Opp: games.filter(g => g.winner === 'Opp').length };
+    // 勝局數：影片開始前贏的局＋打到局分結束的局（和總結卡同一個算法；換邊開新局時沒打完的局不算）
+    const won = st.won;
     scoreHost.textContent = '';
     const nm = (team, id) => playerShort(m, team, id);
     // 比賽已分勝負、而且沒有在看某一回合：顯示最後結果，不顯示「下一局 0:0」與下一球的發球
@@ -214,21 +216,25 @@ export function createTagView(app) {
       scoreHost.dataset.setScore = 'final'; scoreHost.dataset.server = ''; scoreHost.dataset.receiver = ''; scoreHost.dataset.serveTeam = '';
       return;
     }
+    // 精華剪輯：回合之間不連續，比分推不出來，寫「比分未記錄」而不是假的累計比分
+    const known = e.scoreKnown !== false;
     scoreHost.append(
       h('div', { class: 'bm-score-main' },
         h('span', { class: 'bm-game' }, `第 ${e.game} 局`),
         h('span', { class: 'bm-team us' }, teamName(m, 'Us')),
-        h('b', { class: 'bm-pts', 'data-testid': 'score' }, `${e.scoreBefore.us}`, h('i', {}, ' : '), `${e.scoreBefore.opp}`),
+        known ? h('b', { class: 'bm-pts', 'data-testid': 'score' }, `${e.scoreBefore.us}`, h('i', {}, ' : '), `${e.scoreBefore.opp}`)
+          : h('b', { class: 'bm-pts bm-pts-unknown', 'data-testid': 'score', title: '這段影片是精華剪輯（回合之間不連續），比分沒有記錄' }, '比分未記錄'),
         h('span', { class: 'bm-team opp' }, teamName(m, 'Opp')),
-        h('span', { class: 'bm-games', title: '勝局數' }, `局 ${won.Us}-${won.Opp}`),
+        known ? h('span', { class: 'bm-games', title: '勝局數' }, `局 ${won.Us}-${won.Opp}`) : h('span', { class: 'bm-badge' }, '精華剪輯'),
         e.isKeyPoint ? h('span', { class: 'bm-badge key' }, '關鍵分') : null,
         over ? h('span', { class: 'bm-badge over' }, '比賽已分勝負') : null),
       h('div', { class: 'bm-score-serve' },
-        h('span', {}, '發球 ', h('b', { class: e.serveTeam === 'Us' ? 'us' : 'opp' }, `${nm(e.serveTeam, e.server)}`), `（${e.server}_${e.serveSide}）`),
+        // 精華剪輯沒看到發球時，發球者、站位、接發者都不知道：只寫發球的隊，不補推算的人與站位
+        h('span', {}, '發球 ', h('b', { class: e.serveTeam === 'Us' ? 'us' : 'opp' }, e.server ? `${nm(e.serveTeam, e.server)}` : teamName(m, e.serveTeam)), e.server && e.serveSide ? `（${e.server}_${e.serveSide}）` : e.server ? '（站位未知）' : '（發球者未知）'),
         h('span', { class: 'arrow', 'aria-hidden': 'true' }, '→'),
-        h('span', {}, '接發 ', h('b', { class: e.receiverTeam === 'Us' ? 'us' : 'opp' }, `${nm(e.receiverTeam, e.receiver)}`), `（${e.receiver}_${e.serveSide}）`),
-        e.overridden ? h('span', { class: 'bm-badge' }, '手動指定') : null,
-        h('span', { class: 'bm-auto-note' }, '全部自動推算')),
+        h('span', {}, '接發 ', h('b', { class: e.receiverTeam === 'Us' ? 'us' : 'opp' }, e.receiver ? `${nm(e.receiverTeam, e.receiver)}` : teamName(m, e.receiverTeam)), e.receiver && e.serveSide ? `（${e.receiver}_${e.serveSide}）` : e.receiver ? '' : '（接發者未知）'),
+        e.overridden ? h('span', { class: 'bm-badge' }, known ? '手動指定' : '看到的發球') : null,
+        h('span', { class: 'bm-auto-note' }, known ? '全部自動推算' : '精華剪輯：發球方以畫面為準，得分方要手動填')),
     );
     scoreHost.dataset.setScore = setScoreStr(e);
     scoreHost.dataset.server = serverInfoStr(e);
@@ -326,7 +332,7 @@ export function createTagView(app) {
         onEnd: (z) => pickEnd(ds.endZone === z && ds.endZoneSrc === 'manual' ? null : z),
       })));
     // 發球的落點不在對角的接發區（同名發球區＝各自視角的同一欄）：提醒一下，但不擋存檔
-    if (k === 0 && isZone(ds.endZone) && zoneCol(ds.endZone) !== (tl.serveSide === '右' ? 2 : 0)) {
+    if (k === 0 && tl.serveSide && isZone(ds.endZone) && zoneCol(ds.endZone) !== (tl.serveSide === '右' ? 2 : 0)) {
       box.append(h('p', { class: 'fine bm-warn', id: 'bm-serve-hint', role: 'status' }, '發球通常落在對角的接發區，確定是這一區嗎？'));
     }
     // 方向、主動性、隊形：顯示自動值，點了就變手動，再點一次回到自動
@@ -348,7 +354,7 @@ export function createTagView(app) {
     const m = M(), r = m.rallies[i], tl = tlOf(i), d = deriveRally(m, i, tl);
     const live = i === liveIndex();
     const box = h('div', { class: 'bm-end card', 'aria-label': '回合結果' });
-    box.append(h('div', { class: 'card-head' }, h('h2', {}, live ? '結束回合' : `${r.id} 的結果`), h('span', { class: 'sub' }, `${setScoreStr(tl)}・${serverInfoStr(tl)}`)));
+    box.append(h('div', { class: 'card-head' }, h('h2', {}, live ? '結束回合' : `${r.id} 的結果`), h('span', { class: 'sub' }, [setScoreStr(tl), serverInfoStr(tl)].filter(Boolean).join('・'))));
     if (live) box.append(h('p', { class: 'fine' }, m.meta.mode === 'shot' && r.shots.length ? '下面是依最後一拍自動建議的結果，對就直接存檔；不對就點一下改。' : '得分方選好就可以存檔；其他欄位有空再補。'));
     // 存檔按鈕放在最上面：建議通常是對的，最常做的事就是直接存
     const acts = h('div', { class: 'actions bm-end-acts' });

@@ -4,7 +4,7 @@
 // 指標的鍵（例如失分原因）不寫死，照 computeStats 回傳的物件逐一列出，核心增加類別時介面不用改。
 import { computeStats } from '../sports/badminton/stats.js';
 import { deriveMatch } from '../sports/badminton/derive.js';
-import { setScoreStr, serverInfoStr } from '../sports/badminton/rules.js';
+import { setScoreStr, serverInfoStr, isEdited } from '../sports/badminton/rules.js';
 import { ralliesCsv, shotsCsv, matchJson, summaryText, RALLY_FIELDS, SHOT_FIELDS } from '../sports/badminton/export.js';
 import { ZONES, ZONE_NAME, zoneToScreen, ROW_NAME } from '../sports/badminton/zones.js';
 import { DEFAULTS, TEAM_NAME } from '../sports/badminton/vocab.js';
@@ -77,9 +77,12 @@ export function createAnalysis(app) {
       h('div', { class: 'chips' }, h('span', { class: 'bm-label' }, '局'),
         chip('全部', f.game == null, () => { f.game = null; }, { 'data-filter': 'game-all' }),
         ...games.map(g => chip(`第 ${g.game} 局`, f.game === g.game, () => { f.game = g.game; }, { 'data-filter': `game-${g.game}` }))),
-      h('div', { class: 'chips' }, h('span', { class: 'bm-label' }, '比分'),
-        chip('全部', !f.keyOnly, () => { f.keyOnly = false; }, { 'data-filter': 'key-all' }),
-        chip(`只看關鍵分（${M().meta.scoring.keyPointFrom} 分起）`, f.keyOnly, () => { f.keyOnly = true; }, { 'data-filter': 'key-only' })),
+      // 精華剪輯：比分未記錄，沒有關鍵分可以篩（不顯示「只看關鍵分」，免得選了之後什麼都沒有）
+      isEdited(M())
+        ? h('div', { class: 'chips' }, h('span', { class: 'bm-label' }, '比分'), h('span', { class: 'fine', id: 'bm-filter-key-na' }, '精華剪輯：比分未記錄，沒有關鍵分可以篩選'))
+        : h('div', { class: 'chips' }, h('span', { class: 'bm-label' }, '比分'),
+          chip('全部', !f.keyOnly, () => { f.keyOnly = false; }, { 'data-filter': 'key-all' }),
+          chip(`只看關鍵分（${M().meta.scoring.keyPointFrom} 分起）`, f.keyOnly, () => { f.keyOnly = true; }, { 'data-filter': 'key-only' })),
       h('div', { class: 'chips' }, h('span', { class: 'bm-label' }, '發球'),
         chip('全部', !f.serve, () => { f.serve = null; }, { 'data-filter': 'serve-all' }),
         chip('我方發球局', f.serve === 'Us', () => { f.serve = 'Us'; }, { 'data-filter': 'serve-us' }),
@@ -93,7 +96,10 @@ export function createAnalysis(app) {
     const set = new Set(st.rallyIds);
     const rows = dm.filter(d => set.has(d.id));
     const tiles = h('div', { class: 'tiles' },
-      ...o.games.map(g => h('div', { class: `tile${g.complete ? '' : ' open'}` }, h('div', { class: 'k' }, `第 ${g.game} 局${g.complete ? '' : '（進行中）'}`), h('div', { class: 'v' }, `${g.us}`, h('small', {}, ':'), `${g.opp}`))),
+      // 精華剪輯（known＝false）：比分未記錄，不顯示假的 0:0
+      ...o.games.map(g => (g.known === false
+        ? h('div', { class: 'tile open bm-game-unknown' }, h('div', { class: 'k' }, `第 ${g.game} 局`), h('div', { class: 'v' }, h('small', {}, '比分未知（精華剪輯）')))
+        : h('div', { class: `tile${g.complete ? '' : ' open'}` }, h('div', { class: 'k' }, `第 ${g.game} 局${g.complete ? '' : '（進行中）'}`), h('div', { class: 'v' }, `${g.us}`, h('small', {}, ':'), `${g.opp}`)))),
       h('div', { class: 'tile' }, h('div', { class: 'k' }, '回合數'), h('div', { class: 'v' }, countBtn(o.rallies, st.rallyIds, '全部回合'))),
       h('div', { class: 'tile' }, h('div', { class: 'k' }, '平均拍數'), h('div', { class: 'v' }, num(o.shots.avg, 1), h('small', {}, `最長 ${o.shots.max ?? '—'}`))),
       h('div', { class: 'tile' }, h('div', { class: 'k' }, '平均回合時長'), h('div', { class: 'v' }, o.duration.avg != null ? num(o.duration.avg, 1) : '—', h('small', {}, o.duration.max != null ? `秒・最長 ${num(o.duration.max, 1)}` : '沒有時間資料'))));
@@ -309,6 +315,7 @@ export function createAnalysis(app) {
 
   function render() {
     const m = M();
+    if (isEdited(m)) A.filter.keyOnly = false;   // 精華剪輯沒有關鍵分（篩選列也不顯示這個選項）
     const st = computeStats(m, A.filter);
     const dm = deriveMatch(m);
     A.st = st;

@@ -9,6 +9,7 @@ import { cameraFromPose, project } from '../../volleyball/calib.js';
 import { makeDemoMatch } from '../demo.js';
 import { buildReplay, sampleReplay, hitHeight, categoryOf } from '../replay.js';
 import { validateMatch } from '../model.js';
+import { scoreTimeline, nearTeamAt } from '../rules.js';
 import { isDoubles, playersOf, hitterCode } from '../vocab.js';
 import { landmarks, HALF_W, HALF_LEN, zoneAt, toMatchFrame } from './court.js';
 
@@ -151,9 +152,13 @@ const ANKLE_Z = 0.08;
  *   camera（SIM_CAMERAS 的名稱或 cameraFromPose 的參數，預設依種子輪流）, nearTeam（'Us'|'Opp'，預設依種子）, fps（預設 12.5）,
  *   noCutProb（兩回合之間不切鏡頭的機率，預設 0.15）, missRate（漏偵測，預設 0.1）,
  *   lateViewProb（發球時還在別的鏡頭、發球後 0.3–1.5 秒才切回主機位的機率，預設 0）,
- *   audio：{ missRate 0.2, falsePerSec 0.3, jitter 0.015, offset 0.06, serveMissRate（發球的聲音漏掉的機率，預設同 missRate）} 或 false }
+ *   audio：{ missRate 0.2, falsePerSec 0.3, jitter 0.015, offset 0.06, serveMissRate（發球的聲音漏掉的機率，預設同 missRate）} 或 false,
+ *   sideChanges（true：片段跨過局與局之間，兩隊在新的一局換邊；第 3 局有人到 11 分也換）,
+ *   highlights（true：精華剪輯——回合從整場比賽裡不連續地挑出來，中間一定切鏡頭）,
+ *   hist（true 或 { similar: true }：每個人加上上衣顏色直方圖；similar＝兩隊顏色很像）}
  * 回傳 { frames, cam（真實相機）, calibPoints（帶雜訊的校正點擊）, audio:{ onsets }|null, meta:{ discipline, nearTeam }, fps, truth }。
- * truth：{ rallies:[{ tStart, tEnd, serveTeam, winner, hits:[{ t, team, player, code, type, startZone, x, y }] }], players:{ code:[[t,x,y]…] }（比賽座標）, nearTeam, discipline }
+ * truth：{ rallies:[{ index, tStart, tEnd, serveTeam, winner, game, near, hits:[{ t, team, player, code, type, startZone, x, y }] }], players:{ code:[[t,x,y]…] }（比賽座標）,
+ *   nearTeam（影片開始時的近端）, sideChanges:[{ t, nearTeam, game }]（換邊，沒有時是空陣列）, edited（精華剪輯）, discipline }
  */
 export function simulateObservations(opts = {}) {
   const seed = opts.seed ?? 1;
@@ -162,14 +167,34 @@ export function simulateObservations(opts = {}) {
   const camNames = Object.keys(SIM_CAMERAS);
   const camSpec = opts.camera ?? camNames[seed % camNames.length];
   const cam = simCamera(camSpec);
-  const nearTeam = opts.nearTeam ?? (seed % 3 === 2 ? 'Opp' : 'Us');
+  const nearTeam = opts.nearTeam ?? (seed % 3 === 2 ? 'Opp' : 'Us');   // 影片開始時的近端
   const discipline = opts.discipline ?? 'MD';
   const dbl = isDoubles(discipline);
   // 比賽：示範比賽（女雙）；換成指定的賽別（雙打只換名稱，單打讓 syncMatch 把擊球者換成唯一的球員）
   let match = makeDemoMatch({ seed: 100 + seed });
   if (discipline !== match.meta.discipline) match = toDiscipline(match, discipline);
   const nR = Math.min(opts.rallies ?? 10, match.rallies.length);
-  const start = opts.start ?? R.int(0, match.rallies.length - nR);
+  let start = opts.start ?? R.int(0, match.rallies.length - nR);
+  // 要用到的回合（示範比賽的索引）：預設連續；換邊時跨過局與局之間；精華剪輯時從整場不連續地挑
+  const tlDemo = scoreTimeline(match);
+  const SR = makeRng(seed * 7 + 101);
+  const nG2 = tlDemo.findIndex(e => e.game === 2);
+  if (opts.sideChanges && opts.start == null && nG2 > 0 && !opts.highlights) start = Math.max(0, Math.min(match.rallies.length - nR, nG2 - SR.int(2, Math.max(2, nR - 3))));
+  let idx = Array.from({ length: nR }, (_, k) => start + k);
+  if (opts.highlights) {
+    const pick = (lo, hi, n) => { const pool = Array.from({ length: hi - lo }, (_, k) => lo + k); const out = []; for (let k = 0; k < n && pool.length; k++) out.push(pool.splice(SR.int(0, pool.length - 1), 1)[0]); return out; };
+    idx = opts.sideChanges && nG2 > 0 ? [...pick(0, nG2, Math.ceil(nR / 2)), ...pick(nG2, match.rallies.length, nR - Math.ceil(nR / 2))] : pick(0, match.rallies.length, nR);
+    idx.sort((a, b) => a - b);
+  }
+  // 每一回合靠近鏡頭的隊：沒有換邊時固定；有換邊時第 2 局對調、第 3 局有人到 11 分之後再對調
+  const near0 = opts.nearTeam ?? (seed % 3 === 2 ? 'Opp' : 'Us');
+  const flipT = (t) => (t === 'Us' ? 'Opp' : 'Us');
+  const nearOfRally = (i) => {
+    if (!opts.sideChanges) return near0;
+    const e = tlDemo[i];
+    const flips = (e.game - 1) + (e.game === 3 && Math.max(e.scoreBefore.us, e.scoreBefore.opp) >= 11 ? 1 : 0);
+    return flips % 2 ? flipT(near0) : near0;
+  };
   const missRate = opts.missRate ?? 0.1;
   const noCutProb = opts.noCutProb ?? 0.15;
   const lateViewProb = opts.lateViewProb ?? 0;   // 轉播在發球時還在別的鏡頭、發球後才切回主機位的機率
@@ -183,15 +208,17 @@ export function simulateObservations(opts = {}) {
     events: [],   // 手臂動作 { tc, kind, amp, cz, hit }
     jumps: [],    // 跳躍 { tc, h }
   }]));
-  const toCam = (p) => toMatchFrame(p, nearTeam);   // 比賽座標 ↔ 球場座標（同一個換算）
+  const sideChanges = [];                            // 真值的換邊 [{ t, nearTeam, game }]
+  const nearAt = (t) => nearTeamAt(sideChanges, t, nearTeam);
+  const toCam = (p, t) => toMatchFrame(p, nearAt(t));   // 比賽座標 ↔ 球場座標（同一個換算，近端依時間）
 
   // ---------- 時間軸 ----------
-  const truth = { rallies: [], players: Object.fromEntries(codes.map(c => [c, []])), nearTeam, discipline, matchSlice: { start, count: nR } };
+  const truth = { rallies: [], players: Object.fromEntries(codes.map(c => [c, []])), nearTeam, discipline, matchSlice: { start, count: nR, indices: idx }, sideChanges, edited: !!opts.highlights };
   const plan = [];        // 依時間的片段：{ kind:'pre'|'rally'|'post'|'cut'|'walk', t0, t1, ... }
   let T = R.uniform(0.3, 1.0);
   let prevEnd = null;     // 上一回合結束時各球員的位置（比賽座標）
-  for (let k = 0; k < nR; k++) {
-    const i = start + k;
+  for (let k = 0; k < idx.length; k++) {
+    const i = idx[k];
     const rep = buildReplay(match, i);
     const r = match.rallies[i];
     const startPos = Object.fromEntries(sampleReplay(rep, 0).players.map(p => [p.id, { x: p.x, y: p.y }]));
@@ -199,9 +226,15 @@ export function simulateObservations(opts = {}) {
     const sv = rep.shots[0].hitter;
     startPos[sv] = { x: startPos[sv].x, y: Math.sign(startPos[sv].y) * R.uniform(2.1, 2.45) };
     if (k > 0) {
-      const cut = !R.chance(noCutProb);
+      // 換邊（新的一局）或精華剪輯：一定切鏡頭；換邊的時刻取切鏡頭的中間
+      const swap = nearOfRally(i) !== nearOfRally(idx[k - 1]);
+      const cut = !R.chance(noCutProb) || swap || !!opts.highlights;
       const gap = cut ? R.uniform(3, 8) : R.uniform(4, 7);
       plan.push({ kind: cut ? 'cut' : 'walk', t0: T, t1: T + gap, from: prevEnd, to: startPos });
+      if (swap) {
+        const e = tlDemo[i], g = e.game !== tlDemo[idx[k - 1]].game ? e.game : null;
+        sideChanges.push({ t: +(T + gap / 2).toFixed(2), nearTeam: nearOfRally(i), game: g });
+      }
       T += gap;
     }
     const pre = R.uniform(1.6, 3.4);
@@ -216,7 +249,7 @@ export function simulateObservations(opts = {}) {
       const code = s.hitter, [team, player] = code.split('_');
       return { t: +(tServe + s.t0).toFixed(4), team, player, code, type: s.type, no: j + 1 };
     });
-    truth.rallies.push({ index: i, id: r.id, tStart: tServe, tEnd: tServe + lastHit + 1.0, serveTeam: rep.shots[0].team, winner: r.winner, hits });
+    truth.rallies.push({ index: i, id: r.id, tStart: tServe, tEnd: tServe + lastHit + 1.0, serveTeam: rep.shots[0].team, winner: r.winner, game: tlDemo[i].game, near: nearOfRally(i), hits });
     // 擊球的手臂動作
     rep.shots.forEach((s, j) => {
       const pp = people[s.hitter];
@@ -381,6 +414,26 @@ export function simulateObservations(opts = {}) {
   };
   const jumpOf = (pp, t) => { let z = 0; for (const j of pp.jumps) { const u = (t - j.tc + 0.25) / 0.5; if (u > 0 && u < 1) z = Math.max(z, j.h * Math.sin(Math.PI * u) ** 2); } return z; };
 
+  // ---------- 上衣顏色（opts.hist）：每隊一個基本的直方圖，每一格加雜訊、每一段鏡頭有一點光線變化 ----------
+  const HR = makeRng(seed * 17 + 5), NB = 24;
+  const baseHist = (dominant) => { const h = new Array(NB).fill(0.004); for (const [b, w] of dominant) h[b] += w; const s0 = h.reduce((a, v) => a + v, 0); return h.map(v => v / s0); };
+  const teamHist = {};
+  if (opts.hist) {
+    const b0 = HR.int(0, 11), b1 = opts.hist.similar ? (b0 + 1) % 12 : (b0 + HR.int(4, 8)) % 12;
+    teamHist.Us = baseHist([[b0, 0.5], [(b0 + 1) % 12, 0.2], [12 + HR.int(0, 5), 0.15]]);
+    teamHist.Opp = opts.hist.similar ? teamHist.Us.map((v, j) => v * (1 + 0.15 * Math.sin(j * 1.7 + b1))) : baseHist([[b1, 0.5], [(b1 + 11) % 12, 0.2], [12 + HR.int(0, 5), 0.15]]);
+  }
+  const lightOf = new Map();   // 每一段鏡頭（plan 的片段）的光線變化
+  const histFor = (team, t, cover, depth) => {
+    const seg = segAt(t);
+    if (!lightOf.has(seg)) lightOf.set(seg, Array.from({ length: NB }, () => 1 + HR.normal(0, 0.12)));
+    const L = lightOf.get(seg), base = team ? teamHist[team] : baseHist([[HR.int(0, NB - 1), 0.6], [HR.int(0, NB - 1), 0.3]]);
+    const sd = 0.012 * (1 + depth / 25) * (cover > 0.25 ? 2 : 1);
+    const h = base.map((v, j) => Math.max(0, v * L[j] + HR.normal(0, sd)));
+    const s0 = h.reduce((a, v) => a + v, 0);
+    return h.map(v => +(v / s0).toFixed(4));
+  };
+
   // ---------- 逐格觀測 ----------
   const frames = [];
   const W = cam.width, Hh = cam.height;
@@ -401,7 +454,7 @@ export function simulateObservations(opts = {}) {
     const bodies = [];
     for (const c of codes) {
       const pp = people[c], team = c.split('_')[0];
-      const mp = posAt(c, t), cp = toCam(mp);
+      const mp = posAt(c, t), cp = toCam(mp, t);
       const nearSide = cp.y < 0;
       const face = [0, nearSide ? 1 : -1];
       const H = pp.H;
@@ -473,7 +526,7 @@ export function simulateObservations(opts = {}) {
         if (R.chance(0.01)) { const a = lm[15]; lm[15] = lm[16]; lm[16] = a; }
       }
       const bx = b.box.map((v, j) => v + R.normal(0, j < 2 ? 0.015 * bh : 0.02 * bh));
-      const out = { box: bx, score: +R.uniform(cover > 0.25 ? 0.45 : 0.6, 0.95).toFixed(3), lm, hist: null };
+      const out = { box: bx, score: +R.uniform(cover > 0.25 ? 0.45 : 0.6, 0.95).toFixed(3), lm, hist: opts.hist ? histFor(b.team, t, cover, b.depth) : null };
       b.out = out;
       persons.push(out);
     }
@@ -506,6 +559,11 @@ export function simulateObservations(opts = {}) {
   const calibPoints = simCalibClicks(cam, { rng: makeRng(seed + 5) });
   truth.hidden = hidden;
   return { frames, cam, calibPoints, audio, fps, meta: { discipline, nearTeam }, truth, duration: tTotal };
+}
+
+/** 真值在時刻 t 靠近鏡頭的隊。 */
+export function truthNearAt(truth, t) {
+  return nearTeamAt(truth.sideChanges || [], t, truth.nearTeam);
 }
 
 /** 穩定性檢查用：每個座標加上 ±px 的均勻抖動（外框、腳點、姿勢）。 */
@@ -588,12 +646,13 @@ export function evaluateAgainstTruth(truth, match, analysis = null, opts = {}) {
     let flips = 0;
     for (const r of analysis.rallies) {
       for (const slot of r.seg.slots) {
-        const team = (slot.side === 'N') === (truth.nearTeam === 'Us') ? 'Us' : 'Opp';
+        const near = truthNearAt(truth, (r.tStart + r.tEnd) / 2);
+        const team = (slot.side === 'N') === (near === 'Us') ? 'Us' : 'Opp';
         const codes = playersOf(team, truth.discipline).map(p => hitterCode(team, p));
         const runs = [];
         for (const s of slot.samples) {
           if (s.t < r.tStart || s.t > r.tEnd || s.x == null) continue;
-          const p = toMatchFrame({ x: s.x, y: s.y }, truth.nearTeam);
+          const p = toMatchFrame({ x: s.x, y: s.y }, near);
           const best = codes.map(c => ({ c, d: Math.hypot(gAt(c, s.t).x - p.x, gAt(c, s.t).y - p.y) })).sort((a, b) => a.d - b.d)[0].c;
           if (runs.length && runs.at(-1).c === best) runs.at(-1).t1 = s.t; else runs.push({ c: best, t0: s.t, t1: s.t });
         }

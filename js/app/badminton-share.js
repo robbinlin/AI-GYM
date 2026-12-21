@@ -3,7 +3,7 @@
 // 「某一刻要顯示什麼」全部來自核心（js/sports/badminton/share.js 的 overlayAt、stats.js 的 statsUpTo）；這裡只負責畫。
 import { overlayAt, winnerText, inMainView } from '../sports/badminton/share.js';
 import { SHOT_GROUPS } from '../sports/badminton/stats.js';
-import { scoreTimeline } from '../sports/badminton/rules.js';
+import { scoreTimeline, sideChangesOf, nearTeamAt } from '../sports/badminton/rules.js';
 import { playersOf } from '../sports/badminton/vocab.js';
 import { trackAt } from '../sports/badminton/replay.js';
 import { fromMatchFrame } from '../sports/badminton/auto/court.js';
@@ -32,14 +32,17 @@ function roundRect(g, x, y, w, hh, r) {
   g.beginPath(); g.moveTo(x + rr, y); g.arcTo(x + w, y, x + w, y + hh, rr); g.arcTo(x + w, y + hh, x, y + hh, rr); g.arcTo(x, y + hh, x, y, rr); g.arcTo(x, y, x + w, y, rr); g.closePath();
 }
 
+/** 時刻 t 靠近鏡頭的隊：view.nearTeam 是影片開始時的近端，之後依紀錄裡的換邊（match.meta.sideChanges）。 */
+export const nearAtView = (match, view, t) => nearTeamAt(sideChangesOf(match), t, view.nearTeam || 'Us');
+
 /**
- * 量到的位置 → 畫面座標。view：{ x, y, w, h（影片在畫布上的範圍）, cam, nearTeam }。回傳 { foot:[u,v], head:[u,v] } 或 null。
+ * 量到的位置 → 畫面座標。view：{ x, y, w, h（影片在畫布上的範圍）, cam, nearTeam（影片開始時的近端）}。回傳 { foot:[u,v], head:[u,v] } 或 null。
  * 位置來自 match.track（自動分析量到的、比賽座標），經校正的相機投影回影片畫面。
  */
 export function playerImagePos(match, code, t, view) {
   const cam = view.cam; if (!cam?.P) return null;
   const p = trackAt(match.track?.players?.[code], t, 0.5); if (!p) return null;
-  const c = fromMatchFrame(p, view.nearTeam || 'Us');
+  const c = fromMatchFrame(p, nearAtView(match, view, t));
   const W = cam.width || 1280, H = cam.height || 720;
   const f = project(cam, [c.x, c.y, 0]), hd = project(cam, [c.x, c.y, 1.85]);
   if (!f || !hd) return null;
@@ -77,7 +80,8 @@ export function drawPlayerMarkers(g, o) {
 export function headerParts(match, st) {
   const r = st.rally;
   const left = r ? [`第 ${r.no} 回合`, `${r.shots} 拍`, `${num(r.elapsed, 1)} 秒`] : ['尚未開始'];
-  return { left, game: `第 ${st.score.game} 局`, us: short(teamName(match, 'Us'), 4), opp: short(teamName(match, 'Opp'), 4), score: [st.score.us, st.score.opp], ended: !!r?.ended };
+  // 精華剪輯：比分沒有記錄，標頭寫「比分未記錄」而不是一個推不出來的比分
+  return { left, game: `第 ${st.score.game} 局`, us: short(teamName(match, 'Us'), 4), opp: short(teamName(match, 'Opp'), 4), score: [st.score.us, st.score.opp], known: st.score.known !== false, ended: !!r?.ended };
 }
 
 /** 標頭：左上一塊（回合｜拍數｜回合時間），右上一塊（局、比分）。box：{ x, y, w }；s：字的大小。回傳標頭的高度。 */
@@ -86,8 +90,8 @@ export function drawHeader(g, match, st, box, s) {
   const pad = s * 0.55, hh = s * 1.9, gap = s * 0.5;
   g.textBaseline = 'middle'; g.textAlign = 'left';
   // 右邊：比分
-  g.font = `700 ${s * 1.15}px ${FONT_NUM}`;
-  const sc = `${P.score[0]} : ${P.score[1]}`;
+  g.font = P.known ? `700 ${s * 1.15}px ${FONT_NUM}` : `600 ${s * 0.78}px ${FONT_BODY}`;
+  const sc = P.known ? `${P.score[0]} : ${P.score[1]}` : '比分未記錄';
   const scW = g.measureText(sc).width;
   g.font = `600 ${s * 0.78}px ${FONT_BODY}`;
   const gW = g.measureText(P.game).width, uW = g.measureText(P.us).width, oW = g.measureText(P.opp).width;
@@ -115,7 +119,8 @@ export function drawHeader(g, match, st, box, s) {
   let xx = rx + pad;
   g.font = `600 ${s * 0.78}px ${FONT_BODY}`; g.fillStyle = MUTED; g.fillText(P.game, xx, rcy); xx += gW + gap * 1.4;
   g.fillStyle = TEAM_COLOR.Us; g.fillText(P.us, xx, rcy); xx += uW + gap;
-  g.font = `700 ${s * 1.15}px ${FONT_NUM}`; g.fillStyle = INK; g.fillText(sc, xx, rcy + s * 0.04); xx += scW + gap;
+  if (P.known) { g.font = `700 ${s * 1.15}px ${FONT_NUM}`; g.fillStyle = INK; } else { g.font = `600 ${s * 0.78}px ${FONT_BODY}`; g.fillStyle = MUTED; }
+  g.fillText(sc, xx, rcy + s * 0.04); xx += scW + gap;
   g.font = `600 ${s * 0.78}px ${FONT_BODY}`; g.fillStyle = TEAM_COLOR.Opp; g.fillText(P.opp, xx, rcy);
   return twoRows ? hh * 2 + gap * 0.6 : hh;
 }
@@ -127,7 +132,7 @@ export function drawHeader(g, match, st, box, s) {
 export function drawShotLabel(g, match, ov, view, s) {
   const L = ov.label; if (!L) return null;
   const team = L.team;
-  const near = view.nearTeam || 'Us';
+  const near = nearAtView(match, view, L.t);
   let ax, ay, measured = false;
   const pos = L.code ? playerImagePos(match, L.code, L.t, view) : null;
   if (pos) { ax = pos.head[0]; ay = pos.head[1] - s * 0.5; measured = true; }
@@ -164,7 +169,7 @@ export function drawBanner(g, match, ov, view, s) {
   const B = ov.banner; if (!B) return null;
   const st = ov.stats;
   const text = winnerText(match, B.winner);
-  const sc = st.score ? `${st.score.us} : ${st.score.opp}` : '';
+  const sc = st.score && st.score.known !== false ? `${st.score.us} : ${st.score.opp}` : '';
   g.save(); g.globalAlpha = B.alpha;
   g.textBaseline = 'middle'; g.textAlign = 'left';
   const big = s * 1.6;

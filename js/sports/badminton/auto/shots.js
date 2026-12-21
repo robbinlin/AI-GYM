@@ -5,6 +5,7 @@
 import { createMatch, validateMatch, teamPlayerMismatches } from '../model.js';
 
 const MISMATCH_ISSUE = '有擊球的隊伍和球員對不上，已清掉球員代碼，請確認';
+export const EDITED_ISSUE = '精華剪輯：得分方要手動填';
 import { scoreTimeline, sideFor } from '../rules.js';
 import { isDoubles, playersOf, partnerOf, other, shotTypes, hitterCode } from '../vocab.js';
 import { slotAt } from './track.js';
@@ -59,9 +60,10 @@ export function resolveIdentities(rallies, opts = {}) {
   const discipline = opts.discipline || 'MD';
   const dbl = isDoubles(discipline);
   const n = rallies.length;
+  const edited = opts.edited === true;
   const serveTeam = rallies.map(r => r.hits[0]?.team ?? null);
-  // 得分方：有下一回合（而且看到了下一回合的發球）時＝下一回合的發球方
-  const winners = rallies.map((r, i) => (i + 1 < n && rallies[i + 1].served && serveTeam[i + 1] ? serveTeam[i + 1] : null));
+  // 得分方：有下一回合（而且看到了下一回合的發球）時＝下一回合的發球方。精華剪輯的回合之間不連續，不推。
+  const winners = rallies.map((r, i) => (!edited && i + 1 < n && rallies[i + 1].served && serveTeam[i + 1] ? serveTeam[i + 1] : null));
   const winnerFrom = winners.map(w => (w ? 'nextServe' : null));
   // 每一回合發球時的實際站位：各隊站右區的軌跡
   const phys = rallies.map(r => {
@@ -102,15 +104,20 @@ export function resolveIdentities(rallies, opts = {}) {
     games.push({ no: gameNo, firstServer: { team: st, player: on(st) }, firstReceiver: { team: rt, player: on(rt) } });
     if (phys[i0].side !== exp) override0 = { index: i0, serveTeam: st, server: phys[i0].side === '右' ? firstId(st) : partnerOf(st, firstId(st), discipline), serveSide: phys[i0].side };
   }
-  // 用計分規則推出每一回合開始時各隊站右區的代號
-  const skel = { meta: { discipline, scoring: { points: opts.points || 21 }, ...(i0 === 0 && ss ? { startScore: ss } : { startScore: { game: gameNo, games: ss?.games || { us: 0, opp: 0 }, points: { us: 0, opp: 0 } } }) }, games, rallies: rallies.map((r, i) => ({ winner: winners[i], override: override0 && override0.index === i ? override0 : null })) };
-  // i0 之前的回合沒有發球資訊：用 i0 的設定往前不推，直接沿用 i0 的對應
-  const tl = scoreTimeline({ ...skel, rallies: skel.rallies.slice(Math.max(0, i0)) });
+  // 用計分規則推出每一回合開始時各隊站右區的代號（換邊帶來的新局也算進去：opts.sideChanges）
+  const skel = { meta: { discipline, scoring: { points: opts.points || 21 }, ...(i0 === 0 && ss ? { startScore: ss } : { startScore: { game: gameNo, games: ss?.games || { us: 0, opp: 0 }, points: { us: 0, opp: 0 } } }), ...(opts.sideChanges?.length ? { sideChanges: opts.sideChanges } : {}) }, games, rallies: rallies.map((r, i) => ({ tStart: r.tStart, winner: winners[i], override: override0 && override0.index === i ? override0 : null })) };
+  // i0 之前的回合沒有發球資訊：用 i0 的設定往前不推，直接沿用 i0 的對應。
+  // 精華剪輯：回合之間沒有規則可以接，每一回合都用「站右區的是 A／1」當起點，再由身高特徵決定要不要對調。
+  const tl = edited
+    ? rallies.slice(Math.max(0, i0)).map((r, k) => ({ right: { Us: firstId('Us'), Opp: firstId('Opp') }, serveTeam: serveTeam[k + Math.max(0, i0)], serveSide: phys[k + Math.max(0, i0)]?.side ?? null }))
+    : scoreTimeline({ ...skel, rallies: skel.rallies.slice(Math.max(0, i0)) });
   // 雙打：計分規則推出的「站右區的代號」可能因為前面某一回合的得分方判斷錯而整段反過來。
   // 每一隊用一個兩狀態的隱藏馬可夫鏈（0＝和規則一致、1＝和規則相反），轉移時有 flipProb 的機率翻轉，
-  // 觀測是兩條軌跡的身高特徵（statureOf）；身高分不出來時等於只用規則。
+  // 觀測是兩條軌跡的身高特徵（statureOf）；身高分不出來時等於只用規則。精華剪輯時每一回合各自決定（翻轉機率 0.5），
+  // 一開始把比較高的人當 A／1。
   const flip = { Us: new Array(n).fill(0), Opp: new Array(n).fill(0) };
-  if (dbl && i0 >= 0) for (const team of ['Us', 'Opp']) flip[team] = statureViterbi(rallies, phys, tl, i0, team, discipline, opts);
+  const idOpts = edited ? { ...opts, identity: { ...(opts.identity || {}), flipProb: 0.5 }, initTaller: true } : opts;
+  if (dbl && i0 >= 0) for (const team of ['Us', 'Opp']) flip[team] = statureViterbi(rallies, phys, tl, i0, team, discipline, idOpts);
   const maps = [];
   let lastMap = null;
   for (let i = 0; i < n; i++) {
@@ -157,7 +164,7 @@ export function resolveIdentities(rallies, opts = {}) {
   // 規則推出的發球站位和看到的不一樣 → 標示
   const mismatch = rallies.map((r, i) => {
     const e = i >= i0 && i0 >= 0 ? tl[i - i0] : null;
-    if (!phys[i] || !e) return false;
+    if (edited || !phys[i] || !e) return false;
     return e.serveTeam !== serveTeam[i] || e.serveSide !== phys[i].side;
   });
   return { maps, winners, winnerFrom, games, override0, mismatch, phys, serveTeam };
@@ -182,7 +189,8 @@ function statureViterbi(rallies, phys, tl, i0, team, discipline, opts = {}) {
     return { exp: e.right[team], sR, sL };
   });
   const ids = playersOf(team, discipline);
-  let state = new Array(n).fill(0);
+  // 一開始的指派：全部和規則一致；initTaller 時讓比較高的人當第一個代號（精華剪輯用）
+  let state = opts.initTaller ? obs.map(o => (o && o.sR != null && o.sL != null && (o.sR < o.sL) === (o.exp === ids[0]) ? 1 : 0)) : new Array(n).fill(0);
   const lf = Math.log(P.flipProb), ls = Math.log(1 - P.flipProb);
   for (let it = 0; it < P.iterations; it++) {
     // 身高模型
@@ -239,9 +247,12 @@ export function buildAutoMatch(analysis, meta = {}) {
   const nearTeam = analysis.nearTeam || meta.nearTeam || 'Us';
   const singles = !isDoubles(discipline);
   const rallies = analysis.rallies.filter(r => r.hits.length);
-  for (const r of rallies) r.seg.nearTeam = nearTeam;
+  for (const r of rallies) r.seg.nearTeam ||= nearTeam;   // 每個區段自己的近端（換邊之後不同；track.js 已經填好）
   const base = createMatch({ ...meta, discipline, mode: 'shot', id: meta.id, now: meta.now });
-  const id = resolveIdentities(rallies, { discipline, identity: analysis.params?.identity, startScore: base.meta.startScore || null, points: base.meta.scoring.points });
+  const edited = base.meta.edited === true;
+  const sideChanges = base.meta.sideChanges || [];
+  const id = resolveIdentities(rallies, { discipline, identity: analysis.params?.identity, startScore: base.meta.startScore || null, points: base.meta.scoring.points, edited, sideChanges });
+  analysis.identity = id;
   if (id.games.length) base.games = id.games;
   else if (rallies.length) {
     // 沒有一個回合看到發球：第一局的發球方取第一個回合的第一拍（代號任意）
@@ -252,7 +263,7 @@ export function buildAutoMatch(analysis, meta = {}) {
   rallies.forEach((r, i) => {
     const map = id.maps[i];
     const feats = r.hits.map(h => {
-      const p = h.pos ? toMatchFrame(h.pos, nearTeam) : null;
+      const p = h.pos ? toMatchFrame(h.pos, r.seg.nearTeam) : null;
       const zone = p ? zoneAt(h.team, p.x, p.y, singles) : null;
       return { h, p, zone, row: zone ? Math.floor((zone - 1) / 3) : null };
     });
@@ -271,13 +282,17 @@ export function buildAutoMatch(analysis, meta = {}) {
       };
     });
     const issues = [...r.issues];
+    if (edited) issues.push(EDITED_ISSUE);
     const confs = r.hits.map(h => h.conf);
     const rc = confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0;
     const rally = {
       tStart: r2(r.tStart), tEnd: r2(r.tEnd), shots,
       totalShots: r.unreliable ? null : null,
       winner: id.winners[i], endType: null, errorReason: null, keyPlayer: null, pattern: null,
-      override: id.override0 && id.override0.index === i ? { serveTeam: id.override0.serveTeam, server: id.override0.server, serveSide: id.override0.serveSide } : null,
+      override: edited
+        // 精華剪輯：每一回合的發球方就是畫面上看到的（沒看到發球時是第一個看到的擊球隊伍，擊球隊伍才會和畫面一致；發球者與站位留空）
+        ? (r.hits[0] ? { serveTeam: r.hits[0].team, server: id.phys[i] && shots[0]?.player ? shots[0].player : null, serveSide: id.phys[i]?.side ?? null } : null)
+        : id.override0 && id.override0.index === i ? { serveTeam: id.override0.serveTeam, server: id.override0.server, serveSide: id.override0.serveSide } : null,
       note: '',
       auto: { conf: +(r.unreliable ? Math.min(rc, 0.3) : rc).toFixed(3), winnerFrom: id.winnerFrom[i], issues },
     };
@@ -286,7 +301,7 @@ export function buildAutoMatch(analysis, meta = {}) {
   // 擊球隊伍在紀錄裡是由「發球方＋輪流」推出來的（syncMatch），所以看到的發球方和計分規則推出來的不一樣時
   // （前面有回合沒找到、得分方判斷錯、片段不是從局首開始），在那一回合用 override 指定發球方，紀錄裡的隊伍才會和畫面一致。
   const obsTeam = rallies.map(r => r.hits[0]?.team ?? null);
-  for (let guard = 0; guard <= out.length; guard++) {
+  for (let guard = 0; guard <= out.length && !edited; guard++) {
     const tl = scoreTimeline({ ...base, rallies: out });
     const k = out.findIndex((r, j) => r.shots.length && obsTeam[j] && tl[j].serveTeam !== obsTeam[j]);
     if (k < 0) break;
@@ -294,7 +309,7 @@ export function buildAutoMatch(analysis, meta = {}) {
     out[k].override = { serveTeam: obsTeam[k], server: out[k].shots[0].player, serveSide: ph ? ph.side : null };
     out[k].auto.issues.push('看到的發球方和計分規則推算的不一樣（前面可能有回合沒找到或得分方判斷錯），已改用畫面上的發球方，請確認比分');
   }
-  {
+  if (!edited) {
     const tl = scoreTimeline({ ...base, rallies: out });
     out.forEach((r, j) => {
       const ph = id.phys[j];
@@ -303,6 +318,8 @@ export function buildAutoMatch(analysis, meta = {}) {
       }
     });
   }
+  // 回合之間連不連續的證據（精華剪輯的建議用）
+  analysis.continuity = edited ? null : serveContinuity(rallies.map((r, i) => ({ t: r.tStart, serveTeam: id.phys[i] ? obsTeam[i] : null, side: id.phys[i]?.side ?? null, winner: id.winners[i] })), sideChanges, base.meta.startScore ? base.meta.startScore.points : null);
   const m = { ...base, rallies: out, track: buildTrack(rallies, id.maps, nearTeam, discipline, analysis.trackHz || 5) };
   let v = validateMatch(m);
   if (!v.ok) throw new Error(`自動分析產生的紀錄不合法：${v.errors.join('；')}`);
@@ -320,6 +337,39 @@ export function buildAutoMatch(analysis, meta = {}) {
     v = validateMatch(mm);
   }
   return v.match;
+}
+
+/**
+ * 回合之間連不連續（精華剪輯的偵測）：發球站位只由發球方自己的分數奇偶決定，所以同一隊兩次發球之間，
+ * 如果中間每一回合都知道得分方，這一隊得了幾分就決定兩次發球的站位是否相同（偶數分＝同一邊）。
+ * 連續的比賽裡這一定對得上（除非站位看錯）；精華剪輯的回合不連續，推出來的得分方是錯的，大約一半會對不上。
+ * list：依時間的 [{ t, serveTeam（看到發球時）, side（'右'|'左'，看到發球時）, winner（推出來的，可為 null）}]；
+ * 中間有不知道得分方的回合時重新開始；換邊開了新局（sideChanges 有 game）時從 0-0 接著比（新局的第一球在右區發）；
+ * startPoints（影片開始時的比分 { us, opp }，使用者填了才給）也一樣。
+ * 回傳 { checks（比對了幾次）, conflicts（對不上幾次）, rallies:[對不上的回合索引] }。
+ */
+export function serveContinuity(list, sideChanges = [], startPoints = null) {
+  const flipSide = (x) => (x === '右' ? '左' : '右');
+  const newGames = (sideChanges || []).filter(c => c.game != null).map(c => c.t);
+  // 比分確定的時候（使用者填了影片開始時的比分、換邊開了新的一局＝0-0）：兩隊都當成「上一次在分數奇偶那一邊發球、之後沒得分」
+  const anchor = (p) => ({ Us: p.us % 2 === 0 ? '右' : '左', Opp: p.opp % 2 === 0 ? '右' : '左' });
+  let last = startPoints ? anchor(startPoints) : {}, pts = { Us: 0, Opp: 0 };
+  const res = { checks: 0, conflicts: 0, rallies: [] };
+  list.forEach((r, i) => {
+    if (i > 0 && newGames.some(t => t > list[i - 1].t && t <= r.t)) { last = anchor({ us: 0, opp: 0 }); pts = { Us: 0, Opp: 0 }; }
+    if (r.serveTeam && r.side) {
+      const T = r.serveTeam;
+      if (last[T]) {
+        const exp = pts[T] % 2 === 0 ? last[T] : flipSide(last[T]);
+        res.checks++;
+        if (exp !== r.side) { res.conflicts++; res.rallies.push(i); }
+      }
+      last[T] = r.side; pts[T] = 0;
+    }
+    if (r.winner === 'Us' || r.winner === 'Opp') pts[r.winner]++;
+    else { last = {}; pts = { Us: 0, Opp: 0 }; }
+  });
+  return res;
 }
 
 /**
@@ -342,9 +392,10 @@ export function buildTrack(rallies, maps, nearTeam, discipline, hz = 5, minConf 
         for (const e of list) if (e.r.tStart <= s.t + 1e-6) cur = e;
         const pl = cur.map[k];
         if (!pl) continue;
-        const team = (slot.side === 'N') === (nearTeam === 'Us') ? 'Us' : 'Opp';
+        const near = seg.nearTeam || nearTeam;
+        const team = (slot.side === 'N') === (near === 'Us') ? 'Us' : 'Opp';
         const code = hitterCode(team, pl);
-        const p = toMatchFrame({ x: s.x, y: s.y }, nearTeam);
+        const p = toMatchFrame({ x: s.x, y: s.y }, near);
         (players[code] ||= []).push([r2(s.t), r2(p.x), r2(p.y)]);
         next = s.t + step;
       }

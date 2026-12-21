@@ -34,7 +34,7 @@ export function createReplayView(app) {
     cap.textContent = m.track ? '球員位置是從影片量到的（量不到的時段依區域補上）；球的弧線依球種推估，不是量測到的軌跡。' : cap.dataset.base;
     $('#bm-rp-eyebrow').textContent = '';
     $('#bm-rp-eyebrow').append(...[
-      h('span', {}, setScoreStr(tl)), h('span', {}, `發球 ${serverInfoStr(tl)}`), h('span', {}, `${rp.shots.length} 拍`),
+      h('span', {}, setScoreStr(tl)), h('span', {}, `發球 ${serverInfoStr(tl) || '未知'}`), h('span', {}, `${rp.shots.length} 拍`),
       r.winner ? h('b', {}, `${teamName(m, r.winner)}得分`) : null,
       app.isDemo() ? h('b', { class: 'bm-sim' }, '模擬資料') : null].filter(Boolean));
     $('#bm-rp-msg').hidden = true;

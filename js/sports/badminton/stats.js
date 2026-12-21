@@ -61,9 +61,10 @@ export function computeStats(match, filter = {}, opts = {}) {
     const keys = [...new Set(base.map(keyOf))].sort();
     return Object.fromEntries(keys.map(k => [k, rr(base.filter(x => keyOf(x) === k), usWin)]));
   };
+  // 發球者或站位不知道（精華剪輯沒看到發球，字串是空的）的回合不分組
   const byServer = {
-    serve: groupRatio(set.filter(x => x.tl.serveTeam === 'Us'), x => serverInfoStr(x.tl)),
-    receive: groupRatio(set.filter(x => x.tl.serveTeam === 'Opp'), x => receiverInfoStr(x.tl)),
+    serve: groupRatio(set.filter(x => x.tl.serveTeam === 'Us' && serverInfoStr(x.tl)), x => serverInfoStr(x.tl)),
+    receive: groupRatio(set.filter(x => x.tl.serveTeam === 'Opp' && receiverInfoStr(x.tl)), x => receiverInfoStr(x.tl)),
   };
   const kp = set.filter(x => x.tl.isKeyPoint), nk = set.filter(x => !x.tl.isKeyPoint);
   const keyPoint = { key: { win: rr(kp, usWin), ue: rr(kp, usUE) }, other: { win: rr(nk, usWin), ue: rr(nk, usUE) } };
@@ -298,7 +299,7 @@ function tallyShots(match, tl, keep) {
  *   t,
  *   rally: 目前（最後一個已經開始的）回合 { index, id, no（第幾回合，整場）, game, shots（這一回合到 t 為止的拍數）,
  *          elapsed（離這一回合第一拍幾秒；回合結束後停在結束時）, ended, winner（已經結束而且知道得分方時）} 或 null（還沒開始）,
- *   score: { game, us, opp }（進行中的回合用開始前的比分；回合結束而且有得分方後用結束後的比分）,
+ *   score: { game, us, opp, known }（進行中的回合用開始前的比分；回合結束而且有得分方後用結束後的比分；精華剪輯時 known＝false、us／opp＝null）,
  *   players: { 代碼: { shots, smashes, groups, untyped, last（最後一拍的球種，可為 null）, lastT, lastSuggested } },
  *   teams: { Us: { shots, groups, untyped }, Opp: {...} },
  * }
@@ -326,12 +327,14 @@ export function statsUpTo(match, t, tl = scoreTimeline(match)) {
     };
   });
   let score;
+  const known = match.meta?.edited !== true;   // 精華剪輯：比分未記錄（known＝false，us／opp 為 null）
   if (!rally) { const s0 = startScoreOf(match); score = { game: s0.game, us: s0.points.Us, opp: s0.points.Opp }; }   // 影片開始時的比分（預設第 1 局 0-0）
   else {
     const e = tl[rally.index];
     const sc = rally.winner ? e.scoreAfter : e.scoreBefore;
     score = { game: e.game, us: sc.us, opp: sc.opp };
   }
+  if (!known) score = { game: score.game, us: null, opp: null, known: false };
   if (rally) rally.elapsed = Math.max(0, rally.elapsed);
   return { t: T, rally, score, players, teams };
 }

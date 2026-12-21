@@ -8,7 +8,8 @@
 // 涵蓋：首頁按鈕、選片段（預設整段、超過 5 分鐘要選、估計時間）、校正（點一個點、傳入整組點、近端切換、疊線、判定）、
 // 比賽設定（沿用設定畫面、雙打）、分析（進度、已用時間、剩餘時間、停止保留已分析的部分）、檢查畫面（沒有結果的說明、
 // 聲音有沒有用到、回合列表、點回合列出各拍、疊圖、目前擊球者）、接受、標記畫面的「自動」「建議」與修改後移除＋復原、
-// 分析頁「移動」、3D 重播用量到的位置、排球校正的「像羽球場」提示、沒有主控台錯誤、沒有水平捲動。
+// 分析頁「移動」、3D 重播用量到的位置、排球校正的「像羽球場」提示、沒有主控台錯誤、沒有水平捲動；
+// 換邊（自動找到、移除、套用建議、從這裡開始換邊、改局數）與精華剪輯（建議、改成精華剪輯、比分未記錄、手動設定的勾選）。
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -333,11 +334,169 @@ async function run(browser, W, H, vids, { audio, full }) {
   await context.close();
 }
 
+/**
+ * 換邊與精華剪輯（模擬資料，經 auto.inject 送進核心）：自動找到的換邊顯示在「換邊」、移除後變成建議、套用、
+ * 「從這裡開始兩隊換邊」；精華剪輯的建議、改成精華剪輯後得分方留空、標記畫面寫「比分未記錄」；手動設定畫面的勾選。
+ */
+async function runSides(browser, W, H) {
+  const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, hasTouch: W < 1000 });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('console', m => { if (m.type() === 'error' && !NOISE.some(r => r.test(m.text()))) errors.push(m.text()); });
+  page.on('pageerror', e => errors.push(`pageerror: ${e.message} ${(e.stack || '').split('\n')[1] || ''}`));
+  page.on('dialog', d => d.accept());
+  const tag = `${W}x${H}`;
+  const R = (fn, arg) => page.evaluate(fn, arg);
+  const auto = 'window.__motionlab.state.badminton.ui.auto';
+  const noOverflow = async (where) => {
+    const o = await R(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(`${where}：沒有水平捲動`, o <= 0, `${o} px`);
+    const junk = await R(() => { const t = document.querySelector('main').innerText; const m = t.match(/.{0,12}\b(null|undefined|NaN)\b.{0,12}/i); return m ? m[0] : ''; });
+    check(`${where}：畫面上沒有 null／undefined／NaN`, !junk, junk);
+  };
+  const waitStatusClear = () => page.waitForFunction(() => !/重新分析中/.test(document.querySelector('#bma-rv-sides-status').textContent), null, { timeout: 20000 });
+  log(`\n== ${tag}（換邊、精華剪輯）==`);
+  await page.goto(`${URL0}?sport=badminton`);
+  await R(() => localStorage.clear());
+  await page.goto(`${URL0}?sport=badminton`);
+  await page.waitForFunction(() => !!window.__motionlab?.state?.badminton?.ui, null, { timeout: 30000 });
+  await R(() => window.__motionlab.state.badminton.ui.getAuto());
+
+  // ---------- 換邊：自動找到並套用 ----------
+  const s1 = await R(async (a) => {
+    const sim = await import('./js/sports/badminton/auto/sim.js');
+    const o = sim.simulateObservations({ seed: 2, rallies: 8, discipline: 'MD', camera: 'broadcast', nearTeam: 'Us', sideChanges: true, hist: true });
+    await eval(a).inject(o);
+    const r = eval(a).state.result;
+    window.__simTruth = o.truth;
+    return { truth: o.truth.sideChanges, applied: r.report.sides.applied, meta: r.match.meta.sideChanges || null, games: r.match.rallies.map(x => x.game), times: r.match.rallies.map(x => x.tStart) };
+  }, auto);
+  await page.waitForTimeout(300);
+  const ui1 = await R(() => ({ rows: [...document.querySelectorAll('#bma-rv-sides .bma-side')].map(li => ({ cls: li.className, text: li.innerText.replace(/\s+/g, ' ') })), start: document.querySelector('#bma-rv-sides-start')?.textContent || '' }));
+  const tc = s1.truth[0]?.t;
+  check('換邊：模擬資料自動找到換邊並套用（時間、近端、局數）', s1.applied.length === 1 && Math.abs(s1.applied[0].t - tc) < 4 && s1.applied[0].nearTeam === 'Opp' && s1.applied[0].game === 2 && JSON.stringify(s1.meta) === JSON.stringify(s1.applied), JSON.stringify({ truth: s1.truth, applied: s1.applied }));
+  check('換邊：換邊之後的回合是第 2 局', s1.times.every((t, i) => s1.games[i] === (t > tc ? 2 : 1)), JSON.stringify(s1.games));
+  check('換邊：「換邊」區塊列出自動找到的換邊（時間、之後的近端、局數、信心）', ui1.rows.length === 1 && /applied/.test(ui1.rows[0].cls) && /之後靠近鏡頭/.test(ui1.rows[0].text) && /自動找到・信心 \d+%/.test(ui1.rows[0].text) && /影片開始時靠近鏡頭/.test(ui1.start), JSON.stringify(ui1));
+  await noOverflow('換邊區塊');
+  await page.screenshot({ path: path.join(OUT, `${tag}-sides.png`), fullPage: true });
+
+  // 移除 → 變成建議（沒有套用），第二局的隊伍反過來
+  await page.click('#bma-rv-sides .bma-side.applied .bma-side-remove');
+  await waitStatusClear(); await page.waitForTimeout(200);
+  const s2 = await R((a) => { const r = eval(a).state; return { user: r.sideChanges, applied: r.result.report.sides.applied, meta: r.result.match.meta.sideChanges || null, sugg: [...document.querySelectorAll('#bma-rv-sides .bma-side.suggest')].map(li => li.innerText), games: r.result.match.rallies.map(x => x.game) }; }, auto);
+  check('換邊：移除後重新分析，沒有換邊、改列成建議、局數不再跟著換', s2.user?.length === 0 && !s2.applied.length && !s2.meta && s2.sugg.length === 1 && /還沒有套用/.test(s2.sugg[0]) && s2.games.every(g => g === 1), JSON.stringify(s2));
+  // 套用建議
+  await page.click('#bma-rv-sides .bma-side.suggest .bma-side-apply');
+  await waitStatusClear(); await page.waitForTimeout(200);
+  const s3 = await R((a) => { const r = eval(a).state.result; return { applied: r.report.sides.applied, rows: document.querySelectorAll('#bma-rv-sides .bma-side.applied').length }; }, auto);
+  check('換邊：套用建議後又換回來', s3.applied.length === 1 && Math.abs(s3.applied[0].t - tc) < 4 && s3.applied[0].nearTeam === 'Opp' && s3.rows === 1, JSON.stringify(s3));
+  // 從這裡開始兩隊換邊（影片時間：模擬資料沒有影片，用時間軸）
+  // 停在最後一個回合開始之後 1 秒（回合裡）：換邊對齊到前面那次切鏡頭的空檔，不把回合切開
+  const tAdd = +(s1.times.at(-1) + 1).toFixed(1);
+  await R((t) => { const e = document.querySelector('#bma-rv-seek'); e.value = t; e.dispatchEvent(new Event('input')); }, tAdd);
+  const want = await R(async ([a, t]) => {
+    const { snapSideChangeTime } = await import('./js/sports/badminton/auto/sides.js');
+    const m = eval(a).state.result.match;
+    const seg = m.track.segments.find(([x, y]) => t >= x && t <= y), prev = m.track.segments[m.track.segments.indexOf(seg) - 1];
+    return { snap: snapSideChangeTime(t, { segments: m.track.segments, rallies: m.rallies }), gap: prev && seg ? [prev[1], seg[0]] : null };
+  }, [auto, tAdd]);
+  await page.click('#bma-rv-side-add');
+  await waitStatusClear(); await page.waitForTimeout(200);
+  const s4 = await R((a) => { const r = eval(a).state.result; return { applied: r.report.sides.applied, rows: document.querySelectorAll('#bma-rv-sides .bma-side.applied').length, sel: [...document.querySelectorAll('#bma-rv-sides .bma-side-game')].map(x => x.value), status: document.querySelector('#bma-rv-sides-status').textContent }; }, auto);
+  check('換邊：「從這裡開始兩隊換邊」停在回合裡時對齊到前面那次切鏡頭的空檔，近端再對調、預設是第 3 局',
+    want.snap.how === 'cut' && want.gap && want.snap.t > want.gap[0] && want.snap.t < want.gap[1] && s4.applied.length === 2 && Math.abs(s4.applied[1].t - want.snap.t) < 0.02 && s4.applied[1].nearTeam === 'Us' && s4.applied[1].game === 3 && s4.rows === 2 && s4.sel.join(',') === '2,3' && /切鏡頭的空檔/.test(s4.status),
+    JSON.stringify({ tAdd, want, s4 }));
+  // 改成第 3 局中場換邊
+  await page.selectOption('#bma-rv-sides .bma-side.applied:nth-child(2) .bma-side-game', '');
+  await waitStatusClear(); await page.waitForTimeout(200);
+  const s5 = await R((a) => eval(a).state.result.report.sides.applied.map(c => c.game), auto);
+  check('換邊：可以改成「第 3 局中場換邊」', JSON.stringify(s5) === '[2,null]', JSON.stringify(s5));
+  await page.click('#bma-rv-sides .bma-side.applied:nth-child(2) .bma-side-remove');
+  await waitStatusClear(); await page.waitForTimeout(200);
+  check('換邊：移除自己加的換邊', await R((a) => eval(a).state.result.report.sides.applied.length, auto) === 1);
+  // 接受 → 標記畫面的標註用換邊後的近端（紀錄裡有換邊）
+  await page.click('#bma-rv-accept');
+  await page.waitForSelector('#view-bm-tag:not([hidden])');
+  await page.waitForTimeout(300);
+  const tg = await R(() => { const m = window.__motionlab.state.badminton.match; return { sides: m.meta.sideChanges, games: [...new Set(m.rallies.map(r => r.game))] }; });
+  check('接受：紀錄帶著換邊，回合分在兩局', tg.sides?.length === 1 && tg.games.join(',') === '1,2', JSON.stringify(tg));
+
+  // ---------- 精華剪輯：建議 → 改成精華剪輯 → 得分方留空 ----------
+  await page.goto(`${URL0}?sport=badminton`);
+  await page.waitForFunction(() => !!window.__motionlab?.state?.badminton?.ui, null, { timeout: 30000 });
+  await R(() => window.__motionlab.state.badminton.ui.getAuto());
+  const h1 = await R(async (a) => {
+    const sim = await import('./js/sports/badminton/auto/sim.js');
+    const o = sim.simulateObservations({ seed: 3, rallies: 8, discipline: 'MD', camera: 'broadcast', nearTeam: 'Us', highlights: true, hist: true });
+    await eval(a).inject(o);
+    const r = eval(a).state.result;
+    return { suggest: r.report.edited.suggest, winners: r.match.rallies.filter(x => x.winner).length, box: !!document.querySelector('#bma-rv-edited-suggest'), btn: !!document.querySelector('#bma-rv-edited-apply'), accept: !document.querySelector('#bma-rv-accept').disabled };
+  }, auto);
+  await page.waitForTimeout(200);
+  check('精華剪輯：不連續的模擬資料顯示「可能是精華剪輯」的建議（不擋接受）', h1.suggest && h1.box && h1.btn && h1.accept, JSON.stringify(h1));
+  await noOverflow('精華剪輯建議');
+  await page.screenshot({ path: path.join(OUT, `${tag}-edited-suggest.png`), fullPage: true });
+  await page.click('#bma-rv-edited-apply');
+  await waitStatusClear(); await page.waitForTimeout(300);
+  const h2 = await R((a) => {
+    const r = eval(a).state.result, m = r.match;
+    const rows = [...document.querySelectorAll('#bma-rv-rallies .bma-rally')].map(li => li.innerText);
+    return { edited: m.meta.edited, winners: m.rallies.filter(x => x.winner).length, issue: m.rallies.every(x => x.auto.issues.includes('精華剪輯：得分方要手動填')), unknown: rows.every(t => /得分方未知/.test(t)), on: !!document.querySelector('#bma-rv-edited-on'), sugg: !!document.querySelector('#bma-rv-edited-suggest') };
+  }, auto);
+  check('精華剪輯：改成精華剪輯後重新分析，得分方全部留空並說明', h2.edited === true && h2.winners === 0 && h2.issue && h2.unknown && h2.on && !h2.sugg, JSON.stringify(h2));
+  await page.click('#bma-rv-accept');
+  await page.waitForSelector('#view-bm-tag:not([hidden])');
+  await page.waitForTimeout(300);
+  const t2 = await R(() => ({ score: document.querySelector('[data-testid="score"]')?.textContent || '', set: document.querySelector('#bm-scorebar')?.dataset.setScore || '', edited: window.__motionlab.state.badminton.match.meta.edited }));
+  check('精華剪輯：標記畫面的比分寫「比分未記錄」', t2.score === '比分未記錄' && t2.edited === true && (!t2.set || /_\?-\?$/.test(t2.set)), JSON.stringify(t2));
+  await noOverflow('標記畫面（精華剪輯）');
+  await page.screenshot({ path: path.join(OUT, `${tag}-edited-tag.png`), fullPage: true });
+  // 標記畫面：沒看到發球的回合不補推算的發球者與站位（比分列寫「發球者未知」，data-server 是空的）
+  // 模擬的回合大多看得到發球：把第 2 回合改成「沒看到發球」（只知道發球的隊），選這一回合
+  const t2s = await R(() => {
+    const B = window.__motionlab.state.badminton, m = B.match, r = m.rallies[1];
+    r.override = { serveTeam: r.override?.serveTeam || 'Us', server: null, serveSide: null };
+    B.ui.tag.selectRally(1);
+    const sb = document.querySelector('#bm-scorebar');
+    return { server: sb?.dataset.server ?? null, recv: sb?.dataset.receiver ?? null, text: sb?.innerText.replace(/\s+/g, ' ') || '', row: document.querySelector(`#bm-rally-list li[data-id="${r.id}"] .bm-rally-main`)?.innerText.replace(/\s+/g, ' ') || '' };
+  });
+  check('精華剪輯：沒看到發球的回合不補推算的發球者／站位（比分列寫「發球者未知」、回合列表沒有代號_站位）', t2s.server === '' && t2s.recv === '' && /發球者未知/.test(t2s.text) && /接發者未知/.test(t2s.text) && !/[AB12]_[右左]/.test(t2s.text) && t2s.row && !/[AB12]_[右左]/.test(t2s.row), JSON.stringify(t2s));
+  await noOverflow('標記畫面（精華剪輯、沒看到發球）');
+  // 分析頁：局的方塊不顯示假的 0:0；「只看關鍵分」不出現，改成說明（先替前三個回合填得分方，才有已記完的回合可以統計）
+  await R(() => { const m = window.__motionlab.state.badminton.match; m.rallies.slice(0, 3).forEach((r, k) => { r.winner = k % 2 ? 'Opp' : 'Us'; }); });
+  await page.click('#view-bm-tag [data-go="bmanalysis"]');
+  await page.waitForSelector('#view-bm-analysis:not([hidden])');
+  await page.waitForTimeout(300);
+  const an = await R(() => {
+    const tiles = [...document.querySelectorAll('#bm-sec-overview .tile')].filter(t => /第 \d 局/.test(t.querySelector('.k')?.textContent || '')).map(t => t.innerText.replace(/\s+/g, ' '));
+    return { tiles, keyOnly: !!document.querySelector('[data-filter="key-only"]'), na: document.querySelector('#bm-filter-key-na')?.textContent || '' };
+  });
+  check('精華剪輯：分析頁的局不顯示比分（寫「比分未知」），沒有「只看關鍵分」而是說明', an.tiles.length >= 1 && an.tiles.every(t => /比分未知/.test(t) && !/\d+\s*:\s*\d+/.test(t) && !/進行中/.test(t)) && !an.keyOnly && /沒有關鍵分/.test(an.na), JSON.stringify(an));
+  await noOverflow('分析頁（精華剪輯）');
+
+  // ---------- 手動的比賽設定也有這個選項 ----------
+  await page.goto(`${URL0}?sport=badminton`);
+  await page.click('#bm-btn-novideo');
+  await page.waitForSelector('#view-bm-setup:not([hidden])');
+  const cb = await R(() => { const e = document.querySelector('#bm-setup-edited'); return e ? { checked: e.checked, label: e.closest('label').textContent } : null; });
+  check('比賽設定：有「這段影片是精華剪輯（回合之間不連續）」，預設不勾', cb && !cb.checked && cb.label === '這段影片是精華剪輯（回合之間不連續）', JSON.stringify(cb));
+  await page.check('#bm-setup-edited');
+  await page.click('#bm-setup-save');
+  await page.waitForSelector('#view-bm-tag:not([hidden])');
+  await page.waitForTimeout(200);
+  const t3 = await R(() => ({ edited: window.__motionlab.state.badminton.match.meta.edited, score: document.querySelector('[data-testid="score"]')?.textContent || '' }));
+  check('比賽設定：勾選後存成精華剪輯，比分寫「比分未記錄」', t3.edited === true && t3.score === '比分未記錄', JSON.stringify(t3));
+
+  check('換邊、精華剪輯：沒有主控台錯誤', errors.length === 0, errors.slice(0, 3).join(' | '));
+  await context.close();
+}
+
 (async () => {
   const browser = await chromium.launch({ args: GL_ARGS });
   const vids = await makeVideos(browser);
   log(`合成影片：${vids.withAudio}、${vids.noAudio}；校正點 ${vids.points.length} 個`);
   for (const [i, [W, H]] of VIEWPORTS.entries()) await run(browser, W, H, vids, { audio: i % 2 === 0, full: i === 0 });
+  for (const [W, H] of VIEWPORTS) await runSides(browser, W, H);
   await browser.close();
   log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);

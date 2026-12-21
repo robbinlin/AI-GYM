@@ -5,6 +5,7 @@
 import { imageToGround, groundSigmaOf } from '../../volleyball/calib.js';
 import { hungarian } from '../../volleyball/linalg.js';
 import { HALF_W, HALF_LEN } from './court.js';
+import { nearTeamAt } from '../rules.js';
 
 export const TRACK_DEFAULTS = {
   viewThr: 0.5,        // view 低於這個的格子不算主機位
@@ -121,17 +122,37 @@ const histDist = (a, b) => {
   return Math.sqrt(Math.max(0, 1 - s));   // Hellinger 距離 0–1
 };
 
+/** 在 times 的每個時刻把區段切開（換邊的時刻落在區段中間時）；切開後太短的段落照樣丟掉。 */
+export function splitSegments(frames, segs, times, P = TRACK_DEFAULTS) {
+  const ts = (times || []).filter(Number.isFinite).sort((a, b) => a - b);
+  if (!ts.length) return segs;
+  const out = [];
+  for (const s of segs) {
+    let i0 = s.i0;
+    for (const t of ts) {
+      if (t <= frames[i0].t || t > frames[s.i1].t) continue;
+      let j = i0; while (j <= s.i1 && frames[j].t < t) j++;
+      out.push({ i0, i1: j - 1 }); i0 = j;
+    }
+    out.push({ i0, i1: s.i1 });
+  }
+  return out.filter(s => s.i1 >= s.i0).map(s => ({ ...s, t0: frames[s.i0].t, t1: frames[s.i1].t })).filter(s => s.t1 - s.t0 >= P.minSegSec);
+}
+
 /**
- * 追蹤球員。frames：11.4 的 frame（建議先 normalizeFrames）；cam：校正結果；opts：{ doubles, nearTeam }（nearTeam 只記在輸出裡，
- * 追蹤本身用「近端／遠端」N／F 分隊）。
- * 回傳 { segments:[{ i0, i1, t0, t1, slots:[{ side:'N'|'F', slot, samples:[{ t, fi, x, y, vx, vy, conf, meas, pi, lm, box }] }], swaps:[{ t, side }] }], frames }。
+ * 追蹤球員。frames：11.4 的 frame（建議先 normalizeFrames）；cam：校正結果；opts：{ doubles, nearTeam, sideChanges }。
+ * 追蹤本身用「近端／遠端」N／F 分隊；每個區段的 nearTeam（那一段靠近鏡頭的隊）由影片開始時的 nearTeam 與換邊
+ * （sideChanges：[{ t, nearTeam }]，換邊的時刻落在區段中間時把區段切開）決定。
+ * 回傳 { segments:[{ i0, i1, t0, t1, nearTeam, slots:[{ side:'N'|'F', slot, samples:[{ t, fi, x, y, vx, vy, conf, meas, pi, lm, box }] }], swaps:[{ t, side }] }], frames }。
  * samples 每一格一筆（區段內），meas＝這一格有量到；conf：量到為量測品質，補的時候隨時間遞減，超過 maxCoast 之後為 0（缺）。
  * x、y 是平滑後（RTS）的位置。pi 是 frame.persons 的索引（沒量到為 -1）。
  */
 export function trackPlayers(frames, cam, opts = {}, params = {}) {
   const P = { ...TRACK_DEFAULTS, ...params };
   const K = opts.doubles === false ? 1 : 2;
-  const segs = viewSegments(frames, P);
+  const changes = (opts.sideChanges || []).filter(c => Number.isFinite(c?.t));
+  const segs = splitSegments(frames, viewSegments(frames, P), changes.map(c => c.t), P);
+  const near0 = opts.nearTeam === 'Opp' ? 'Opp' : 'Us';
   const out = [];
   for (const seg of segs) {
     // 每格的量測（依半場分隊）
@@ -237,9 +258,9 @@ export function trackPlayers(frames, cam, opts = {}, params = {}) {
         slots.push({ side, slot: tk.slot, samples, stature: statureOf(cam, samples) });
       }
     }
-    out.push({ ...seg, slots, swaps });
+    out.push({ ...seg, slots, swaps, nearTeam: nearTeamAt(changes, (seg.t0 + seg.t1) / 2, near0) });
   }
-  return { segments: out, nearTeam: opts.nearTeam || 'Us', doubles: K === 2 };
+  return { segments: out, nearTeam: near0, doubles: K === 2 };
 }
 
 /**

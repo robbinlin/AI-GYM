@@ -4,6 +4,7 @@
 // - view：這一格和校正時的畫面有多像（0..1）。轉播切到特寫或重播時接近 0，這些格不做偵測（省時間），persons 為空。
 // - 只偵測球場範圍（球場投影外框，左右各加 1.5 m、底線外加 2 m、往上 2.2 m 的投影）。
 // - 偵測器預設每 2 格跑一次；中間那一格用上一格每個人的位置裁切、只跑姿勢，由姿勢的關鍵點推出新的外框（追蹤）。
+// - 姿勢：裁切裡只留這個人的外框（其餘塗黑），結果要對得上外框、形狀要像站著的人；遠端的人用較大的裁切，找不到再試一次。
 // - 另外解碼片段的聲音（單聲道、22.05 kHz），給核心找擊球聲（decodeSegmentAudio）。
 // - 座標一律是影片原始解析度的像素、左上角為原點。
 // 偵測器與姿勢模型在開始時才載入，所以這個檔案的純函式在 Node 也能 import。
@@ -20,6 +21,16 @@ export const OUTSIDE_KEEP = 2.0;      // 腳點在球場外 2 m 以內才留
 export const ROI_SIDE = 1.5, ROI_END = 2.0, ROI_UP = 2.2;
 export const POSE_CROP = 256;         // 姿勢的裁切邊長（px）
 export const CROP_SCALE = 1.5;        // 裁切＝外框長邊 × 1.5
+// 姿勢裁切只留外框（各邊外擴這個比例）裡的畫面、其餘塗黑：裁切範圍裡常有別人（網前的近端球員、搭檔、司線、看板上的人），
+// 姿勢模型會挑最明顯的那位；不遮的話，遠端球員的姿勢約一半被判成「跳到別人身上」而丟掉（2026-12 女雙轉播實測）。
+export const POSE_MASK = 0.1;         // 偵測格：用這一格偵測器的外框
+export const TRACK_MASK = 0.25;       // 追蹤格：用上一格的外框，人會移動，留寬一點
+// 遠端（y > 0）的人：裁切大一點（人在姿勢模型的輸入裡小一點，反而比較找得到），找不到再用更大的裁切試一次。
+export const FAR_CROP_SCALE = 2.0;
+export const FAR_RETRY = { scale: 2.5, mask: 0.15 };
+// 沒有姿勢的人，腳點在雙打邊線外超過這個距離（m）就不留：坐在高椅上的主審（外框底邊是椅腳）會落在邊線外約 1.5 m、
+// 追蹤器還收的範圍裡；打球的人在邊線外這麼遠時幾乎都找得到姿勢。
+export const UNPOSED_SIDE_MAX = 1.0;
 export const VIEW_W = 192;            // 算 view 用的縮小畫面寬度
 export const AUDIO_RATE = 22050;
 export const AUDIO_MAX_VIDEO_SEC = 1200;          // 影片超過 20 分鐘就不讀聲音（見 decodeSegmentAudio）
@@ -125,11 +136,25 @@ export function viewScore(grey, ref, mask, vw, vh, boxes = [], { tol = 0.1 } = {
   return Math.round(Math.max(0, Math.min(1, (ok / n) * Math.max(0, corr))) * 1000) / 1000;
 }
 
-/** 姿勢的裁切範圍（原始像素）：外框中心、邊長＝長邊 × 1.5 的正方形。 */
-export function cropOf(box) {
+/** 姿勢的裁切範圍（原始像素）：外框中心、邊長＝長邊 × scale（預設 1.5）的正方形。 */
+export function cropOf(box, scale = CROP_SCALE) {
   const [x, y, w, h] = box;
-  const side = Math.max(w, h) * CROP_SCALE;
+  const side = Math.max(w, h) * scale;
   return { x: x + w / 2 - side / 2, y: y + h / 2 - side / 2, side };
+}
+
+/**
+ * 姿勢裁切裡要保留的畫面（原始像素 [x0, y0, x1, y1]）：外框各邊外擴 margin（外框寬高的比例），再夾在裁切範圍與畫面內。
+ * margin 為 null 時保留整個裁切範圍。沒有交集回傳 null。
+ */
+export function poseMaskRect(box, crop, margin, W, H) {
+  const [x, y, w, h] = box;
+  let x0 = Math.max(0, crop.x), y0 = Math.max(0, crop.y), x1 = Math.min(W, crop.x + crop.side), y1 = Math.min(H, crop.y + crop.side);
+  if (margin != null) {
+    x0 = Math.max(x0, x - margin * w); y0 = Math.max(y0, y - margin * h);
+    x1 = Math.min(x1, x + w + margin * w); y1 = Math.min(y1, y + h + margin * h);
+  }
+  return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;
 }
 
 /** 腳點：兩腳踝（27、28）中點（只看得到一隻就用那一隻）；沒有就用外框底邊中點。 */
@@ -176,6 +201,87 @@ export function poseFitsBox(lm, box) {
   if (!b || iouArr(b, box) < 0.35) return false;
   const hx = (lm[23][0] + lm[24][0]) / 2;
   return hx >= box[0] && hx <= box[0] + box[2];
+}
+
+/**
+ * 姿勢的形狀合不合理：只留外框裡的畫面時，姿勢模型找不到人也會硬擠出一個姿勢（腳踝跑到胸口、整個人縮成一團）。
+ * 要求肩、髖、腳踝由上到下排列，肩到腳踝至少是外框高的 span，腳踝（兩腳平均）在外框高的 foot 以下。
+ * 打球的人一定是站著的（弓箭步、跳殺也一樣），坐著的裁判、場邊人員通常過不了。
+ */
+export function poseShapeOk(lm, box, { span = 0.45, foot = 0.75 } = {}) {
+  const [, y, , h] = box;
+  const my = (a, b) => (lm[a][1] + lm[b][1]) / 2;
+  const sy = my(11, 12), hy = my(23, 24), ay = my(27, 28);
+  return sy < hy && hy < ay && ay - sy >= span * h && ay >= y + foot * h;
+}
+
+/**
+ * 姿勢的設定（observeBadminton 的 opts → 實際用的值）。
+ * 預設＝原本的作法（legacy：不遮、不檢查形狀、遠端不加強、不再試、不丟邊線外沒有姿勢的人）。
+ * farEnhance: true＝遠端加強（上面的常數）：遠端球員有姿勢的比例高很多，但核心的發球判斷是用原本的資料調的，
+ * 換成這組資料後奧運轉播的發球方與得分方反而變差（見 docs/TEST_REPORT.md 第 14 節），所以先不預設開啟。
+ * legacy 可以直接指定（優先）；個別的選項可以覆寫。
+ */
+export function poseSettings(opts = {}) {
+  const legacy = opts.legacy !== undefined ? !!opts.legacy : !opts.farEnhance;
+  return {
+    legacy,
+    poseMask: opts.poseMask !== undefined ? opts.poseMask : legacy ? null : POSE_MASK,
+    trackMask: opts.trackMask !== undefined ? opts.trackMask : legacy ? null : TRACK_MASK,
+    shape: opts.poseCheck ?? !legacy,
+    farCrop: opts.farCrop ?? (legacy ? CROP_SCALE : FAR_CROP_SCALE),
+    farRetry: opts.farRetry !== undefined ? opts.farRetry : legacy ? null : FAR_RETRY,
+    retryUnposed: opts.retryUnposed ?? !legacy,
+  };
+}
+
+/**
+ * 偵測格的一個人做姿勢：run(box, margin, scale) 跑一次姿勢（回傳 33 個關鍵點或 null）；p：{ box, ground }（ground[1] > 0＝遠端）；
+ * cfg：poseSettings 的結果；cnt：計數（poseRejected、farRetries 會加）。外框對得上（poseFitsBox）、形狀合理（cfg.shape 時 poseShapeOk）才算；
+ * 遠端的人第一次不行時用 cfg.farRetry 的裁切再試一次。回傳合格的關鍵點或 null。
+ */
+export function poseForDetection(run, p, cfg, cnt) {
+  const far = p.ground[1] > 0;
+  const ok = (lm) => lm && poseFitsBox(lm, p.box) && (!cfg.shape || poseShapeOk(lm, p.box));
+  let lm = run(p.box, cfg.poseMask, far ? cfg.farCrop : CROP_SCALE);
+  // 遠端的人找不到（或不合格）時用更大的裁切再試一次
+  if (!ok(lm) && far && cfg.farRetry) { if (lm) cnt.poseRejected++; lm = run(p.box, cfg.farRetry.mask, cfg.farRetry.scale); cnt.farRetries++; }
+  if (ok(lm)) return lm;
+  if (lm) cnt.poseRejected++;
+  return null;
+}
+
+/** 追蹤格：上一格的人 q 要不要做姿勢（上一格有姿勢的都做；沒有姿勢的，只有遠端、偵測器剛找到的（不是沿用的）在 retryUnposed 時再試）。 */
+export function shouldTrackPose(q, cfg) {
+  return !(!q.lm && !(cfg.retryUnposed && q.far && !q.carried));
+}
+
+/**
+ * 追蹤格的一個人做姿勢：在上一格的外框 q.box 裁切（遮罩 cfg.trackMask），由關鍵點推出新的外框。others：這一格已經追到的人（[{ box }]）。
+ * 接受的條件：上一格沒有姿勢的人，姿勢要對得上上一格的外框；形狀合理（cfg.shape 時，腳踝的要求放寬到 0.6）；
+ * 沒有跳到別人身上（新外框和上一格的 IoU ≥ 0.3，和已經追到的人 IoU ≤ 0.5）。遠端的人不行時用 cfg.farRetry 再試一次。
+ * 回傳 { lm, box } 或 null（沿用上一格）。cnt：poseRejected、farRetries、retried 會加。
+ */
+export function poseForTracking(run, q, cfg, others, cnt) {
+  const accept = (lm) => {
+    const box = lm && (q.lm || poseFitsBox(lm, q.box)) && (!cfg.shape || poseShapeOk(lm, q.box, { foot: 0.6 })) && boxFromLandmarks(lm);
+    return box && iouArr(box, q.box) >= 0.3 && !others.some(o => iouArr(o.box, box) > 0.5) ? box : null;
+  };
+  let lm = run(q.box, cfg.trackMask, q.far ? cfg.farCrop : CROP_SCALE);
+  let box = accept(lm);
+  if (!box && q.far && cfg.farRetry) { if (lm) cnt.poseRejected++; lm = run(q.box, Math.max(cfg.trackMask ?? 0, cfg.farRetry.mask), cfg.farRetry.scale); box = accept(lm); cnt.farRetries++; }
+  if (!box) { if (lm) cnt.poseRejected++; return null; }
+  if (!q.lm) cnt.retried++;
+  return { lm, box };
+}
+
+/**
+ * 偵測格做完姿勢之後：沒有姿勢、腳點在雙打邊線外超過 UNPOSED_SIDE_MAX（1 m）的人不留（坐在高椅上的主審等）；有姿勢的人不管多遠都留。
+ * persons：[{ lm, ground:[x, y] }]。legacy 時不丟。回傳留下來的人（新陣列）。
+ */
+export function dropUnposedOffSide(persons, legacy = false) {
+  if (legacy) return persons;
+  return persons.filter(p => p.lm || Math.abs(p.ground[0]) - HALF_W <= UNPOSED_SIDE_MAX);
 }
 
 /**
@@ -263,6 +369,9 @@ export async function decodeSegmentAudio(file, t0, t1, { signal, duration = null
  *   players    場上人數（雙打 4、單打 2）：決定每格最多做幾個人的姿勢（人數＋1）
  *   detEvery   偵測器每幾格跑一次（預設 2；1＝每格都跑）
  *   detModel   'lite2'（預設）｜'lite0'；poseModel 'full'（預設）｜'lite'
+ *   姿勢的細項（預設就是建議值，只給比較測試用）：poseMask、trackMask（遮罩外擴比例，null＝不遮）、poseCheck（形狀檢查）、
+ *              farCrop（遠端的裁切倍數）、farRetry（{ scale, mask }｜null）、retryUnposed（追蹤格再試遠端沒有姿勢的人）；
+ *              預設＝原本的作法；farEnhance: true＝遠端加強（遮罩、形狀檢查、遠端大裁切與再試、丟邊線外 1 m 以上沒有姿勢的人）
  *   tiling     偵測的分塊（預設依範圍大小決定）
  *   onProgress({ fraction, elapsedSec, etaSec, frames, t, message })；signal：AbortSignal（停止時保留已分析的部分）
  *   engines    測試用：{ detector, pose } 直接用現成的引擎
@@ -270,6 +379,9 @@ export async function decodeSegmentAudio(file, t0, t1, { signal, duration = null
  */
 export async function observeBadminton(video, opts = {}) {
   const { cam, ref = null, onProgress, signal, players = 4, detEvery = 2 } = opts;
+  // 姿勢的設定（預設＝原本的作法；farEnhance: true＝遠端加強，見 poseSettings）
+  const PS = poseSettings(opts);
+  const { legacy, poseMask, trackMask, shape, farCrop, farRetry, retryUnposed } = PS;
   const fps = opts.fps ?? DEFAULT_FPS;
   const W = video.videoWidth, H = video.videoHeight;
   if (!W || !H) throw new Error('讀不到影片的畫面大小。');
@@ -310,17 +422,18 @@ export async function observeBadminton(video, opts = {}) {
   const kv = vw / W;
 
     const tm = { draw: 0, view: 0, det: 0, pose: 0, hist: 0 };
-  const cnt = { frames: 0, lowView: 0, detFrames: 0, trackFrames: 0, detCalls: 0, poseCalls: 0, posesFound: 0, poseRejected: 0, carried: 0, persons: 0 };
+  const cnt = { frames: 0, lowView: 0, detFrames: 0, trackFrames: 0, detCalls: 0, poseCalls: 0, posesFound: 0, poseRejected: 0, carried: 0, retried: 0, farRetries: 0, droppedSide: 0, persons: 0 };
   const frames = [];
   let prev = null;         // 上一格的 persons（追蹤與 view 排除用）
   let sinceDet = 0;
 
-  function runPose(box) {
-    const c = cropOf(box);
+  function runPose(box, margin = null, scale = CROP_SCALE) {
+    const c = cropOf(box, scale);
     const k = POSE_CROP / c.side;
     cctx.fillStyle = '#000'; cctx.fillRect(0, 0, POSE_CROP, POSE_CROP);
-    const sx0 = Math.max(0, c.x), sy0 = Math.max(0, c.y), sx1 = Math.min(W, c.x + c.side), sy1 = Math.min(H, c.y + c.side);
-    if (!(sx1 > sx0 && sy1 > sy0)) return null;
+    const m = poseMaskRect(box, c, margin, W, H);
+    if (!m) return null;
+    const [sx0, sy0, sx1, sy1] = m;
     cctx.drawImage(full, sx0, sy0, sx1 - sx0, sy1 - sy0, (sx0 - c.x) * k, (sy0 - c.y) * k, (sx1 - sx0) * k, (sy1 - sy0) * k);
     const ta = performance.now();
     let r = null;
@@ -397,9 +510,14 @@ export async function observeBadminton(video, opts = {}) {
         let posed = 0;
         for (const p of persons) {
           if (posed >= (p.out <= 0.5 ? players + 1 : players)) continue;
-          const lm = runPose(p.box);
-          if (lm && poseFitsBox(lm, p.box)) { p.lm = lm; p.foot = footOf(p.box, lm); posed++; }
-          else if (lm) cnt.poseRejected++;
+          // 遠端的人找不到（或不合格）時用更大的裁切再試一次（poseForDetection）
+          const lm = poseForDetection(runPose, p, PS, cnt);
+          if (lm) { p.lm = lm; p.foot = footOf(p.box, lm); posed++; }
+        }
+        if (!legacy) {
+          const n0 = persons.length;
+          persons = dropUnposedOffSide(persons);
+          cnt.droppedSide += n0 - persons.length;
         }
       } else {
         // 追蹤：在上一格每個人的位置裁切、只跑姿勢，由關鍵點推出新的外框。
@@ -408,11 +526,13 @@ export async function observeBadminton(video, opts = {}) {
         persons = [];
         const carry = (q) => { if (!q.carried) { persons.push({ ...q, score: Math.round(q.score * 0.9 * 1000) / 1000, lm: null, carried: true }); cnt.carried++; } };
         for (const q of prev) {
-          if (!q.lm) { carry(q); continue; }
-          const lm = runPose(q.box);
-          const box = lm && boxFromLandmarks(lm);
-          // 姿勢跳到別人身上：新外框和上一格差太多，或和已經追到的人重疊
-          if (!box || iouArr(box, q.box) < 0.3 || persons.some(o => iouArr(o.box, box) > 0.5)) { if (lm) cnt.poseRejected++; carry(q); continue; }
+          // 上一格沒有姿勢的人：遠端的、偵測器剛找到的（不是沿用的）再試一次姿勢；其他的沿用一格
+          if (!shouldTrackPose(q, PS)) { carry(q); continue; }
+          // 接受的條件：上一格沒有姿勢的人，姿勢要對得上上一格偵測器的外框；形狀合理（人會移動，腳踝的要求放寬）；
+          // 沒有跳到別人身上（新外框和上一格差太多，或和已經追到的人重疊）（poseForTracking）
+          const got = poseForTracking(runPose, q, PS, persons, cnt);
+          if (!got) { carry(q); continue; }
+          const { lm, box } = got;
           persons.push({ box, score: Math.round(q.score * 0.95 * 1000) / 1000, foot: footOf(box, lm), lm, hist: histOf(box) });
         }
         persons = selectCandidates(persons, cam);
@@ -421,7 +541,7 @@ export async function observeBadminton(video, opts = {}) {
       cnt.persons += out.length;
       frames.push({ t, view, persons: out });
       tickWall(true);
-      prev = persons.map(p => ({ box: p.box, score: p.score, foot: p.foot, lm: p.lm || null, hist: p.hist || null, carried: !!p.carried }));
+      prev = persons.map(p => ({ box: p.box, score: p.score, foot: p.foot, lm: p.lm || null, hist: p.hist || null, carried: !!p.carried, far: p.ground[1] > 0 }));
     });
   } catch (e) {
     if (e?.name !== 'AbortError') { if (own) { try { detector.close(); pose.close(); } catch { /* 已關閉 */ } } throw e; }
@@ -436,6 +556,7 @@ export async function observeBadminton(video, opts = {}) {
     meta: {
       segment: { t0, t1, done: Math.round(segDone * 100) / 100 },
       roi, tiling: tiling.mode, detEvery, players,
+      poseOpts: { mask: poseMask, trackMask, check: shape, farCrop, farRetry, retryUnposed },
       detector: detector.info ? { model: detector.info.model, delegate: detector.info.delegate, note: detector.info.note } : null,
       pose: { model: pose.model, delegate: pose.delegate },
       frameStats, counts: cnt,

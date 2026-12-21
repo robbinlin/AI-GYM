@@ -143,9 +143,13 @@ export function buildReplay(match, rallyIndex, opts = {}) {
   const dbl = isDoubles(disc), singles = !dbl;
   const court = { length: COURT.length, width: singles ? COURT.widthSingles : COURT.widthDoubles, netHeight: COURT.netCenter, singles };
   if (!rally) return { ok: false, reason: '沒有這個回合', duration: 0, court, players: [], shots: [], timed: false, notes: [] };
-  const tl = scoreTimeline(match)[rallyIndex];
-  const d = deriveRally(match, rallyIndex, tl, opts);
+  const tl0 = scoreTimeline(match)[rallyIndex];
+  const d = deriveRally(match, rallyIndex, tl0, opts);
   const notes = [];
+  // 精華剪輯沒看到發球時，發球者、接發者、站位是 null（不知道）：重播的開球站位用第 1、2 拍的擊球者（沒填就用第一位）、假設在右區
+  const pick = (team, k) => { const p = d.shots[k]?.team === team ? d.shots[k].player : null; return playersOf(team, disc).includes(p) ? p : playersOf(team, disc)[0]; };
+  const tl = { ...tl0, server: tl0.server ?? pick(tl0.serveTeam, 0), receiver: tl0.receiver ?? pick(tl0.receiverTeam, 1), serveSide: tl0.serveSide ?? '右' };
+  if (tl0.server == null || tl0.serveSide == null) notes.push('沒看到發球（精華剪輯），開球的站位是假設的');
   const ids = ['Us', 'Opp'].flatMap(team => playersOf(team, disc).map(p => ({ id: hitterCode(team, p), team, player: p })));
   const players = ids.map(p => ({ ...p, keys: [] }));
   const P = Object.fromEntries(players.map(p => [p.id, p]));

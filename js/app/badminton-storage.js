@@ -31,7 +31,7 @@ export function summarize(match) {
   const g = gameScores(match);
   return {
     id: match.id, title: match.meta.title || '', date: match.meta.date || '', discipline: match.meta.discipline,
-    score: g.map(x => `${x.us}-${x.opp}`).join('、'), rallies: match.rallies.length, updatedAt: match.updatedAt,
+    score: match.meta.edited === true ? (g.length ? `精華剪輯（比分未記錄）` : '') : g.map(x => `${x.us}-${x.opp}`).join('、'), rallies: match.rallies.length, updatedAt: match.updatedAt,
     video: match.meta.video?.name || null, mode: match.meta.mode,
   };
 }

@@ -8,7 +8,7 @@ import {
   volleyballLooksLikeBadminton, VOLLEY_TO_BADMINTON, zoneAt, toMatchFrame, imageToGroundXY, groundToImage, HALF_W, HALF_LEN, SHORT_Y, LONG_Y,
   audioOnsets, normalizeFrames, trackPlayers, viewSegments, noseHeight,
   poseCandidates, estimateAudioOffset, fuseCandidates, selectSequences, gapCost,
-  motionOnsets, formationScore, suggestShotType, resolveIdentities, buildAutoMatch, courtSide,
+  motionOnsets, formationScore, RALLY_DEFAULTS, suggestShotType, resolveIdentities, buildAutoMatch, courtSide,
   analyzeObservations, mergeAutoIntoMatch,
 } from '../../js/sports/badminton/auto/index.js';
 import { simulateObservations, jitterFrames, evaluateAgainstTruth, sumEvaluations, simCamera, makeRng, SIM_CAMERAS } from '../../js/sports/badminton/auto/sim.js';
@@ -334,6 +334,29 @@ test('回合：從站定到開始動的時刻；發球站位分得出發球方�
   close(on[0], 2.0, 0.2);
   assert.ok(formationScore(seg, 'N', 2.0) > 0.5, '近端是發球方');
   assert.ok(formationScore(seg, 'F', 2.0) < -0.5, '遠端是接發方');
+});
+
+test('回合：發球站位——站在 T 點（中線旁）的是發球者；量到的深度偏掉、沒有人站在 T 點、或站在前發球線前面時不算', () => {
+  const fixed = (side, slot, x, y) => ({ side, slot, samples: [0, 1, 2].map((k) => ({ t: k * 0.08, fi: k, x, y, conf: 1, meas: true })) });
+  const seg = (near, far) => ({ t0: 0, t1: 0.16, slots: [fixed('N', 0, ...near[0]), fixed('N', 1, ...near[1]), fixed('F', 0, ...far[0]), fixed('F', 1, ...far[1])] });
+  const only = { depthWeight: 0, partnerWeight: 0 };
+  const R = (o = {}) => ({ ...RALLY_DEFAULTS, ...o });
+  // 遠端發球：發球者在 T 點；腳點偏高讓遠端的人量起來比實際深 0.6 m（比近端的接發者離網遠）
+  const farServe = seg([[0.85, -2.4], [-0.45, -4.2]], [[-0.1, 3.0], [0.4, 4.5]]);
+  close(formationScore(farServe, 'F', 0.08, R(only)), 1.0, 1e-9);      // (0.85 − 0.1) × 1.5 → 上限 1.0
+  close(formationScore(farServe, 'N', 0.08, R(only)), -1.0, 1e-9);
+  assert.ok(formationScore(farServe, 'F', 0.08) > formationScore(farServe, 'N', 0.08) + 1, '整體（含深度與搭檔）遠端仍是發球方');
+  assert.ok(formationScore(farServe, 'F', 0.08, R({ centerWeight: 0 })) - formationScore(farServe, 'N', 0.08, R({ centerWeight: 0 })) < 1.2, '沒有這一項時差距小');
+  // 沒有人站在 T 點（兩人都在發球區中間）：不算，和以前一樣
+  const wide = seg([[1.5, -2.2], [0.2, -3.6]], [[-2.1, 2.9], [1.6, 3.6]]);
+  assert.equal(formationScore(wide, 'N', 0.08, R(only)), 0);
+  assert.equal(formationScore(wide, 'N', 0.08), formationScore(wide, 'N', 0.08, R({ centerWeight: 0 })));
+  // 有人在前發球線前面（回合之間走動、網前的人）：不是發球站位，不算
+  const atNet = seg([[-2.2, -1.0], [0.3, -4]], [[0, 1.1], [1, 4]]);
+  assert.equal(formationScore(atNet, 'F', 0.08, R(only)), 0);
+  // 差一點點時按比例（不到上限）
+  const slight = seg([[0.7, -2.4], [0, -4]], [[0.4, 2.6], [0, 4.5]]);
+  close(formationScore(slight, 'F', 0.08, R(only)), 0.45, 1e-9);
 });
 
 // ---------- 球種建議與身分 ----------

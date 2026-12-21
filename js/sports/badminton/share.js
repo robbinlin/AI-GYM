@@ -1,7 +1,7 @@
 // 觀看與分享（播放時的標註、總結卡、匯出標註影片）用到的純函式：不碰 DOM，Node 可測。
 // 畫面上的排版在 js/app/badminton-share*.js；這裡只決定「某一刻要顯示什麼」。
 import { DISCIPLINES } from './vocab.js';
-import { scoreTimeline, gameScores, startScoreOf } from './rules.js';
+import { scoreTimeline, gameScores, startScoreOf, gamesWon } from './rules.js';
 import { totalShotsOf } from './derive.js';
 import { statsUpTo, shotTally, isSuggestedType, rallyStartTime, rallyEndTime, SHOT_GROUPS } from './stats.js';
 
@@ -69,7 +69,7 @@ export function winnerText(match, winner) {
 /**
  * 總結卡的內容（純資料）。回傳 {
  *   title, date, event, discipline（名稱）, doubles, us, opp（隊名）,
- *   games：[{ game, us, opp, complete }]（有回合的局）, gamesWon：{ us, opp }（含影片開始前已經贏的局）,
+ *   games：[{ game, us, opp, complete, known }]（有回合的局；精華剪輯時 known＝false：比分未記錄）, edited（精華剪輯）, gamesWon：{ us, opp }（含影片開始前已經贏的局）,
  *   startScore：影片不是從第 1 局 0-0 開始時 { game, us, opp, gamesUs, gamesOpp }，否則 null,
  *   rallies（已記完的回合數）, totalRallies, longest：{ shots, id } | null,
  *   players：[{ code, team, player, name, shots, smashes, groups, untyped }], teams：{ Us, Opp }（shots, groups, untyped）,
@@ -78,10 +78,12 @@ export function winnerText(match, winner) {
  */
 export function summaryCardData(match) {
   const tl = scoreTimeline(match);
-  const games = gameScores(match, tl).map(g => ({ game: g.game, us: g.us, opp: g.opp, complete: g.complete }));
-  // 局數：影片開始前已經贏的局，加上影片裡打完的局
+  const edited = match.meta?.edited === true;
+  const games = gameScores(match, tl).map(g => ({ game: g.game, us: g.us, opp: g.opp, complete: g.complete, ...(edited ? { known: false } : {}) }));
+  // 局數：影片開始前已經贏的局，加上影片裡打到局分結束的局（和標記畫面的比分列同一個算法；換邊開新局時沒打完的局不算）
   const s0 = startScoreOf(match);
-  const gamesWon = { us: s0.games.Us + games.filter(g => g.complete && g.us > g.opp).length, opp: s0.games.Opp + games.filter(g => g.complete && g.opp > g.us).length };
+  const won = gamesWon(match, gameScores(match, tl));
+  const gamesWon_ = { us: won.Us, opp: won.Opp };
   const startScore = s0.isDefault ? null : { game: s0.game, us: s0.points.Us, opp: s0.points.Opp, gamesUs: s0.games.Us, gamesOpp: s0.games.Opp };
   const done = (match.rallies || []).filter(r => r.winner === 'Us' || r.winner === 'Opp');
   let longest = null;
@@ -94,7 +96,7 @@ export function summaryCardData(match) {
     discipline: DISCIPLINES.find(d => d.id === match.meta.discipline)?.name || match.meta.discipline,
     doubles: !!DISCIPLINES.find(d => d.id === match.meta.discipline)?.doubles,
     us: match.meta.us?.name || '我方', opp: match.meta.opp?.name || '對方',
-    games, gamesWon, startScore, rallies: done.length, totalRallies: (match.rallies || []).length, longest,
+    games, gamesWon: gamesWon_, startScore, ...(edited ? { edited: true } : {}), rallies: done.length, totalRallies: (match.rallies || []).length, longest,
     players: Object.entries(players).map(([code, p]) => ({ code, team: p.team, player: p.player, name: nameOf(p.team, p.player), shots: p.shots, smashes: p.smashes, groups: p.groups, untyped: p.untyped })),
     teams,
     hasAuto: (match.rallies || []).some(r => r.auto) || allShots.some(s => s.auto),

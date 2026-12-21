@@ -61,9 +61,15 @@ export function renderSummaryCard(match, opts = {}) {
   g.font = `700 40px ${FONT_BODY}`; g.textBaseline = 'middle';
   g.fillStyle = TEAM_COLOR.Us; g.textAlign = 'left'; g.fillText(short(d.us, 8), X + 36, cy);
   g.fillStyle = TEAM_COLOR.Opp; g.textAlign = 'right'; g.fillText(short(d.opp, 8), X + W - 36, cy);
-  g.font = `700 76px ${FONT_NUM}`; g.fillStyle = INK; g.textAlign = 'center';
-  g.fillText(`${d.gamesWon.us} : ${d.gamesWon.opp}`, X + W / 2, cy + 4);
-  g.font = `500 22px ${FONT_BODY}`; g.fillStyle = MUTED; g.fillText('局數', X + W / 2, cy - 54);
+  g.textAlign = 'center';
+  if (d.edited) {
+    // 精華剪輯：比分與局數都沒有記錄，不畫推不出來的數字
+    g.font = `600 30px ${FONT_BODY}`; g.fillStyle = MUTED; g.fillText('精華剪輯', X + W / 2, cy + 4);
+  } else {
+    g.font = `700 76px ${FONT_NUM}`; g.fillStyle = INK;
+    g.fillText(`${d.gamesWon.us} : ${d.gamesWon.opp}`, X + W / 2, cy + 4);
+    g.font = `500 22px ${FONT_BODY}`; g.fillStyle = MUTED; g.fillText('局數', X + W / 2, cy - 54);
+  }
   // 各局比分
   const games = d.games.length ? d.games : [{ game: d.startScore?.game ?? 1, us: d.startScore?.us ?? 0, opp: d.startScore?.opp ?? 0, complete: false }];
   const gw = Math.min(250, (W - 72) / games.length);
@@ -71,6 +77,7 @@ export function renderSummaryCard(match, opts = {}) {
     const gx = X + W / 2 - (gw * games.length) / 2 + i * gw;
     g.fillStyle = PANEL2; rr(g, gx + 8, y + 132, gw - 16, 46, 23); g.fill();
     g.font = `500 22px ${FONT_BODY}`; g.fillStyle = MUTED; g.textAlign = 'left'; g.fillText(`第${gm.game}局`, gx + 26, y + 155);
+    if (gm.known === false) { g.textAlign = 'right'; g.fillText('比分未記錄', gx + gw - 26, y + 155); return; }
     g.font = `700 28px ${FONT_NUM}`; g.textAlign = 'right';
     g.fillStyle = gm.us > gm.opp ? TEAM_COLOR.Us : INK; const opS = String(gm.opp); g.fillText(`${gm.us}`, gx + gw - 26 - g.measureText(` – ${opS}`).width, y + 156);
     g.fillStyle = MUTED; g.fillText(' – ', gx + gw - 26 - g.measureText(opS).width, y + 156);
@@ -115,7 +122,7 @@ export function renderSummaryCard(match, opts = {}) {
   }
   y += 24;
   // 兩隊球種分布
-  const footH = d.startScore ? 124 : 92;
+  const footH = d.startScore || d.edited ? 124 : 92;
   const mixH = CARD_H - footH - y - 12;
   g.fillStyle = PANEL; rr(g, X, y, W, mixH, 20); g.fill();
   drawMixBars(g, match, mixRows({ teams: d.teams }), { x: X + 28, y: y + 36, w: W - 56, h: mixH - 48 }, 30);
@@ -123,7 +130,8 @@ export function renderSummaryCard(match, opts = {}) {
   g.textAlign = 'left'; g.textBaseline = 'alphabetic';
   g.font = `500 21px ${FONT_BODY}`; g.fillStyle = MUTED;
   const notes = [];
-  if (d.startScore) notes.push([`影片從第 ${d.startScore.game} 局 ${d.startScore.us}:${d.startScore.opp} 開始（局數 ${d.startScore.gamesUs}:${d.startScore.gamesOpp}），之前的回合不在統計裡。`, MUTED]);
+  if (d.edited) notes.push(['這段影片是精華剪輯（回合之間不連續），比分沒有記錄，只統計看到的回合。', MUTED]);
+  else if (d.startScore) notes.push([`影片從第 ${d.startScore.game} 局 ${d.startScore.us}:${d.startScore.opp} 開始（局數 ${d.startScore.gamesUs}:${d.startScore.gamesOpp}），之前的回合不在統計裡。`, MUTED]);
   notes.push(['統計來自這場比賽的標記紀錄；擊球數包含沒有填球種的拍子。', MUTED]);
   notes.push(d.hasAuto ? ['自動分析的球種是建議值，可能有誤；擊球時刻與擊球者也是程式判斷的。', WARN] : ['球種與擊球者是人工標記的。', MUTED]);
   notes.forEach(([tx, col], i) => { g.fillStyle = col; g.fillText(tx, X, CARD_H - footH + 30 + i * 32); });

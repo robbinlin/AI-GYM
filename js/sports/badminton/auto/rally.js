@@ -32,6 +32,10 @@ export const RALLY_DEFAULTS = {
   inferredServeScore: -0.3,  // 推測的發球候選的分數
   depthWeight: 0.5, depthCap: 0.4,      // 發球站位：比對方最前面的人更靠網，每公尺加幾分
   partnerWeight: 1.0, partnerCap: 1.5,  // 發球站位：搭檔橫向離得比對方近，每公尺加幾分
+  // 發球站位：發球者站在 T 點（中線和前發球線的交點）旁邊，接發者站在自己發球區的中間，所以發球者比接發者靠中線。
+  // 橫向的位置幾乎不受腳點高低誤差影響（那個誤差沿著鏡頭的視線，兩個半場對球網的方向相反），比「誰比較靠網」可靠。
+  centerWeight: 1.5, centerCap: 1.0,    // 比對方最前面的人更靠中線，每公尺加幾分／上限
+  centerNear: 0.5, centerDepth: 1.5,    // 其中一人離中線這麼近（m）、兩人離網都至少這麼遠（m，前發球線 1.98 留誤差）才算
   tailSec: 1.0,              // 回合結束＝最後一拍後這麼久
   unreliableMissFrac: 0.4,   // 補上的「漏掉的擊球」超過這個比例 → 擊球判斷不可靠
 };
@@ -163,7 +167,8 @@ export function receiverLunge(seg, side, t, R = RALLY_DEFAULTS) {
 /**
  * 發球站位的形狀，分辨「發球方」和「接發方」最前面的人（兩個人在發球那一刻都站在發球區）：
  *  - 發球者通常比接發者更貼近前發球線；
- *  - 雙打時發球者的搭檔站在他正後方附近，接發者的搭檔站在另一個發球區（橫向離得比較遠）。
+ *  - 雙打時發球者的搭檔站在他正後方附近，接發者的搭檔站在另一個發球區（橫向離得比較遠）；
+ *  - 發球者站在 T 點旁邊（離中線很近），接發者站在發球區中間（centerWeight；沒有人站在 T 點時不算）。
  * 回傳這一側是發球方的加分（可正可負）。
  */
 export function formationScore(seg, side, t, R = RALLY_DEFAULTS) {
@@ -171,6 +176,10 @@ export function formationScore(seg, side, t, R = RALLY_DEFAULTS) {
   const me = pos(side), op = pos(side === 'N' ? 'F' : 'N');
   if (!me.length || !op.length) return 0;
   let sc = Math.max(-R.depthCap, Math.min(R.depthCap, (Math.abs(op[0].y) - Math.abs(me[0].y)) * R.depthWeight));
+  // 站在 T 點（中線旁）的是發球者：只在兩人都在前發球線後面（centerDepth 以後）、而且其中一人離中線 centerNear 以內時才算
+  if (Math.min(Math.abs(me[0].y), Math.abs(op[0].y)) >= R.centerDepth && Math.min(Math.abs(me[0].x), Math.abs(op[0].x)) <= R.centerNear) {
+    sc += Math.max(-R.centerCap, Math.min(R.centerCap, (Math.abs(op[0].x) - Math.abs(me[0].x)) * R.centerWeight));
+  }
   if (me.length > 1 && op.length > 1) {
     const dm = Math.abs(me[1].x - me[0].x), dop = Math.abs(op[1].x - op[0].x);
     sc += Math.max(-R.partnerCap, Math.min(R.partnerCap, (dop - dm) * R.partnerWeight));
@@ -192,13 +201,13 @@ export function frontMost(seg, side, t) {
 }
 
 /**
- * 一個區段的回合。seg：track.js 的區段；audio：null 或 { onsets, offset, correct }；opts：{ nearTeam }。
+ * 一個區段的回合。seg：track.js 的區段（seg.nearTeam＝這一段靠近鏡頭的隊）；audio：null 或 { onsets, offset, correct }；opts：{ nearTeam }（seg 沒有時用）。
  * 回傳 [{ seg, tStart, tEnd, served, hits:[{ t, key, side, team, pos:{x,y}, conf, src, pose|null, placeholder }], issues:[], score }]。
  */
 export function segmentRallies(seg, audio, opts = {}, params = {}) {
   const R = { ...RALLY_DEFAULTS, ...(params.rally || {}) };
   const HP = { ...HIT_DEFAULTS, ...(params.hits || {}) };
-  const nearTeam = opts.nearTeam || 'Us';
+  const nearTeam = seg.nearTeam || opts.nearTeam || 'Us';   // 這一段靠近鏡頭的隊（換邊之後不同）
   const teamOf = (side) => (side === 'N' ? nearTeam : nearTeam === 'Us' ? 'Opp' : 'Us');
   const poseBy = {};
   for (const s of seg.slots) poseBy[key(s)] = poseCandidates(s, HP);
@@ -328,7 +337,7 @@ export function segmentRallies(seg, audio, opts = {}, params = {}) {
 /** 依時間排好的全部回合（各區段合起來）。 */
 export function detectRallies(tracks, audio, opts = {}, params = {}) {
   const out = [];
-  for (const seg of tracks.segments) out.push(...segmentRallies(seg, audio, { ...opts, nearTeam: tracks.nearTeam }, params));
+  for (const seg of tracks.segments) out.push(...segmentRallies(seg, audio, { ...opts, nearTeam: seg.nearTeam || tracks.nearTeam }, params));
   return out.sort((a, b) => a.tStart - b.tStart);
 }
 export { sideSign };

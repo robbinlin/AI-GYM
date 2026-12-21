@@ -914,3 +914,14 @@ dialog.bm-xp::backdrop { background: rgba(3,7,10,0.72); }
 .bm-ss-pts { display: flex; align-items: center; gap: 8px; }
 .bm-ss-pts input { width: 5.5em; min-height: 44px; }
 .bm-ss-pts b { color: var(--muted); font-weight: 600; }
+
+/* 羽球自動分析：換邊、精華剪輯 */
+.bm-pts.bm-pts-unknown { font: 600 15px/1.3 var(--font-body); color: var(--muted); }
+.bm-edited { margin-top: 10px; }
+.bma-sides { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.bma-side { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,0.03); }
+.bma-side.suggest { outline: 1px dashed rgba(255,200,87,0.55); }
+.bma-side b.us { color: var(--s1); } .bma-side b.opp { color: var(--s2); }
+.bma-side select { font: inherit; font-size: 13px; padding: 4px 6px; }
+.bma-edited-suggest, .bma-edited-on { display: grid; gap: 4px; }
+.bma-edited-suggest .actions, .bma-edited-on .actions { margin-top: 4px; }

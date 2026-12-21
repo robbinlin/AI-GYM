@@ -951,6 +951,15 @@
           </div>
         </div>
       </div>
+      <div class="card" id="bma-rv-sides-card">
+        <div class="card-head"><h2>換邊</h2><span class="sub">哪一隊靠近鏡頭</span></div>
+        <p class="fine">雙打每一局結束後（第 3 局有人到 11 分時也是）兩隊會交換場地。分析要知道每一段影片是哪一隊靠近鏡頭，否則換邊之後的隊伍、發球方與得分方都會反過來。自動找到的換邊請確認；也可以把影片停在換邊之後的畫面，按「從這裡開始兩隊換邊」（停在回合裡也沒關係：會對齊到前面那次切鏡頭的空檔，沒有切鏡頭時對齊到那一回合開始之前）。增刪換邊後，局數會依時間重新編號。</p>
+        <div id="bma-rv-sides"></div>
+        <div class="actions">
+          <button type="button" class="btn small" id="bma-rv-side-add">從這裡開始兩隊換邊</button>
+          <span class="fine" id="bma-rv-sides-status" role="status"></span>
+        </div>
+      </div>
       <div class="card" id="bma-rv-rallies-card">
         <div class="card-head"><h2>回合</h2><span class="sub" id="bma-rv-rallies-sub">點一個回合跳到影片，並列出各拍</span></div>
         <div id="bma-rv-rallies"></div>
