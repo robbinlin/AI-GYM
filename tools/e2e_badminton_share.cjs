@@ -100,6 +100,7 @@ async function run(browser, W, H, vid, { full }) {
   await R(() => localStorage.clear());
   await page.goto(`${URL0}?sport=badminton`);
   await page.waitForSelector('#bm-saved-card:not([hidden])');
+  await page.waitForFunction(() => !!window.__motionlab?.state?.badminton?.ui); // 線上網站載入較慢：等羽球模組初始化完
 
   // ---------- 自動分析（模擬觀測＋測試影片）→ 檢查畫面 ----------
   await R(() => { const i = document.createElement('input'); i.type = 'file'; i.id = '__vid'; i.hidden = true; document.body.append(i); });
@@ -372,6 +373,7 @@ async function run(browser, W, H, vid, { full }) {
   fs.writeFileSync(path.join(OUT, 'bms-manual.json'), manualJson);
   await page.click('#btn-home');
   await page.waitForSelector('#bm-saved-card:not([hidden])');
+  await page.waitForFunction(() => !!window.__motionlab?.state?.badminton?.ui); // 線上網站載入較慢：等羽球模組初始化完
   await page.setInputFiles('#bm-import', path.join(OUT, 'bms-manual.json'));
   await page.waitForSelector('#view-bm-tag:not([hidden])');
   await page.setInputFiles('#bm-video-reattach', vid.file);
@@ -398,6 +400,7 @@ async function run(browser, W, H, vid, { full }) {
   // ---------- 新比賽：比賽設定填「影片開始時的比分」14:13 ----------
   await page.click('#btn-home');
   await page.waitForSelector('#bm-saved-card:not([hidden])');
+  await page.waitForFunction(() => !!window.__motionlab?.state?.badminton?.ui); // 線上網站載入較慢：等羽球模組初始化完
   await page.setInputFiles('#bm-video-input', vid.file);
   await page.waitForSelector('#view-bm-setup:not([hidden]) #bm-startscore');
   check('比賽設定：有「影片開始時的比分」（局數、比分），預設第 1 局 0：0', await R(() => { const f = document.querySelector('#bm-setup-host form'); return f.elements.ssGame.value === '1' && f.elements.ssUs.value === '0' && f.elements.ssOpp.value === '0'; }));
@@ -442,6 +445,7 @@ async function runNoRecorder(browser, vid) {
   log('\n== 不支援 MediaRecorder ==');
   await page.goto(`${URL0}?sport=badminton`);
   await page.waitForSelector('#bm-saved-card:not([hidden])');
+  await page.waitForFunction(() => !!window.__motionlab?.state?.badminton?.ui); // 線上網站載入較慢：等羽球模組初始化完
   await page.evaluate(() => { const i = document.createElement('input'); i.type = 'file'; i.id = '__vid'; i.hidden = true; document.body.append(i); });
   await page.setInputFiles('#__vid', vid.file);
   await page.evaluate(async (o) => { const sim = await import('./js/sports/badminton/auto/sim.js'); const auto = await window.__motionlab.state.badminton.ui.getAuto(); await auto.inject({ ...sim.simulateObservations(o), file: document.querySelector('#__vid').files[0] }); }, SIM);
