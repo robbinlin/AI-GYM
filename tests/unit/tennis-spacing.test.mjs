@@ -228,3 +228,86 @@ test('信心原因都有顯示文字；整段分析的時間不增加可察覺�
   const t1 = performance.now(); for (let i = 0; i < 5; i++) analyzeTennis(raw); const on = performance.now() - t1;
   assert.ok((on - off) / 5 / S2.length < 5, `每拍多花 ${((on - off) / 5 / S2.length).toFixed(2)} 毫秒`);
 });
+
+// ---------- 審查後補的：深度整體偏大或偏小時不能是高信心（畫面一致性的深度檢查） ----------
+import { computeSpacing, trunkLength, depthScaleOf, spaceFlag, DEPTH_TOL } from '../../js/sports/tennis/spacing.js';
+import { isBad } from '../../js/sports/tennis/history.js';
+
+test('深度掃描（斜角 45°、120°，深度 ×1.4、×1.7）：信心高的拍子與答案差都 ≤ 0.15（以前會有 0.17–0.22 的高信心）', () => {
+  const bad = [];
+  for (const headingDeg of [45, 120]) for (const depthScale of [1.4, 1.7]) {
+    const spec = { headingDeg, depthScale, strokes: S2 };
+    const truth = spacingTruth(spec);
+    const r = analyzeTennis(makeTennisRaw(spec), { hand: 'R' });
+    r.strokes.forEach((s, i) => { if (s.sp.conf === 'high' && Math.abs(s.sp.side - truth[i].side) > 0.15) bad.push(`${headingDeg}°×${depthScale} 第 ${i + 1} 拍 ${s.sp.side.toFixed(2)}（答案 ${truth[i].side.toFixed(2)}）`); });
+    // 深度偏大被看出來：信心壓到「中」，原因是 depth
+    for (const s of r.strokes) if (s.sp.conf === 'mid') assert.ok(s.sp.caps.includes('depth') || s.sp.q < 0.8 || s.sp.spread > 0.2 || s.sp.ex > 0.15, JSON.stringify(s.sp.caps));
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('深度倍率的估計（只用畫面上的肩寬與身體剛性）：合成資料上和設定的倍率差 ≤ 0.05；加雜訊也一樣', () => {
+  for (const headingDeg of [0, 45, 90, 120]) for (const ds of [0.6, 1, 1.4, 1.7]) for (const noise of [0, 0.03]) {
+    const k = depthScaleOf(buildSeries(makeTennisRaw({ headingDeg, depthScale: ds, strokes: S2, noise, seed: 5 }))).k;
+    near(k, ds, 0.05, `${headingDeg}° ×${ds} 雜訊 ${noise}`);
+  }
+  // 只有一格、或肩膀完全沒轉：看不出來（null），不能是高信心
+  const S = buildSeries(makeTennisRaw({ headingDeg: 90, strokes: [fh(), fh()] }));
+  const still = { ...S, world: S.world.map(() => S.world[0]), img: S.img.map(() => S.img[0]) };
+  assert.equal(depthScaleOf(still).k, null);
+  const c = analyzeTennis(makeTennisRaw({ headingDeg: 90, strokes: [fh(), fh()] })).strokes[0].c;
+  const sp = computeSpacing(S, c, { hand: 'R', type: 'forehand', T: trunkLength(S), sourceFps: 30, height: 1280, kz: null });
+  assert.equal(sp.conf, 'mid'); assert.deepEqual(sp.caps, ['depthUnknown']);
+  assert.ok(DEPTH_TOL > 0 && DEPTH_TOL <= 0.2);
+});
+
+// computeSpacing 的每一個條件各自要能擋下（直接改序列裡的一格，答案已知）
+{
+  const raw = makeTennisRaw({ headingDeg: 90, strokes: [fh(), fh()] });
+  const S0 = buildSeries(raw);
+  const c = analyzeTennis(raw).strokes[0].c, T = trunkLength(S0);
+  const ctx = { hand: 'R', type: 'forehand', T, sourceFps: 30, height: 1280, partial: false, mode: 'classify', kz: 1 };
+  const clone = (S) => ({ ...S, world: S.world.map(p => p.map(v => v.slice())), img: S.img.map(p => p.map(v => v.slice())) });
+  const base = computeSpacing(S0, c, ctx);
+  /** 把第 i 格的持拍手腕（3D）沿橫向 l 往外推 amount 倍軀幹長（畫面不變）。 */
+  const pushSide = (i, amount) => { const S = clone(S0), l = [base.dir[2], 0, -base.dir[0]], sgn = Math.sign((S.world[i][16][0] - (S.world[i][11][0] + S.world[i][12][0] + S.world[i][23][0] + S.world[i][24][0]) / 4) * l[0] + (S.world[i][16][2] - (S.world[i][11][2] + S.world[i][12][2] + S.world[i][23][2] + S.world[i][24][2]) / 4) * l[2]) || 1; S.world[i][16][0] += sgn * l[0] * amount * T; S.world[i][16][2] += sgn * l[2] * amount * T; return S; };
+  test('信心條件：原本的一拍是高信心、沒有原因', () => { assert.equal(base.conf, 'high'); assert.deepEqual(base.reasons, []); assert.ok(base.spread < 0.1 && base.ex < 0.1, `${base.spread} ${base.ex}`); });
+  test('信心條件 spread：擊球前後手腕位置變化 0.20–0.35 → 中（不是高），超過 0.35 → 低、原因 unstable', () => {
+    const mid = computeSpacing(pushSide(c - 2, 0.27), c, ctx);
+    assert.ok(mid.spread > 0.2 && mid.spread <= 0.35, `spread ${mid.spread}`);
+    assert.equal(mid.conf, 'mid'); assert.deepEqual(mid.reasons, []);
+    const low = computeSpacing(pushSide(c - 2, 0.5), c, ctx);
+    assert.ok(low.spread > 0.35); assert.equal(low.conf, 'low'); assert.ok(low.reasons.includes('unstable')); assert.equal(low.space, null);
+  });
+  test('信心條件 ex：畫面一致性 0.15–0.30 → 中，超過 0.30 → 低、原因 plane', () => {
+    const shiftImg = (e) => { const S = clone(S0), p = S.img[c]; const a = [(p[11][0] + p[12][0]) / 2, (p[11][1] + p[12][1]) / 2], b = [(p[23][0] + p[24][0]) / 2, (p[23][1] + p[24][1]) / 2]; const Timg = Math.hypot(a[0] - b[0], a[1] - b[1]); S.img[c][16][0] += e * Timg; return S; };
+    const mid = computeSpacing(shiftImg(0.22), c, ctx);
+    assert.ok(mid.ex > 0.15 && mid.ex <= 0.30, `ex ${mid.ex}`); assert.equal(mid.conf, 'mid'); assert.deepEqual(mid.reasons, []);
+    const low = computeSpacing(shiftImg(0.4), c, ctx);
+    assert.equal(low.conf, 'low'); assert.ok(low.reasons.includes('plane'));
+  });
+  test('否決條件 range、partial：各自出現在原因裡、信心低、沒有數字', () => {
+    const tiny = computeSpacing(S0, c, { ...ctx, T: T * 10 });
+    assert.ok(tiny.side < 0.2); assert.ok(tiny.reasons.includes('range')); assert.equal(tiny.conf, 'low'); assert.equal(tiny.space, null);
+    const huge = computeSpacing(S0, c, { ...ctx, T: T / 2 });
+    assert.ok(huge.side > 1.7); assert.ok(huge.reasons.includes('range'));
+    const part = computeSpacing(S0, c, { ...ctx, partial: true });
+    assert.deepEqual(part.reasons, ['partial']); assert.equal(part.conf, 'low'); assert.equal(part.space, null);
+  });
+  test('信心條件 q：橫向在畫面裡的比例 0.5–0.8 → 中；深度倍率離 1 太遠 → 中、原因 depth', () => {
+    const r = analyzeTennis(makeTennisRaw({ headingDeg: 135, strokes: [fh(), fh()] }), { hand: 'R' });
+    for (const s of r.strokes) { assert.ok(s.sp.q >= 0.5 && s.sp.q < 0.8, `q ${s.sp.q}`); assert.equal(s.sp.conf, 'mid'); }
+    const d = computeSpacing(S0, c, { ...ctx, kz: 1.3 });
+    assert.equal(d.conf, 'mid'); assert.deepEqual(d.caps, ['depth']); assert.ok(Number.isFinite(d.space));
+  });
+  test('信心中等的拍子永遠不算超標（分類模式、數值遠在範圍外也一樣）', () => {
+    for (const v of [0.25, 0.4, 1.5, 1.65]) {
+      assert.equal(spaceFlag({ conf: 'mid', space: v }, 'forehand', 'classify'), false);
+      assert.equal(spaceFlag({ conf: 'high', space: v }, 'forehand', 'classify'), true);
+      assert.equal(isBad('space', v, { type: 'forehand', sp: { conf: 'mid' } }, 'classify'), false);
+      assert.equal(isBad('space', v, { type: 'forehand', sp: { conf: 'high' } }, 'classify'), true);
+    }
+    const mid = computeSpacing(pushSide(c - 2, 0.27), c, ctx);
+    assert.equal(spaceFlag({ ...mid, space: 0.3 }, 'forehand', 'classify'), false);
+  });
+}

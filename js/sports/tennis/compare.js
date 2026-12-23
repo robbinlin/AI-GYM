@@ -3,28 +3,41 @@
 // 這個檔案不碰 DOM，可以在 node 裡測。輸入的「紀錄」一律是存檔格式（history.js 的 sessionFromResult 產生）。
 import { J, sides } from './series.js';
 import { sub, horiz, dot, norm, mid } from './vec.js';
-import { METRIC, fmtValue, strokeMetrics } from './metrics.js';
+import { METRIC, fmtValue, strokeMetrics, gapOf, goalText, issueText, bandSide } from './metrics.js';
 import { TYPE_NAME } from './strokes.js';
 import { isBad } from './history.js';
-import { SPACE_GOAL } from './spacing.js';
 import { makeCorrected, CORRECTABLE } from './correct.js';
 
 /** 對拍攝角度敏感的指標：拍攝位置不同時結論改為「無法判定」（規格 4.5）。 */
 export const ANGLE_SENSITIVE = ['turn', 'xfactor', 'offImpact', 'space'];
+/** 擊球方向分量的中位數要有多遠離 0，才算「確定朝向（背向）鏡頭」（規格 8.2 的補充，見 TEST_REPORT 的實拍重跑）。 */
+export const DIR_SURE = 0.3;
+/** 球員面向（整段影片的平均，見 session.js 的 facingOf）差多少度就算拍攝位置不同；r 小於 FACE_MIN_R 時不用（面向太分散）。 */
+export const FACE_DIFF = 25, FACE_MIN_R = 0.5;
+const wrap180 = (d) => { let x = ((d % 360) + 360) % 360; return x > 180 ? 360 - x : x; };
 /** 雜訊門檻的底限（暫定，規格 8.3.4）。 */
-export const NOISE_FLOOR = { turn: 10, knee: 4, lean: 4, finish: 5, offImpact: 6, offPrep: 6, space: 0.12 };
+// M6 的實拍重跑（兩支影片各分析 3 次，兩兩比較中位數）：轉肩最大差 11.4°、膝蓋 5.4°，超過原本的底限 10°、4°，所以調成 12°、6°；
+// 其他指標的最大差都在原本的底限以內（前傾 3.4°、收拍 1.6 cm、非持拍手 3.5 cm 與 3.1 cm），不動。見 TEST_REPORT 7h。
+export const NOISE_FLOOR = { turn: 12, knee: 6, lean: 4, finish: 5, offImpact: 6, offPrep: 6, space: 0.12, xfactor: 10 };
 /**
- * 「離目標的差距」用的目標值，取自各指標的目標文字（不是超標門檻）：
- * 轉肩 ≥ 60°、膝蓋 ≤ 130°（115–130° 的上緣）、前傾 ≤ 10°、收拍高過肩膀（≥ 0 cm）、非持拍手收在胸前（≥ 0 cm）、引拍時肩下 10 cm 內（≤ 10 cm）。
- * 揮拍空間是範圍型：0.65–1.25。
+ * 單一拍的量測雜訊（標準差的下限，暫定）。拍數很少時 MAD 是 0（只有一拍就沒有離散程度可言），
+ * 不能因此把雜訊門檻壓到底限：實拍的同一拍重跑三次，轉肩是 30.9°、32.9°、45.3°（標準差約 8°，TEST_REPORT 的 M6 重跑）。
+ * 轉肩與肩髖扭轉用 8°；其他指標先用底限的 0.8 倍。拍數多時底限主導，這個值不影響結論。
  */
-export const GOAL = { turn: 60, knee: 130, lean: 10, finish: 0, offImpact: 0, offPrep: 10, xfactor: 30 };
+export const SIGMA0 = { turn: 8, xfactor: 8, knee: 4.8, lean: 3.2, finish: 4, offImpact: 4.8, offPrep: 4.8, space: 0.1 };
+/** 目標與離目標的差距搬到 metrics.js（時間線、結論卡、表格共用同一個定義）；這裡照舊匯出。 */
+export { GOAL, gapOf, goalText, issueText } from './metrics.js';
 /** 每個算法版本裡各指標的定義版本。兩筆的版本不同、而且這個指標的定義版本不同（或不認得的版本）就不能比。 */
 export const ALGO_DEFS = {
   'tn-1': { turn: 1, knee: 1, lean: 1, finish: 1, offImpact: 1, offPrep: 1, xfactor: 1, elbow: 1 },
   'tn-2': { turn: 1, knee: 1, lean: 1, finish: 1, offImpact: 1, offPrep: 1, xfactor: 1, elbow: 1, space: 1 },
 };
-export const VERDICT_NAME = { better: '進步', same: '差不多', worse: '退步', bothOk: '兩次都在建議範圍內', unknown: '無法判定' };
+export const VERDICT_NAME = { better: '進步', same: '差不多', worse: '退步', bothOk: '兩次都在建議範圍內', crossed: '從建議範圍的一邊跑到另一邊', unknown: '無法判定' };
+/** 結論的文字：拍數少時「進步」「退步」前面加「可能」；stale＝存起來之後拍子改過、還沒重算。 */
+export function verdictLabel(code, maybe, stale) {
+  const name = VERDICT_NAME[code] || '—';
+  return `${maybe && (code === 'better' || code === 'worse') ? '可能' : ''}${name}${stale ? '（拍子改過，結論可能過時）' : ''}`;
+}
 export const ANCHORS = [
   { key: 'metric', name: '量測的那一格' },
   { key: 'back', name: '引拍到底' },
@@ -38,24 +51,6 @@ export const FIT_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 const median = (a) => { const b = a.filter(fin).slice().sort((x, y) => x - y); if (!b.length) return null; const k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
-
-/** 離目標的差距（規格 8.3.1）。0＝達標。 */
-export function gapOf(key, v) {
-  const m = METRIC[key];
-  if (!fin(v) || !m) return null;
-  if (m.dir === 'range') return Math.max(0, SPACE_GOAL[0] - v, v - SPACE_GOAL[1]);
-  const goal = GOAL[key] ?? m.goal;
-  if (m.dir === 'min') return Math.max(0, goal - v);
-  if (m.dir === 'max') return Math.max(0, v - goal);
-  return 0;
-}
-/** 目標的文字（結論卡用）：例如「≥ 60°」。 */
-export function goalText(key) {
-  const m = METRIC[key];
-  if (m.dir === 'range') return `${SPACE_GOAL[0]}–${SPACE_GOAL[1]}（暫定）`;
-  const g = GOAL[key] ?? m.goal;
-  return `${m.dir === 'min' ? '≥' : '≤'} ${fmtValue(key, g)}`;
-}
 
 /** 這一拍的這個指標能不能用來比較：拍型相符、有數值、不是不完整的一拍；揮拍空間還要信心不是低。 */
 export function usable(s, type, key) {
@@ -80,13 +75,24 @@ export function representative(session, type, key) {
 
 /**
  * 拍攝位置是否不同（規格 8.2）。a、b：紀錄的 cam[拍型]（{ angle, toward, right }）。
- * 回傳 { differs, deg, known }；任一邊沒有角度資料時 known:false、differs:false。
+ * fa、fb：紀錄的 face（球員面向，{ deg, r }）。兩邊都有而且夠集中時只看它：差超過 FACE_DIFF 度就是位置不同。
+ * 回傳 { differs, deg, known, why（'face'｜'angle'｜'toward'｜'right'｜null） }；任一邊沒有角度資料時 known:false、differs:false。
  */
-export function camDiff(a, b) {
+export function camDiff(a, b, fa, fb) {
+  // 兩邊都有夠集中的「球員面向」時以它為準（比每拍的擊球方向穩定得多）
+  if (fa && fb && fin(fa.deg) && fin(fb.deg) && fa.r >= FACE_MIN_R && fb.r >= FACE_MIN_R) {
+    const deg = wrap180(fa.deg - fb.deg);
+    return { differs: deg > FACE_DIFF, deg, known: true, why: deg > FACE_DIFF ? 'face' : null };
+  }
   if (!a || !b || !fin(a.angle) || !fin(b.angle)) return { differs: false, deg: null, known: false };
   const deg = Math.abs(a.angle - b.angle);
-  const differs = deg > 20 || (a.angle < 60 && b.angle < 60 && a.toward !== b.toward) || (a.angle > 30 && b.angle > 30 && a.right !== b.right);
-  return { differs, deg, known: true };
+  // 朝向／背向（左右）只有在方向夠一致時才比：tz（tx）是各拍擊球方向分量的中位數，絕對值小於 DIR_SURE 表示每拍一下朝鏡頭、一下背向，
+  // 這時 toward（right）的正負只是雜訊（同一支影片分析兩次就會翻過來）。較早的紀錄沒有 tz、tx，照原本的規則。
+  const sure = (x) => x == null || Math.abs(x) >= DIR_SURE;
+  const towardDiff = a.toward !== b.toward && sure(a.tz) && sure(b.tz);
+  const rightDiff = a.right !== b.right && sure(a.tx) && sure(b.tx);
+  const why = deg > 20 ? 'angle' : a.angle < 60 && b.angle < 60 && towardDiff ? 'toward' : a.angle > 30 && b.angle > 30 && rightDiff ? 'right' : null;
+  return { differs: !!why, deg, known: true, why };
 }
 
 /** 這個指標的定義在兩個算法版本之間有沒有改過（不認得的版本一律當成改過）。 */
@@ -135,8 +141,10 @@ export function checkCompat(A, B, { metric, type }) {
   if (!nB) return out('nometric', `這段影片量不到「${name}」，原因：${missingReason(B, type, metric)}。`);
   if (!nA) return out('nometric', `之前那段影片量不到「${name}」，原因：${missingReason(A, type, metric)}。`);
   const warnings = [];
-  const cam = camDiff(A.cam?.[type], B.cam?.[type]);
-  if (cam.differs) warnings.push({ code: 'angle', text: `兩段影片的拍攝角度差了約 ${Math.round(cam.deg)}°。${ANGLE_SENSITIVE.includes(metric) ? '這個指標受拍攝角度影響，所以不下結論。' : '這個指標受角度的影響比較小，結論照常，但請當成參考。'}` });
+  const cam = camDiff(A.cam?.[type], B.cam?.[type], A.face, B.face);
+  if (!cam.known) warnings.push({ code: 'angleUnknown', text: `${!A.cam?.[type] && !B.cam?.[type] ? '兩筆紀錄' : !A.cam?.[type] ? '之前那筆' : '這次這筆'}沒有拍攝角度的資料（例如匯入的紀錄），沒辦法確認兩段影片是從同一個位置拍的。${ANGLE_SENSITIVE.includes(metric) ? '這個指標受拍攝角度影響，結論前面加了「可能」。' : ''}` });
+  const camWhy = cam.why === 'face' ? `兩段影片裡球員面向鏡頭的角度差了約 ${Math.round(cam.deg)}°（鏡頭可能換了位置）` : cam.why === 'toward' ? `一段大多是朝鏡頭打、另一段大多是背對鏡頭打（鏡頭可能一次在球員前方、一次在後方）` : cam.why === 'right' ? '一段大多是往畫面右邊打、另一段往左邊（鏡頭可能換到另一側）' : `兩段影片的拍攝角度差了約 ${Math.round(cam.deg)}°`;
+  if (cam.differs) warnings.push({ code: 'angle', text: `${camWhy}。${ANGLE_SENSITIVE.includes(metric) ? '這個指標受拍攝角度影響，所以不下結論。' : '這個指標受角度的影響比較小，結論照常，但請當成參考。'}` });
   if (nA < 3 || nB < 3) warnings.push({ code: 'few', text: `拍數太少（${[nA < 3 ? `之前 ${nA} 拍` : '', nB < 3 ? `這次 ${nB} 拍` : ''].filter(Boolean).join('、')}），結論前面加了「可能」。` });
   const fA = A.source?.fps, fB = B.source?.fps;
   if ((fin(fA) && fA < 24) || (fin(fB) && fB < 24)) warnings.push({ code: 'fps', text: '幀率偏低，逐格移動時相鄰兩格可能是同一個畫面，擊球的那一格也比較不準。' });
@@ -146,9 +154,13 @@ export function checkCompat(A, B, { metric, type }) {
 }
 
 const amount = (key, v) => fmtValue(key, Math.abs(v));
+const robustSigma = (vals, md) => 1.4826 * median(vals.map(v => Math.abs(v - md)));
 /**
  * 有沒有進步（規格 8.3）。回傳
- * { code, maybe, label, why, facts, mA, mB, nA, nB, badA, badB, delta, M, valsA, valsB }。
+ * { code, maybe, label, why, facts, mA, mB, nA, nB, badA, badB, issueA, issueB, delta, M, SE, valsA, valsB }。
+ * badA／badB＝未達標（離目標還有差距）的拍數；issueA／issueB＝超過問題門檻的拍數。
+ * 雜訊門檻用兩邊各自的離散程度：SE＝√(σA²／nA＋σB²／nB)，σ＝max(1.4826 × 各自的 MAD, SIGMA0)（一邊很穩、一邊很亂時，不會被穩的那邊蓋掉；
+ * 只有一兩拍時也不會因為 MAD＝0 而把門檻壓到底限）。
  * 這是暫定的啟發式規則，不是假設檢定。
  */
 export function verdict(A, B, { metric, type }) {
@@ -157,23 +169,32 @@ export function verdict(A, B, { metric, type }) {
   const nA = valsA.length, nB = valsB.length;
   const mA = median(valsA), mB = median(valsB);
   const badA = valsA.filter(v => gapOf(metric, v) > 0).length, badB = valsB.filter(v => gapOf(metric, v) > 0).length;
-  const base = { metric, type, nA, nB, mA, mB, badA, badB, valsA, valsB, keysA: sA.map(s => s.key), keysB: sB.map(s => s.key), maybe: false, delta: null, M: null };
-  base.facts = nA && nB ? `中位數 ${fmtValue(metric, mA)} → ${fmtValue(metric, mB)}（目標 ${goalText(metric)}）；未達標 ${badA}／${nA} 拍 → ${badB}／${nB} 拍` : '';
-  const done = (code, why, extra = {}) => { const r = { ...base, ...extra, code, why }; r.label = (r.maybe ? '可能' : '') + VERDICT_NAME[code]; return r; };
+  const issueA = sA.filter(s => isBad(metric, s.m[metric], s)).length, issueB = sB.filter(s => isBad(metric, s.m[metric], s)).length;
+  const base = { metric, type, nA, nB, mA, mB, badA, badB, issueA, issueB, valsA, valsB, keysA: sA.map(s => s.key), keysB: sB.map(s => s.key), maybe: false, delta: null, M: null, SE: null };
+  const it = issueText(metric);
+  base.facts = nA && nB ? `中位數 ${fmtValue(metric, mA)} → ${fmtValue(metric, mB)}（目標 ${goalText(metric)}）；未達標 ${badA}／${nA} 拍 → ${badB}／${nB} 拍${it ? `，其中超過問題門檻（${it}）${issueA} → ${issueB} 拍` : ''}` : '';
+  const done = (code, why, extra = {}) => { const r = { ...base, ...extra, code, why }; r.label = verdictLabel(code, r.maybe); return r; };
   if (!nA || !nB) return done('unknown', !nA && !nB ? '兩段影片都量不到這一項。' : !nA ? '之前那段影片量不到這一項。' : '這段影片量不到這一項。');
-  if (ANGLE_SENSITIVE.includes(metric) && camDiff(A.cam?.[type], B.cam?.[type]).differs) return done('unknown', '兩段影片的拍攝角度不同，這個指標不能直接比。');
+  const cam = camDiff(A.cam?.[type], B.cam?.[type], A.face, B.face);
+  const sensitive = ANGLE_SENSITIVE.includes(metric);
+  if (sensitive && cam.differs) return done('unknown', '兩段影片的拍攝角度不同，這個指標不能直接比。');
   if (metric === 'space' && (!sA.some(s => s.sp?.conf === 'high') || !sB.some(s => s.sp?.conf === 'high'))) return done('unknown', '揮拍空間要兩邊都有信心高的拍子才能比較。');
   const gA = gapOf(metric, mA), gB = gapOf(metric, mB);
   if (gA === 0 && gB === 0) return done('bothOk', '兩次的中位數都有達標。');
+  const sideA = bandSide(metric, mA), sideB = bandSide(metric, mB);
+  if (sideA && sideB && sideA !== sideB) return done('crossed', `之前在建議範圍的${sideA < 0 ? '下方' : '上方'}、這次在${sideB < 0 ? '下方' : '上方'}：離範圍 ${amount(metric, gA)} → ${amount(metric, gB)}，方向相反，不能說差不多，也不能說進步。`);
   const delta = gA - gB;
-  const dev = [...valsA.map(v => Math.abs(v - mA)), ...valsB.map(v => Math.abs(v - mB))];
-  const SE = 1.4826 * median(dev) * Math.sqrt(1 / nA + 1 / nB);
+  const s0 = SIGMA0[metric] ?? 0, sgA = Math.max(robustSigma(valsA, mA), s0), sgB = Math.max(robustSigma(valsB, mB), s0);
+  const SE = Math.sqrt(sgA ** 2 / nA + sgB ** 2 / nB);
   const M = Math.max(NOISE_FLOOR[metric] ?? 0, 1.5 * SE);
-  const maybe = nA < 3 || nB < 3;
-  const few = maybe ? `（拍數少：之前 ${nA} 拍、這次 ${nB} 拍）` : '';
-  if (delta >= M) return done('better', `離目標的差距少了 ${amount(metric, delta)}，超過這個指標的量測雜訊（約 ${amount(metric, M)}）。${few}`, { delta, M, maybe });
-  if (delta <= -M) return done('worse', `離目標的差距多了 ${amount(metric, delta)}，超過這個指標的量測雜訊（約 ${amount(metric, M)}）。${few}`, { delta, M, maybe });
-  return done('same', `差了 ${amount(metric, delta)}，在量測雜訊（約 ${amount(metric, M)}）以內，看不出差別。`, { delta, M });
+  const few = nA < 3 || nB < 3, camUnknown = sensitive && !cam.known;
+  const maybe = few || camUnknown;
+  const notes = [few ? `拍數少：之前 ${nA} 拍、這次 ${nB} 拍` : '', camUnknown ? '其中一筆沒有拍攝角度的資料' : ''].filter(Boolean).join('；');
+  const tail = notes ? `（${notes}）` : '';
+  const noise = `這個指標的量測雜訊（約 ${amount(metric, M)}${M > (NOISE_FLOOR[metric] ?? 0) ? '，這兩次每拍之間差很多，所以比平常大' : ''}）`;
+  if (delta >= M) return done('better', `離目標的差距少了 ${amount(metric, delta)}，超過${noise}。${tail}`, { delta, M, SE, maybe });
+  if (delta <= -M) return done('worse', `離目標的差距多了 ${amount(metric, delta)}，超過${noise}。${tail}`, { delta, M, SE, maybe });
+  return done('same', `差了 ${amount(metric, delta)}，在${noise}以內，看不出差別。${tail}`, { delta, M, SE });
 }
 export const VERDICT_NOTE = '這是同一台裝置、單一鏡頭估計的結果；數字適合看方向，不是精確量測。結論是暫定的啟發式規則，不是統計檢定。';
 

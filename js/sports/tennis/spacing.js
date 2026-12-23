@@ -24,6 +24,13 @@ export const SPACE_REASON = {
   range: '數值不合理',
   plane: '3D 估計和畫面對不起來',
 };
+/** 會把信心壓到「中」的條件（不是否決，數字照顯示）。 */
+export const SPACE_CAP = {
+  depth: '深度的估計和畫面上的肩寬對不起來（可能偏大或偏小），橫向距離可能被放大或縮小',
+  depthUnknown: '這段影片的轉身幅度不夠，沒辦法用畫面確認深度估計',
+};
+/** 高信心要求深度倍率的估計落在 1 ± 這個值以內（合成資料的掃描：容許 0.15 時，信心高的拍子最大誤差 0.13；見 TEST_REPORT 7g）。 */
+export const DEPTH_TOL = 0.15;
 export const CONF_NAME = { high: '高', mid: '中', low: '低' };
 export const CLS_NAME = { tight: '太擠', ok: '適中', far: '太遠' };
 
@@ -41,6 +48,41 @@ export function trunkLength(S) {
   return median(out);
 }
 
+/**
+ * 深度倍率的估計（只用畫面與身體的剛性，不靠深度本身）：兩肩之間的 3D 距離是固定的（剛體），
+ * 但單一鏡頭估計的深度如果整體偏大 k 倍，3D 肩寬就會隨身體轉向而變：
+ *   3D 肩寬² ＝ k²·w² ＋ (1 − k²)·畫面內肩寬²
+ * 畫面內的肩寬由畫面像素換算（每公尺幾個像素＝畫面上的軀幹長 ÷ 3D 軀幹在畫面平面內的長度）。
+ * 整段影片的格做直線迴歸，斜率＝1 − k²。回傳 { k, spread }；轉身幅度太小（畫面內肩寬幾乎不變）或算不出來時 k 為 null。
+ * 這是「3D 估計和畫面一致嗎」的檢查：前面的 ex 只比左右方向（x），x 不受深度誤差影響，所以抓不到深度整體偏大。
+ */
+export function depthScaleOf(S) {
+  const xs = [], ys = [];
+  for (let i = 0; i < S.n; i++) {
+    if (S.gap && S.gap[i]) continue;
+    const p = S.img[i], w = S.world[i];
+    if (!p || !w) continue;
+    const a = mid2(p[J.lSh], p[J.rSh]), b = mid2(p[J.lHip], p[J.rHip]);
+    const timg = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const sw = shMidOf(w), hw = hipMidOf(w);
+    const t3 = Math.hypot(sw[0] - hw[0], sw[1] - hw[1]);     // 3D 軀幹在畫面平面內（x、y）的長度
+    if (!(timg > 1e-6) || !(t3 > 1e-6)) continue;
+    const s = timg / t3;                                      // 每公尺幾個像素
+    const X2 = ((p[J.lSh][0] - p[J.rSh][0]) ** 2 + (p[J.lSh][1] - p[J.rSh][1]) ** 2) / (s * s);
+    const L2 = (w[J.lSh][0] - w[J.rSh][0]) ** 2 + (w[J.lSh][1] - w[J.rSh][1]) ** 2 + (w[J.lSh][2] - w[J.rSh][2]) ** 2;
+    if (Number.isFinite(X2) && Number.isFinite(L2)) { xs.push(X2); ys.push(L2); }
+  }
+  const n = xs.length;
+  if (n < 20) return { k: null, spread: 0 };
+  const mx = xs.reduce((u, v) => u + v, 0) / n, my = ys.reduce((u, v) => u + v, 0) / n;
+  let sxy = 0, sxx = 0;
+  for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; }
+  const spread = Math.sqrt(sxx / n);
+  if (spread < 0.01) return { k: null, spread };              // 肩寬在畫面上幾乎沒變：看不出深度倍率
+  const k2 = 1 - sxy / sxx;
+  return { k: k2 > 0 ? Math.sqrt(k2) : null, spread };
+}
+
 /** 擊球方向 f（水平單位向量）：W(c+2) − W(c−3) 的水平分量。和 strokes.js 的 hitDirection 相同。 */
 function swingDir(S, c, wr) {
   const a = S.world[Math.max(0, c - 3)][wr], b = S.world[Math.min(S.n - 1, c + 2)][wr];
@@ -50,8 +92,9 @@ function swingDir(S, c, wr) {
 
 /**
  * 算一拍的揮拍空間。
- * ctx：{ hand, type, T（軀幹長）, sourceFps, height（畫面高度，像素）, partial, mode }
- * 回傳 sp：{ side, spread, front, frontLo, frontHi, q, ex, conf, reasons, cls, near, space }
+ * ctx：{ hand, type, T（軀幹長）, sourceFps, height（畫面高度，像素）, partial, mode, kz（depthScaleOf 的 k；沒給時當成看不出來） }
+ * 回傳 sp：{ side, spread, front, frontLo, frontHi, q, qc, ex, kz, conf, reasons, caps, cls, near, space }
+ *   caps：把信心壓到「中」的原因（SPACE_CAP）；qc：用 kz 校正深度之後的 q。
  *   side＝原始值（就算信心低也算，給檢查工具用）；space＝要顯示的值（信心低時是 null）。
  */
 export function computeSpacing(S, c, ctx) {
@@ -98,14 +141,20 @@ export function computeSpacing(S, c, ctx) {
   if (!Number.isFinite(side) || side < 0.2 || side > 1.7) reasons.push('range');
   if (!(ex <= 0.30)) reasons.push('plane');
 
-  const conf = reasons.length ? 'low' : q >= 0.8 && spread <= 0.20 && ex <= 0.15 ? 'high' : 'mid';
+  // 深度的畫面檢查：高信心要求 3D 的深度倍率和畫面上的肩寬一致，而且用估計的倍率校正深度之後角度仍然夠正
+  const kz = Number.isFinite(ctx.kz) ? ctx.kz : null;
+  const qc = kz ? Math.abs(f[2] / kz) / (Math.hypot(f[0], f[2] / kz) || 1) : q;
+  const caps = [];
+  if (kz == null) caps.push('depthUnknown');
+  else if (Math.abs(kz - 1) > DEPTH_TOL) caps.push('depth');
+  const conf = reasons.length ? 'low' : q >= 0.8 && qc >= 0.8 && spread <= 0.20 && ex <= 0.15 && !caps.length ? 'high' : 'mid';
   const mode = ctx.mode || SPACING_MODE;
   let cls = null, near = false;
   if (conf !== 'low') {
     near = Math.abs(side - SPACE_GOAL[0]) <= SPACE_BUFFER || Math.abs(side - SPACE_GOAL[1]) <= SPACE_BUFFER;
     if (mode === 'classify' && SPACE_CLASSIFY_TYPES.includes(ctx.type)) cls = side < SPACE_GOAL[0] ? 'tight' : side > SPACE_GOAL[1] ? 'far' : 'ok';
   }
-  return { side, spread, front, frontLo, frontHi, q, ex, conf, reasons, cls, near, space: conf === 'low' ? null : side, dir: f };
+  return { side, spread, front, frontLo, frontHi, q, qc, ex, kz, conf, reasons, caps: conf === 'low' ? [] : caps, cls, near, space: conf === 'low' ? null : side, dir: f };
 }
 
 /** 這一拍的揮拍空間算不算超標（只有分類模式、正拍、信心高、超出緩衝帶才算）。 */

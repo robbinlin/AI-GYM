@@ -3,11 +3,11 @@
 // 存成對照組、動作片段與保留影片（IndexedDB）、重新選原本的影片。
 // 影片只在這台裝置上播放；保留影片要使用者明確勾選才存。使用者打的字一律當成文字節點。
 import {
-  checkCompat, verdict, representative, usableStrokes, gapOf, VERDICT_NOTE, ANCHORS, ANCHOR_NAME,
+  checkCompat, verdict, verdictLabel, representative, usableStrokes, gapOf, VERDICT_NOTE, ANCHORS, ANCHOR_NAME,
   motionFromRes, motionFromClip, makeClip, validateClip, clipKeys, anchorFrame, syncRange, fitWeak, project, correctedMotion, viewerRes,
 } from '../sports/tennis/compare.js';
-import { sessionFromResult, isBad, FOCUS_METRICS } from '../sports/tennis/history.js';
-import { METRIC, fmtValue, fmtNum, thresholds, applies } from '../sports/tennis/metrics.js';
+import { sessionFromResult, isBad, FOCUS_METRICS, atMs } from '../sports/tennis/history.js';
+import { METRIC, fmtValue, fmtNum, applies, refLines, goalText, issueText, GOAL_VS_ISSUE } from '../sports/tennis/metrics.js';
 import { TYPE_NAME } from '../sports/tennis/strokes.js';
 import { SPACING_MODE } from '../sports/tennis/spacing.js';
 import { sides } from '../sports/tennis/series.js';
@@ -30,13 +30,33 @@ const z2 = (n) => String(n).padStart(2, '0');
 const shortDate = (iso) => { const d = new Date(iso); return Number.isNaN(+d) ? '—' : `${d.getMonth() + 1}/${d.getDate()} ${z2(d.getHours())}:${z2(d.getMinutes())}`; };
 const mb = (b) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 const focusName = (metric, type) => `${METRIC[metric]?.name || metric}（${TYPE_NAME[type] || type}）`;
+/**
+ * 圖例（結論卡的橫條圖、時間線共用）：目標＝實線、問題門檻＝虛線、建議範圍＝淡色帶；bars：加上橫條的三種顏色。
+ * 顏色的規則只看數值和這兩條線的關係，跟「之前／之後」無關。
+ */
+export function refLegend(key, { bars = false } = {}) {
+  const L = refLines(key), it = issueText(key);
+  const item = (cls, text) => h('span', {}, h('i', { class: cls, 'aria-hidden': 'true' }), text);
+  return h('p', { class: 'tn-legend' },
+    bars ? item('sw ok', '達標') : null,
+    bars && (L.goal.length || L.band) ? item('sw short', '未達標') : null,
+    bars && it ? item('sw bad', '超過問題門檻') : null,
+    L.goal.length ? item('ln ln-goal', `目標 ${goalText(key)}`) : null,
+    L.band ? item('sw band', `建議範圍 ${goalText(key)}`) : null,
+    it ? item('ln ln-issue', `問題門檻 ${it}`) : null);
+}
+/** 這一拍的數值落在哪一級（橫條的顏色）：'bad' 超過問題門檻、'short' 未達標、'ok' 達標。 */
+export const tierOf = (key, v, stroke) => (isBad(key, v, stroke) ? 'bad' : gapOf(key, v) > 0 ? 'short' : 'ok');
+const TIER_COL = { ok: '#7BE0A8', short: '#FFC857', bad: '#FF4D6D' };
+const TIER_NAME = { ok: '達標', short: '未達標', bad: '超過問題門檻' };
 /** 可以當練習重點的指標：揮拍空間要等分類模式上線（規格 4.2.5）。 */
 const focusable = (k) => FOCUS_METRICS.includes(k) && (k !== 'space' || SPACING_MODE === 'classify') && !METRIC[k]?.refOnly;
 const VIDEO_MSG = {
   unavailable: '這個瀏覽器不能把影片存在裝置上（IndexedDB 不能用），影片沒有存。',
   quota: '裝置的儲存空間不足，影片沒有存。',
   space: '裝置的剩餘空間不夠（要有影片大小的 1.5 倍），影片沒有存。',
-  count: `保留的影片最多 ${MEDIA_LIMITS.videos} 支。請先到「我的進度」刪掉一支。`,
+  count: `保留的影片最多 ${MEDIA_LIMITS.videos} 支。請先到「我的進度」刪掉一支（不屬於任何紀錄的影片也算在內，在「資料管理」可以刪）。`,
+  blocked: '動作片段與影片的資料庫被另一個開著這個網站的分頁佔用，影片沒有存。請關掉其他分頁後再試一次。',
   size: '影片超過 200 MB，沒有存。',
   long: '影片超過 90 秒，沒有存。',
   error: '影片沒有存起來。',
@@ -241,7 +261,7 @@ function createTennisCompare(ctx0) {
       const base = focus.baseline ? store().getSession(focus.baseline) : null;
       if (focus.baseline && focus.baseline === savedId) {
         const st = statsText(sess, focus.metric, focus.type);
-        box.append(h('p', { id: 'tn-focus-text' }, '練習重點：', h('b', { text: fname }), '。', typeof st === 'string' ? st : `這次是基準：中位數 ${fmtValue(focus.metric, st.md)}，${st.n} 拍裡 ${st.bad} 拍未達標。`));
+        box.append(h('p', { id: 'tn-focus-text' }, '練習重點：', h('b', { text: fname }), '。', typeof st === 'string' ? st : `這次是基準：中位數 ${fmtValue(focus.metric, st.md)}（目標 ${goalText(focus.metric)}），${st.n} 拍裡 ${st.bad} 拍未達標。`));
         box.append(h('div', { class: 'actions' },
           h('button', { type: 'button', class: 'btn small primary', id: 'tn-again-btn', onclick: () => { ui.again = !ui.again; arm(sess, focus); renderFocus(); } }, '再拍一段來比較'),
           h('button', { type: 'button', class: 'btn small ghost', id: 'tn-focus-change', onclick: () => { ui.focusEdit = true; renderFocus(); } }, '改重點')));
@@ -277,7 +297,7 @@ function createTennisCompare(ctx0) {
   function compareWith(other, metric, type) {
     const B = currentSession();
     if (!B) return;
-    const [a, b] = String(other.at) <= String(B.at) ? [other, B] : [B, other];
+    const [a, b] = atMs(other.at) <= atMs(B.at) ? [other, B] : [B, other];
     const c = checkCompat(a, b, { metric, type });
     if (!c.ok) { ui.msg = c.message; renderFocus(); $('#tn-focus')?.scrollIntoView({ block: 'nearest' }); return; }
     const mem = {}; mem[B.id] = { res: progress().ui.cur.res, file: progress().ui.cur.info.file || null };
@@ -324,6 +344,7 @@ function createTennisCompare(ctx0) {
     for (const p of cs.panes) setStroke(p, p.wantKey, true);
     renderPanes(); renderControls(); update();
     if (o.autoPair && store().index.autoSave && !isTemp(o.a) && !isTemp(o.b)) await savePair(true);
+    else if (pair && (pair.verdict !== cs.verdict.code || !!pair.maybe !== !!cs.verdict.maybe || pair.stale)) await savePair(false);   // 存起來的結論過時了：用現在的數字更新
     else renderActions();
   }
   function makePane(side, session, wantKey) {
@@ -336,11 +357,16 @@ function createTennisCompare(ctx0) {
     if (mem?.res) { p.src = 'memory'; p.res = mem.res; if (mem.file) attachVideo(p, mem.file); return; }
     const c = await media().getClip(p.session.id);
     p.clip = c.ok ? validateClip(c.value) : null;
-    if (!c.ok && c.reason === 'unavailable') p.mediaOff = true;
-    if (!p.clip) { p.src = 'none'; return; }
+    if (!c.ok && (c.reason === 'unavailable' || c.reason === 'blocked')) p.mediaOff = true;
+    // 保留的影片要另外查：動作片段可能被清掉（超過 30 筆、瀏覽器清掉），影片還在時不能當成沒有
+    const v = p.mediaOff ? { ok: false } : await media().getVideo(p.session.id);
+    const blob = v.ok && v.value?.blob ? v.value.blob : null;
+    if (!p.clip) {
+      if (blob) { attachVideo(p, blob); p.src = 'keptOnly'; p.kept = { size: v.value.size }; return; }
+      p.src = 'none'; return;
+    }
     p.src = 'clip';
-    const v = await media().getVideo(p.session.id);
-    if (v.ok && v.value?.blob) { attachVideo(p, v.value.blob); p.src = 'kept'; p.kept = { size: v.value.size }; }
+    if (blob) { attachVideo(p, blob); p.src = 'kept'; p.kept = { size: v.value.size }; }
   }
   function attachVideo(p, blob) {
     detachVideo(p);
@@ -349,7 +375,7 @@ function createTennisCompare(ctx0) {
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = p.url;
     v.addEventListener('seeked', () => drawPane(p));
     v.addEventListener('loadeddata', () => { seekPane(p); drawPane(p); });
-    v.addEventListener('error', () => { p.videoError = true; detachVideo(p); if (p.src === 'file' || p.src === 'kept') p.src = p.clip ? 'clip' : p.src; renderPaneStatus(p); drawPane(p); });
+    v.addEventListener('error', () => { p.videoError = true; detachVideo(p); if (p.src === 'file' || p.src === 'kept' || p.src === 'keptOnly') p.src = p.clip ? 'clip' : p.src === 'keptOnly' ? 'none' : p.src; renderPaneStatus(p); drawPane(p); });
     p.video = v; p.file = blob;
   }
   function detachVideo(p) {
@@ -364,6 +390,7 @@ function createTennisCompare(ctx0) {
     return null;
   }
   const hasMotion = (p, key) => !!(p.res ? p.res.strokes.some(x => x.key === key) : p.clip?.strokes.some(x => x.key === key));
+  function savePairLater() { if (cs?.pairId) savePair(false); }
   function setStroke(p, key, initial) {
     const strokes = p.session.strokes.filter(s => s.type === cs.type);
     let s = strokes.find(x => x.key === key && hasMotion(p, x.key)) || strokes.find(x => x.key === p.repKey && hasMotion(p, x.key)) || strokes.find(x => hasMotion(p, x.key));
@@ -404,6 +431,8 @@ function createTennisCompare(ctx0) {
       v.facts ? h('p', { class: 'tnc-facts mono', text: v.facts }) : null,
       h('p', { class: 'tnc-why', text: v.why }),
       h('div', { class: 'tnc-bars' }, bars('之前', A), bars('之後', B)),
+      refLegend(cs.metric, { bars: true }),
+      h('p', { class: 'fine', text: `${GOAL_VS_ISSUE}橫條的顏色只看每一拍的數值落在哪裡，和之前、之後無關。` }),
       h('p', { class: 'fine', text: VERDICT_NOTE }));
     // 提醒區
     const nb = $('#tnc-notices'); nb.textContent = '';
@@ -415,27 +444,33 @@ function createTennisCompare(ctx0) {
   function bars(title, session) {
     const key = cs.metric, ss = session.strokes.filter(s => s.type === cs.type);
     const rows = ss.map(s => ({ i: s.i, v: usableStrokes({ strokes: [s] }, cs.type, key).length ? s.m[key] : null, s }));
-    const vals = rows.filter(r => r.v != null).map(r => r.v), lines = thresholds(key);
+    const L = refLines(key), lines = [...L.goal, ...L.issue, ...(L.band || [])];
+    const vals = rows.filter(r => r.v != null).map(r => r.v);
     const lo = Math.min(0, ...lines, ...vals), hi = Math.max(0, ...lines, ...vals), span = hi - lo || 1;
     const W = 300, H = 96, padL = 4, padR = 4, top = 16, bot = 18, plotH = H - top - bot;
     const y = (v) => top + (hi - v) / span * plotH;
     const slot = (W - padL - padR) / Math.max(1, rows.length), bw = Math.min(24, slot * 0.6);
-    const m = METRIC[key];
-    const svg = svgEl('svg', { class: 'tn-bars', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${title}：${m.name}，每一拍的數值${lines.length ? `，虛線是門檻 ${lines.map(l => fmtValue(key, l)).join(' 與 ')}` : ''}` });
+    const m = METRIC[key], it = issueText(key);
+    const cnt = { ok: 0, short: 0, bad: 0 };
+    for (const r of rows) if (r.v != null) cnt[tierOf(key, r.v, r.s)]++;
+    const desc = `${title}：${m.name}，每一拍的數值。${L.goal.length ? `實線是目標 ${goalText(key)}；` : L.band ? `淡色帶是建議範圍 ${goalText(key)}；` : ''}${it ? `虛線是問題門檻 ${it}。` : ''}達標 ${cnt.ok} 拍、未達標 ${cnt.short + cnt.bad} 拍${it ? `（其中超過問題門檻 ${cnt.bad} 拍）` : ''}。`;
+    const svg = svgEl('svg', { class: 'tn-bars', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': desc });
+    if (L.band) svg.append(svgEl('rect', { x: padL, y: y(L.band[1]), width: W - padL - padR, height: Math.max(1, y(L.band[0]) - y(L.band[1])), fill: 'rgba(123,224,168,0.16)' }));
     svg.append(svgEl('line', { x1: padL, x2: W - padR, y1: y(0), y2: y(0), stroke: '#2A4A60', 'stroke-width': 1 }));
     rows.forEach((r, k) => {
       const cx = padL + slot * (k + 0.5);
       if (r.v == null) svg.append(svgEl('text', { x: cx, y: top + plotH / 2, 'text-anchor': 'middle' }, '—'));
       else {
-        const bad = isBad(key, r.v, r.s), y0 = y(0), y1 = y(r.v), hh = Math.max(2, Math.abs(y1 - y0));
-        const bar = svgEl('rect', { x: cx - bw / 2, y: Math.min(y0, y1), width: bw, height: hh, rx: Math.min(4, hh / 2), fill: bad ? '#FF4D6D' : '#5B7486' });
-        bar.append(svgEl('title', {}, `第 ${r.i + 1} 拍：${fmtValue(key, r.v)}${bad ? '（超標）' : ''}`));
+        const tier = tierOf(key, r.v, r.s), y0 = y(0), y1 = y(r.v), hh = Math.max(2, Math.abs(y1 - y0));
+        const bar = svgEl('rect', { x: cx - bw / 2, y: Math.min(y0, y1), width: bw, height: hh, rx: Math.min(4, hh / 2), fill: TIER_COL[tier], 'data-tier': tier });
+        bar.append(svgEl('title', {}, `第 ${r.i + 1} 拍：${fmtValue(key, r.v)}（${TIER_NAME[tier]}）`));
         svg.append(bar);
         if (rows.length <= 10) svg.append(svgEl('text', { class: 'val', x: cx, y: r.v >= 0 ? Math.min(y0, y1) - 3 : Math.max(y0, y1) + 11, 'text-anchor': 'middle' }, fmtNum(key, r.v)));
       }
       svg.append(svgEl('text', { x: cx, y: H - 4, 'text-anchor': 'middle' }, `${r.i + 1}`));
     });
-    for (const L of lines) svg.append(svgEl('line', { x1: padL, x2: W - padR, y1: y(L), y2: y(L), stroke: '#FFC857', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
+    for (const G of L.goal) svg.append(svgEl('line', { class: 'ref-goal', x1: padL, x2: W - padR, y1: y(G), y2: y(G), stroke: '#7BE0A8', 'stroke-width': 1.4 }));
+    for (const I of L.issue) svg.append(svgEl('line', { class: 'ref-issue', x1: padL, x2: W - padR, y1: y(I), y2: y(I), stroke: '#FF4D6D', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
     return h('figure', { class: 'tnc-bar' }, h('figcaption', { text: `${title}（${rows.length} 拍）` }), svg);
   }
 
@@ -444,11 +479,12 @@ function createTennisCompare(ctx0) {
     kept: () => '影片＋骨架（保留在這台裝置上的影片）',
     file: (p) => (p.mismatch ? '影片＋骨架（影片可能不是原本那支）' : '影片＋骨架（你重新選的原本影片）'),
     clip: () => '沒有影片，只顯示骨架（來自動作片段）',
+    keptOnly: () => '只有保留的影片：這筆的動作片段已經被清掉，所以沒有骨架、也不能和另一邊逐格同步。可以用影片自己的播放列看。',
     none: () => '這筆紀錄沒有保存動作，只能比數字',
   };
   function renderPanes() {
     const box = $('#tnc-panes'); box.textContent = '';
-    const anyMotion = cs.panes.some(p => p.motion);
+    const anyMotion = cs.panes.some(p => p.motion || p.src === 'keptOnly');
     if (!anyMotion) {
       box.append(h('div', { class: 'notice', id: 'tnc-nomotion' }, h('b', { text: '這筆紀錄沒有保存動作，只能比數字' }), cs.panes.some(p => p.mediaOff) ? '這個瀏覽器不能存動作片段（IndexedDB 不能用），所以沒有骨架可以看。' : '動作片段只為練習重點的基準與對照組保存；匯入的紀錄也沒有動作片段。'));
       return;
@@ -468,20 +504,30 @@ function createTennisCompare(ctx0) {
       el.status = h('div', { class: 'tnc-status' });
       const strokes = p.session.strokes.filter(s => s.type === cs.type);
       for (const s of strokes) {
-        const ok = hasMotion(p, s.key), on = p.stroke && s.key === p.stroke.key;
+        const ok = hasMotion(p, s.key) || p.src === 'keptOnly', on = p.stroke && s.key === p.stroke.key;
         el.chips.append(h('button', { type: 'button', class: 'chip' + (on ? ' on' : ''), 'aria-pressed': on ? 'true' : 'false', 'data-key': String(s.key), disabled: !ok, title: ok ? null : '沒有保存這一拍的動作',
-          onclick: () => { setStroke(p, s.key); anchors(); renderPanes(); renderControls(); update(); } },
+          onclick: () => { if (p.src === 'keptOnly') { p.stroke = s; savePairLater(); p.el.seekKept?.(); renderPanes(); update(); return; } setStroke(p, s.key); anchors(); renderPanes(); renderControls(); update(); } },
         h('b', { text: `第 ${s.i + 1} 拍` }), s.key === p.repKey ? h('span', { class: 'rep', text: '代表' }) : null));
       }
       el.card = h('section', { class: 'card tnc-pane', 'data-side': p.side },
         h('div', { class: 'card-head' }, h('h2', { text: p.side === 'A' ? '之前' : '之後' }), h('span', { class: 'sub mono', text: shortDate(p.session.at) })),
-        p.motion ? el.stage : h('p', { class: 'help', text: SRC_TEXT.none() }),
+        p.motion ? el.stage : p.src === 'keptOnly' ? keptOnlyVideo(p) : h('p', { class: 'help', text: SRC_TEXT.none() }),
         h('div', { class: 'tnc-readout' }, el.value, el.idx, el.phase),
         el.chips, el.status);
       el.n = n;
       box.append(el.card);
       renderPaneStatus(p);
     }
+  }
+  /** 只有保留影片、沒有動作片段：用影片原本的播放列，停在這一拍的擊球時間（沒有骨架）。 */
+  function keptOnlyVideo(p) {
+    const v = p.video; if (!v) return h('p', { class: 'help', text: SRC_TEXT.none() });
+    v.controls = true; v.className = 'tnc-keptonly';
+    v.setAttribute('aria-label', `${p.side === 'A' ? '之前' : '之後'}的影片（沒有骨架）`);
+    const go = () => { const t = p.stroke?.t; if (Number.isFinite(t) && v.readyState >= 1) { try { v.currentTime = t; } catch { /* 忽略 */ } } };
+    v.addEventListener('loadedmetadata', go, { once: true }); go();
+    p.el.seekKept = go;
+    return h('div', { class: 'stage sq tnc-stage' }, v);
   }
   function renderPaneStatus(p) {
     const el = p.el; if (!el?.status) return;
@@ -505,7 +551,7 @@ function createTennisCompare(ctx0) {
     }
     if (p.nameNote) el.status.append(h('p', { class: 'fine', text: p.nameNote }));
     // 保留影片（明確勾選，預設不存）
-    if (saved && p.file && p.src !== 'kept') {
+    if (saved && p.file && p.src !== 'kept' && p.src !== 'keptOnly') {
       const cb = h('input', { type: 'checkbox', 'data-keep': p.side, onchange: async (e) => {
         cb.disabled = true;
         const r = await keepVideo(p.session.id, p.file, p.session.source?.duration);
@@ -514,8 +560,8 @@ function createTennisCompare(ctx0) {
       } });
       el.status.append(h('label', { class: 'check tn-keep' }, cb, ` 把這支影片（${mb(p.file.size)}）留在這台裝置上，下次可以直接對照。只存在這台裝置的瀏覽器裡，清除瀏覽器資料就會消失。`));
     }
-    if (p.src === 'kept') el.status.append(h('div', { class: 'tn-save-row' }, h('span', { class: 'fine', text: `這支影片保留在這台裝置上${p.kept?.size ? `（${mb(p.kept.size)}）` : ''}。` }),
-      h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'drop-video', onclick: async () => { const r = await dropVideo(p.session.id); if (r.ok) { p.src = p.file ? 'file' : 'clip'; p.kept = null; } renderPaneStatus(p); } }, '刪除保留的影片')));
+    if (p.src === 'kept' || p.src === 'keptOnly') el.status.append(h('div', { class: 'tn-save-row' }, h('span', { class: 'fine', text: `這支影片保留在這台裝置上${p.kept?.size ? `（${mb(p.kept.size)}）` : ''}。` }),
+      h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'drop-video', onclick: async () => { const wasOnly = p.src === 'keptOnly'; const r = await dropVideo(p.session.id); if (r.ok) { p.kept = null; if (wasOnly) { detachVideo(p); p.src = 'none'; renderPanes(); return; } p.src = p.file ? 'file' : 'clip'; } renderPaneStatus(p); } }, '刪除保留的影片')));
     if (p.keepMsg) { el.status.append(h('p', { class: 'err', role: 'alert', text: p.keepMsg })); p.keepMsg = null; }
   }
   /** 使用者重新選了影片：檢查是不是原本那支（規格 9.2）。 */
@@ -588,7 +634,7 @@ function createTennisCompare(ctx0) {
       const s = store().getSession(p.ui.saved.id); if (s.ok) pane.session = s.session;
     }
     const [A, B] = cs.panes;
-    const r = store().savePair({ id: cs.pairId || undefined, profileId: A.session.profileId, a: A.session.id, b: B.session.id, metric: cs.metric, type: cs.type, strokeA: A.stroke?.key ?? null, strokeB: B.stroke?.key ?? null, anchor: cs.anchor, verdict: cs.verdict.code, medA: cs.verdict.mA, medB: cs.verdict.mB });
+    const r = store().savePair({ id: cs.pairId || undefined, profileId: A.session.profileId, a: A.session.id, b: B.session.id, metric: cs.metric, type: cs.type, strokeA: A.stroke?.key ?? null, strokeB: B.stroke?.key ?? null, anchor: cs.anchor, verdict: cs.verdict.code, maybe: !!cs.verdict.maybe, medA: cs.verdict.mA, medB: cs.verdict.mB });
     if (!r.ok) { cs.pairNote = r.reason === 'quota' ? '儲存空間不足，對照組沒有存起來。' : '對照組沒有存起來。'; renderActions(); return; }
     cs.pairId = r.id; cs.pairNote = null;
     if (explicit) {
@@ -759,7 +805,7 @@ function createTennisCompare(ctx0) {
   function openSessions(idA, idB, metric, type) {
     const a = store().getSession(idA), b = store().getSession(idB);
     if (!a.ok || !b.ok) return { ok: false, message: '找不到這筆紀錄。' };
-    const [x, y] = String(a.session.at) <= String(b.session.at) ? [a.session, b.session] : [b.session, a.session];
+    const [x, y] = atMs(a.session.at) <= atMs(b.session.at) ? [a.session, b.session] : [b.session, a.session];
     const c = checkCompat(x, y, { metric, type });
     if (!c.ok) return { ok: false, message: c.message };
     open({ a: x, b: y, metric, type });

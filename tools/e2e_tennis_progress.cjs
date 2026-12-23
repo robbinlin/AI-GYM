@@ -1,6 +1,8 @@
 // 網球「我的進度」與「前後對照」的端對端測試（規格 11.2）：E1–E19，另外檢查第一次儲存、自動儲存、原地更新，
 // 以及規格 9.2 的五種畫面來源（記憶體、保留影片、重新選檔、動作片段、都沒有）與 IndexedDB 不能用的情況。
 // 用法：URL=http://localhost:8765/index.html node tools/e2e_tennis_progress.cjs <輸出前綴> [寬] [高]
+//   URL 可以帶或不帶 index.html、?sport=…（會去掉查詢字串再自己加）；「對外的請求」以 URL 的來源（協定＋主機＋埠）判斷，
+//   所以用 127.0.0.1 或別的埠也可以。
 // 測試影片：有 ffmpeg 時在輸出前綴旁邊產生一支 12 秒的合成測試畫面（不是真人影片）；沒有 ffmpeg 就略過要影片檔的項目。
 // 全程不能有頁面錯誤或主控台錯誤，任何畫面都不能有水平溢出。截圖寫到輸出前綴（請指定版本庫以外的暫存資料夾）。
 const { chromium } = require('playwright');
@@ -8,14 +10,15 @@ const fs = require('fs');
 const { execFileSync } = require('child_process');
 (async () => {
   const [out = '/tmp/tnp', w = '400', hgt = '860'] = process.argv.slice(2);
-  const base = (process.env.URL || 'http://localhost:8765/index.html').replace(/\?.*$/, '');
+  const base = (process.env.URL || 'http://localhost:8765/index.html').replace(/[?#].*$/, '');
+  const origin = new URL(base).origin;
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
   const context = await browser.newContext({ viewport: { width: +w, height: +hgt }, deviceScaleFactor: 1, acceptDownloads: true });
   const page = await context.newPage();
   const errs = [], external = [];
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error' && !/XNNPACK|GL version|gl_context|OpenGL error checking/.test(m.text())) errs.push('console: ' + m.text()); });
-  page.on('request', r => { const u = r.url(); if (!u.startsWith('http://localhost') && !u.startsWith('data:') && !u.startsWith('blob:') && !/fonts\.(googleapis|gstatic)\.com/.test(u)) external.push(u); });
+  page.on('request', r => { const u = r.url(); if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:') && !/fonts\.(googleapis|gstatic)\.com/.test(u)) external.push(u); });
   const results = [];
   const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok, detail }); console.log(ok ? 'PASS' : 'FAIL', name, detail); };
   const overflow = async (label) => { const o = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth); if (o > 0) check(`沒有水平溢出（${label}）`, false, `${o}px`); return o; };
@@ -187,7 +190,12 @@ const { execFileSync } = require('child_process');
   await page.hover('.tl-chart[data-metric="turn"] .tl-key >> nth=1');
   const tipText = await page.textContent('.tl-chart[data-metric="turn"] .tl-tip');
   check('時間線：滑過一點出現提示（中位數、日期、拍數）', await page.isVisible('.tl-chart[data-metric="turn"] .tl-tip') && tipText.includes('中位數') && tipText.includes('有效'), tipText);
+  const tl = await page.$eval('.tl-chart[data-metric="turn"]', (c) => ({ cap: c.querySelector('figcaption').textContent, legend: c.querySelector('.tn-legend')?.textContent || '', svgRole: c.querySelector('svg').getAttribute('role'), goal: c.querySelectorAll('.tl-goal').length, issue: c.querySelectorAll('.tl-ref.tl-issue').length, labels: [...c.querySelectorAll('.tl-goal-label, .tl-issue-label')].map(t => t.textContent), tipLive: c.querySelector('.tl-tip').getAttribute('role') || c.querySelector('.tl-tip').getAttribute('aria-live'), tipHidden: c.querySelector('.tl-tip').getAttribute('aria-hidden'), selLive: c.querySelector('.tl-sel').getAttribute('aria-live'), keys: c.querySelectorAll('svg [role="button"][tabindex="0"]').length }));
+  check('時間線：目標（實線）與問題門檻（虛線）都畫出來並標名稱，標題與圖例寫同樣的兩條線', tl.goal === 1 && tl.issue === 1 && tl.labels.some(t => t.startsWith('目標 60')) && tl.labels.some(t => t.startsWith('問題門檻 35')) && tl.cap.includes('目標 ≥ 60°') && tl.cap.includes('問題門檻 < 35°') && tl.legend.includes('目標') && tl.legend.includes('問題門檻'), JSON.stringify(tl));
+  check('時間線：圖是 role=group（裡面的點與括線是可以 Tab 的按鈕）；滑過的提示不是即時朗讀區，選取區才是', tl.svgRole === 'group' && tl.keys >= 3 && !tl.tipLive && tl.tipHidden === 'true' && tl.selLive === 'polite', JSON.stringify(tl));
   await page.click('.tl-chart[data-metric="turn"] [data-act="table"]');
+  const th = await page.$$eval('.tl-chart[data-metric="turn"] .tl-table thead th', ts => ts.map(t => t.textContent));
+  check('時間線的表格：「未達標（目標）」與「超過問題門檻」兩欄，名稱和圖上的線一樣', th.some(t => t.startsWith('未達標（目標 ≥ 60°')) && th.some(t => t.startsWith('超過問題門檻（< 35°')) && !th.includes('當時超標'), th.join('|'));
   const tableMed = await page.$$eval('.tl-chart[data-metric="turn"] .tl-table tbody tr', rs => rs.map(r => r.children[2].textContent));
   const want = ix.sessions.slice().sort((a, b) => a.at.localeCompare(b.at)).map(s => `${Math.round(s.trend.forehand.turn[0])}°`);
   check('M4 圖與表格的數字一致（表格＝索引裡的 trend）', JSON.stringify(tableMed) === JSON.stringify(want), `${tableMed} vs ${want}`);
@@ -200,6 +208,9 @@ const { execFileSync } = require('child_process');
   check('E3 結論卡寫「進步」', (await page.textContent('#tnc-verdict-label')) === '進步');
   check('E3 兩格都停在量測的那一格、各有數值', pp.length === 2 && pp.every(p => p.k === 0 && /\d/.test(p.value) && p.phase.startsWith('量測的那一格')), JSON.stringify(pp));
   check('9.2 來源 1：記憶體（同一次開啟期間，示範的合成資料）', pp.every(p => p.src === 'memory'), pp.map(p => p.src).join());
+  const card = await page.$eval('#tnc-verdict', (c) => ({ text: c.textContent, legend: c.querySelector('.tn-legend')?.textContent || '', goal: c.querySelectorAll('svg line.ref-goal').length, issue: c.querySelectorAll('svg line.ref-issue').length, tiers: [...c.querySelectorAll('svg rect[data-tier]')].map(r => r.dataset.tier), aria: [...c.querySelectorAll('svg')].map(s => s.getAttribute('aria-label')) }));
+  check('結論卡：圖例寫明三種顏色與兩條線；目標與問題門檻各畫一條', card.legend.includes('達標') && card.legend.includes('未達標') && card.legend.includes('超過問題門檻') && card.legend.includes('目標 ≥ 60°') && card.legend.includes('問題門檻 < 35°') && card.goal === 2 && card.issue === 2, JSON.stringify(card).slice(0, 300));
+  check('結論卡：數字與顏色用同一個定義（未達標＝離目標還有差距；其中超過問題門檻另外算）', /未達標 4／4 拍 → \d／5 拍/.test(card.text) && card.text.includes('其中超過問題門檻') && card.text.includes('「目標」是想達到的值') && card.tiers.length === 9 && card.aria.every(a => a.includes('實線是目標') && a.includes('虛線是問題門檻')), card.text.slice(0, 200));
   await page.screenshot({ path: out + '_compare.png', fullPage: true }); await overflow('前後對照');
   // E4：下一格 3 次、上一格 1 次 → 兩邊各 +2
   const f0 = pp.map(p => p.frame);
@@ -316,9 +327,37 @@ const { execFileSync } = require('child_process');
     await page.click('#tnh-pairs [data-pair]'); await page.waitForSelector('.tnc-pane[data-frame]'); await wait(300);
     pp = await panes();
     check('9.2 來源 2：保留影片（重新整理後）→ 影片＋骨架', pp[0].src === 'kept' && pp[1].src === 'clip', pp.map(p => p.src).join());
+    // 動作片段被清掉、影片還在：不能當成沒有，照樣顯示保留的影片（沒有骨架）
+    await page.evaluate(async () => { const t = window.__motionlab.state.tennisProgress; const id = (await import('./js/app/tennis-compare.js')).getTennisCompare().state.panes[0].session.id; await t.media.deleteClip(id); });
+    await goto(); await page.click('#tn-progress-open'); await page.waitForSelector('#view-tn-history:not([hidden])');
+    await page.click('#tnh-pairs [data-pair]'); await page.waitForSelector('#view-tn-compare:not([hidden])'); await page.waitForSelector('.tnc-src'); await wait(300);
+    const ko = await page.evaluate(() => ({ src: document.querySelector('.tnc-pane[data-side="A"] .tnc-src')?.dataset.src, video: !!document.querySelector('.tnc-pane[data-side="A"] video.tnc-keptonly[controls]') }));
+    check('動作片段沒了、保留影片還在：照樣顯示影片（沒有骨架）', ko.src === 'keptOnly' && ko.video, JSON.stringify(ko));
+    await page.screenshot({ path: out + '_compare_keptonly.png', fullPage: true }); await overflow('只有保留影片');
     await page.click('#view-tn-compare [data-act="drop-video"]'); await wait(300);
     ix = await idx();
     check('刪除保留的影片', !ix.sessions.some(s => s.hasVideo));
+  }
+  // IndexedDB 對帳：索引上的標記和實際不符（例如進度資料壞掉重建）→ 打開「我的進度」時校正，每一列都有刪除按鈕；不屬於任何紀錄的影片另外列出、可以刪
+  {
+    const sid = await page.evaluate(async () => {
+      const t = window.__motionlab.state.tennisProgress, id = t.store.sessionsOf(t.store.index.activeProfile)[0].id;
+      await t.media.putVideo(id, new Blob(['not really a video'], { type: 'video/mp4' }));
+      await t.media.putVideo('zzorphan1', new Blob(['orphan'], { type: 'video/mp4' }));
+      return id;
+    });
+    check('對帳前：索引不知道有影片', !(await idx()).sessions.find(s => s.id === sid).hasVideo);
+    await goto(); await page.click('#tn-progress-open'); await page.waitForSelector('#view-tn-history:not([hidden])');
+    await page.waitForSelector(`.tnh-row[data-id="${sid}"] [data-act="drop-video"]`, { timeout: 5000 }).catch(() => {});
+    check('對帳：IndexedDB 裡有影片的紀錄，索引標記改成「有保留影片」、那一列有刪除按鈕', (await idx()).sessions.find(s => s.id === sid).hasVideo && !!(await page.$(`.tnh-row[data-id="${sid}"] [data-act="drop-video"]`)));
+    await page.waitForSelector('#tnh-orphans [data-act="drop-orphan"]', { timeout: 5000 }).catch(() => {});
+    check('不屬於任何紀錄的影片：列出來、可以各自刪除', !!(await page.$('#tnh-orphans [data-act="drop-orphan"]')) && (await page.textContent('#tnh-orphans')).includes('不屬於任何紀錄'));
+    await page.evaluate(() => document.querySelector('#tnh-orphans').scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: out + '_orphans.png' }); await overflow('不屬於任何紀錄的影片');
+    await page.click('#tnh-orphans [data-act="drop-orphan"]'); await wait(400);
+    check('刪除不屬於任何紀錄的影片', !(await page.$('#tnh-orphans [data-act="drop-orphan"]')) && (await page.evaluate(async () => (await window.__motionlab.state.tennisProgress.media.videoList()).list.length)) === 1);
+    await page.click(`.tnh-row[data-id="${sid}"] [data-act="drop-video"]`); await page.click('[data-confirm="ok"]'); await wait(400);
+    check('對帳後的那一列：刪除保留的影片', !(await idx()).sessions.find(s => s.id === sid).hasVideo && (await page.evaluate(async () => (await window.__motionlab.state.tennisProgress.media.videoList()).list.length)) === 0);
   }
   // 9.2 來源 5：沒有動作片段（兩筆都沒有片段的紀錄）→ 只有數字
   await page.click('#btn-home');

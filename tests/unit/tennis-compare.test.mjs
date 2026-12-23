@@ -195,3 +195,130 @@ test('動作片段：編碼、驗證、還原後和原本的關節點一致（�
   assert.equal(vr.strokes[0].c, m2.c);
   assert.ok(vr.strokes[0].corMetrics.turn > ss.m.turn + 10);
 });
+
+// ---------- 審查後補的 ----------
+import { verdictLabel, VERDICT_NAME, goalText, issueText, SIGMA0, DIR_SURE } from '../../js/sports/tennis/compare.js';
+import { refLines, GOAL_VS_ISSUE } from '../../js/sports/tennis/metrics.js';
+
+test('雜訊門檻用兩邊各自的離散程度：一邊很穩、一邊很亂時，不會被穩的那邊蓋掉（A=[25,30,35]、B=[30,41,90]）', () => {
+  const v = verdict(fake([25, 30, 35]), fake([30, 41, 90]), T);
+  // 以前把兩邊的離差合併取中位數（5），雜訊門檻只有 10°，差距少了 11° 就判「進步」
+  assert.ok(v.code === 'same' || v.maybe, `${v.code} maybe=${v.maybe} M=${v.M}`);
+  assert.equal(v.code, 'same');
+  assert.ok(v.M > 11 && v.M > NOISE_FLOOR.turn, `M ${v.M}`);
+  const sA = Math.max(1.4826 * 5, SIGMA0.turn), sB = Math.max(1.4826 * 11, SIGMA0.turn);
+  assert.ok(Math.abs(v.SE - Math.sqrt(sA * sA / 3 + sB * sB / 3)) < 1e-9);
+});
+
+test('雜訊門檻的 1.5×SE：兩邊每拍差很多時，差距超過底限但沒超過 1.5×SE →「差不多」', () => {
+  const v = verdict(fake([10, 20, 30, 40, 50]), fake([22, 32, 42, 52, 62]), T);
+  assert.ok(v.delta >= NOISE_FLOOR.turn, `delta ${v.delta}`);
+  assert.ok(v.delta < 1.5 * v.SE, `delta ${v.delta} SE ${v.SE}`);
+  assert.equal(v.code, 'same');
+  assert.match(v.why, /比平常大/);
+  // 兩邊都很穩：底限主導
+  const w = verdict(fake([28, 30, 31, 29]), fake([42, 43, 41, 44]), T);
+  assert.equal(w.M, NOISE_FLOOR.turn); assert.equal(w.code, 'better');
+});
+
+test('離目標的差距：越小越好的指標（膝蓋、前傾、引拍時的非持拍手）方向正確；越大越好也一樣', () => {
+  assert.equal(gapOf('knee', 140), 10); assert.equal(gapOf('knee', 120), 0);
+  assert.equal(gapOf('lean', 16), 6); assert.equal(gapOf('lean', 4), 0);
+  assert.equal(gapOf('offPrep', 25), 15); assert.equal(gapOf('offPrep', 0), 0);
+  assert.equal(gapOf('turn', 30), 30); assert.equal(gapOf('turn', 70), 0);
+  assert.equal(gapOf('finish', -12), 12); assert.equal(gapOf('offImpact', 5), 0);
+  // 結論：膝蓋從 150° 彎到 128° 是進步，反過來是退步
+  const K = { metric: 'knee', type: 'forehand' };
+  assert.equal(verdict(fake([150, 152, 148, 151], { key: 'knee' }), fake([128, 126, 129, 127], { key: 'knee' }), K).code, 'better');
+  assert.equal(verdict(fake([138, 140, 139, 141], { key: 'knee' }), fake([152, 150, 153, 151], { key: 'knee' }), K).code, 'worse');
+  const L = { metric: 'lean', type: 'forehand' };
+  assert.equal(verdict(fake([25, 24, 26, 23], { key: 'lean' }), fake([12, 11, 13, 12], { key: 'lean' }), L).code, 'better');
+});
+
+test('拍攝角度：兩邊都小於 60° 而 toward 不同 → 位置不同；兩邊都大於 60° 時 toward 不看', () => {
+  assert.equal(camDiff({ angle: 40, toward: true, right: true }, { angle: 45, toward: false, right: true }).differs, true);
+  assert.equal(camDiff({ angle: 40, toward: true, right: true }, { angle: 45, toward: true, right: true }).differs, false);
+  assert.equal(camDiff({ angle: 70, toward: true, right: true }, { angle: 75, toward: false, right: true }).differs, false);
+  assert.equal(camDiff({ angle: 70, toward: true, right: true }, { angle: 75, toward: true, right: false }).differs, true);
+  assert.equal(camDiff({ angle: 20, toward: true, right: true }, { angle: 25, toward: true, right: false }).differs, false, '兩邊都小於 30° 時 right 不看');
+});
+
+test('任一邊沒有拍攝角度：對角度敏感的指標加「可能」並提醒；其他指標照常', () => {
+  const A = fake([24, 28, 31, 26]), B = fake([58, 63, 55, 61]);
+  delete B.cam;
+  const c = checkCompat(A, B, T);
+  assert.ok(c.ok && c.warnings.some(w => w.code === 'angleUnknown'), JSON.stringify(c.warnings));
+  const v = verdict(A, B, T);
+  assert.equal(v.code, 'better'); assert.equal(v.maybe, true); assert.equal(v.label, '可能進步');
+  const K = { metric: 'knee', type: 'forehand' };
+  const kA = fake([150, 152, 148, 151], { key: 'knee' }), kB = fake([128, 126, 129, 127], { key: 'knee' }); delete kB.cam;
+  assert.equal(verdict(kA, kB, K).maybe, false);
+});
+
+test('範圍型指標從一邊跑到另一邊（太擠 0.50 → 太遠 1.40）：不是「差不多」', () => {
+  const mk = (vals) => { const s = fake(vals, { key: 'space' }); for (const x of s.strokes) x.sp = { conf: 'high' }; return s; };
+  const v = verdict(mk([0.50, 0.49, 0.51, 0.50]), mk([1.40, 1.41, 1.39, 1.40]), { metric: 'space', type: 'forehand' });
+  assert.equal(v.code, 'crossed');
+  assert.notEqual(v.label, VERDICT_NAME.same);
+  assert.match(v.why, /下方.*上方/);
+  // 同一邊、離範圍更遠：退步
+  assert.equal(verdict(mk([0.55, 0.56, 0.54, 0.55]), mk([0.30, 0.31, 0.29, 0.30]), { metric: 'space', type: 'forehand' }).code, 'worse');
+});
+
+test('結論卡的數字：未達標用目標、另外列出超過問題門檻的拍數；兩條線的定義', () => {
+  const v = verdict(fake([24, 28, 40, 50]), fake([58, 63, 55, 61, 66]), T);
+  assert.equal(v.badA, 4); assert.equal(v.issueA, 2); assert.equal(v.badB, 2); assert.equal(v.issueB, 0);
+  assert.match(v.facts, /目標 ≥ 60°/); assert.match(v.facts, /未達標 4／4 拍 → 2／5 拍/); assert.match(v.facts, /問題門檻（< 35°）2 → 0 拍/);
+  assert.equal(goalText('turn'), '≥ 60°'); assert.equal(issueText('turn'), '< 35°');
+  assert.deepEqual(refLines('turn'), { goal: [60], issue: [35], band: null });
+  assert.deepEqual(refLines('space'), { goal: [], issue: [0.57, 1.33], band: [0.65, 1.25] });
+  assert.deepEqual(refLines('xfactor').issue, [], '只供參考的指標沒有問題門檻');
+  assert.ok(GOAL_VS_ISSUE.includes('目標') && GOAL_VS_ISSUE.includes('問題門檻'));
+});
+
+test('結論的文字：「可能」只加在進步與退步前面；過時的結論另外標示', () => {
+  assert.equal(verdictLabel('better', true), '可能進步');
+  assert.equal(verdictLabel('worse', true), '可能退步');
+  assert.equal(verdictLabel('same', true), '差不多');
+  assert.equal(verdictLabel('better', false, true), '進步（拍子改過，結論可能過時）');
+});
+
+test('只有一兩拍時，雜訊門檻不會因為 MAD＝0 而壓到底限（實拍：同一拍重跑，轉肩 32.9° 與 45.3°）', () => {
+  const v = verdict(fake([32.9]), fake([45.3]), T);
+  assert.equal(v.code, 'same', `${v.code} M=${v.M}`);
+  assert.ok(v.M >= 1.5 * Math.SQRT2 * SIGMA0.turn - 1e-9);
+  // 差很多時仍然是「可能進步」
+  assert.equal(verdict(fake([20]), fake([58]), T).label, '可能進步');
+});
+
+test('擊球方向一下朝鏡頭、一下背向（分量的中位數接近 0）：toward 不拿來判斷拍攝位置不同', () => {
+  const a = { angle: 37, toward: true, right: false, tz: 0.6, tx: -0.52 }, b = { angle: 47, toward: false, right: false, tz: -0.04, tx: -0.15 };
+  assert.equal(camDiff(a, b).differs, false);
+  assert.equal(camDiff(a, { ...b, tz: -0.5 }).differs, true);
+  assert.ok(DIR_SURE > 0 && DIR_SURE < 0.5);
+  // 存檔的 cam 有 tz、tx
+  const s = sess(analyzeTennis(makeTennisRaw({ headingDeg: 30, strokes: [fh(), fh()] })));
+  assert.ok(Number.isFinite(s.cam.forehand.tz) && Number.isFinite(s.cam.forehand.tx));
+});
+
+test('拍攝位置以「球員面向」為準（整段影片的平均，比每拍的擊球方向穩定）：相差 25° 以上才算不同', async () => {
+  const { facingOf } = await import('../../js/sports/tennis/session.js');
+  const { FACE_DIFF } = await import('../../js/sports/tennis/compare.js');
+  const f = (h) => facingOf(analyzeTennis(makeTennisRaw({ headingDeg: h, strokes: [fh(), fh()] })).S);
+  const a = f(20), b = f(70), c = f(25);
+  assert.ok(a.r > 0.8);
+  assert.ok(Math.abs(((b.deg - a.deg) + 540) % 360 - 180 - 50) < 2, `${a.deg} → ${b.deg}`);
+  assert.equal(camDiff(null, null, a, b).differs, true); assert.equal(camDiff(null, null, a, b).why, 'face');
+  assert.equal(camDiff(null, null, a, c).differs, false);
+  // 面向一致時，擊球方向的 toward 翻過來（實拍重跑會這樣）也不算位置不同
+  assert.equal(camDiff({ angle: 40, toward: true, right: false }, { angle: 45, toward: false, right: false }, a, a).differs, false);
+  // 跨 ±180° 的角度差
+  assert.equal(camDiff(null, null, { deg: 170, r: 0.8 }, { deg: -170, r: 0.8 }).differs, false);
+  assert.equal(camDiff(null, null, { deg: 150, r: 0.8 }, { deg: -138, r: 0.8 }).deg, 72);
+  // 面向太分散（r 小）時改用擊球方向
+  assert.equal(camDiff({ angle: 40, toward: true, right: false }, { angle: 45, toward: false, right: false }, { deg: 0, r: 0.2 }, { deg: 90, r: 0.9 }).why, 'toward');
+  assert.equal(FACE_DIFF, 25);
+  // 存檔有 face；C7 的 20° 對 70° 用面向判定為不同
+  const s = sess(analyzeTennis(makeTennisRaw({ headingDeg: 30, strokes: [fh(), fh()] })));
+  assert.ok(Number.isFinite(s.face.deg) && s.face.r > 0.8);
+});

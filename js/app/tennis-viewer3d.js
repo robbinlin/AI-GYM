@@ -4,7 +4,7 @@
 import * as THREE from '../../vendor/three/three.module.min.js';
 import { J, sides } from '../sports/tennis/series.js';
 import { METRIC, fmtNum } from '../sports/tennis/metrics.js';
-import { SPACE_GOAL, CLS_NAME } from '../sports/tennis/spacing.js';
+import { SPACE_GOAL, CLS_NAME, CONF_NAME } from '../sports/tennis/spacing.js';
 
 const C = { you: 0xff7a59, fix: 0x5fe3f0, bad: 0xff4d6d, warn: 0xffc857, line: 0x1d3243, grid: 0x16293a };
 const UP = new THREE.Vector3(0, 1, 0);
@@ -279,7 +279,7 @@ export function createTennisViewer(host, res, opts = {}) {
       addLine([tip, new THREE.Vector3(W.x, W.y, W.z)], C.warn, true);
       const bad = s.flags.includes('space');
       const cls = s.sp.cls ? `・${CLS_NAME[s.sp.cls]}${s.sp.near ? '（接近門檻）' : ''}` : '';
-      addTextLabel('space', new THREE.Vector3(W.x, W.y, W.z), `揮拍空間・建議範圍 ${SPACE_GOAL[0]}–${SPACE_GOAL[1]}（暫定）`, `手腕離身體 ${fmtNum('space', s.metrics.space)} 倍軀幹長${cls}`, `前後位置約 ${fmtNum('space', s.sp.frontLo)}～${fmtNum('space', s.sp.frontHi)}（受擊球格影響，僅供參考）`, bad);
+      addTextLabel('space', new THREE.Vector3(W.x, W.y, W.z), `揮拍空間・建議範圍 ${SPACE_GOAL[0]}–${SPACE_GOAL[1]}（暫定）`, `手腕離身體 ${fmtNum('space', s.metrics.space)} 倍軀幹長・信心${CONF_NAME[s.sp.conf] || ''}${s.sp.conf === 'high' ? '' : '（僅供參考）'}${cls}`, `前後位置約 ${fmtNum('space', s.sp.frontLo)}～${fmtNum('space', s.sp.frontHi)}（受擊球格影響，僅供參考）`, bad);
     }
   }
   const toScreen = (p, w, h) => { const q = p.clone().project(camera); return { x: (q.x * 0.5 + 0.5) * w, y: (-q.y * 0.5 + 0.5) * h, behind: q.z > 1 }; };

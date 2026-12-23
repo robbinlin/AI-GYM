@@ -175,7 +175,8 @@ test('H7 CSV：列數＝拍數＋1、有 BOM、以 = 開頭的名稱加單引號
   assert.equal(rows[1][0], `'=HYPERLINK("x")`);
   assert.equal(rows[1][2], `'+正拍, "第一組"`);
   assert.equal(rows[1][3], '多行\n備註, 有"引號"');
-  assert.equal(safeText('-3'), "'-3"); assert.equal(safeText('@x'), "'@x"); assert.equal(safeText('ok'), 'ok');
+  assert.equal(safeText('-3+A1'), "'-3+A1"); assert.equal(safeText('@x'), "'@x"); assert.equal(safeText('ok'), 'ok');
+  assert.equal(safeText('-3'), '-3', '單純的數字不加單引號（數值欄照常可以計算）');
   assert.ok(rows[0].includes('算法版本') && rows[1].includes('tn-2'));
 });
 
@@ -451,7 +452,7 @@ test('M4 時間線：點＝trend 的中位數與百分位（和表格同一份�
   assert.ok(tm.main.includes('turn'));
   const tl = timeline(s.index, p.id, 'forehand', 'turn');
   assert.equal(tl.points.length, 5);
-  tl.points.forEach((q, i) => { const t = s.index.sessions.find(x => x.id === ids[i]).trend.forehand.turn; assert.deepEqual([q.med, q.q1, q.q3, q.n, q.nBad], t); });
+  tl.points.forEach((q, i) => { const t = s.index.sessions.find(x => x.id === ids[i]).trend.forehand.turn; assert.deepEqual([q.med, q.q1, q.q3, q.n, q.nBad, q.nGoal], t); });
   assert.equal(tl.points.filter(q => q.hollow).length, s.index.sessions.filter(x => x.trend.forehand.turn[3] < 3).length);
   assert.equal(tl.points[2].baseline, true);
   assert.deepEqual(tl.pairs.map(x => [x.ia, x.ib, x.verdict]), [[2, 4, 'same']]);
@@ -533,4 +534,196 @@ test('M5 保留影片：上限（4 支、200 MB、90 秒、剩餘空間 1.5 倍�
   assert.equal(l.list.length, 4); assert.equal(l.list.find(v => v.sessionId === 'a').size, 120);
   await m.deleteVideo('b');
   assert.equal((await m.putVideo('e', f(100))).ok, true);
+});
+
+// ---------- 審查後補的 ----------
+import { isoOk, applyImport, progressCsv, validatePair } from '../../js/sports/tennis/history.js';
+import { createMediaStore as mediaStore } from '../../js/app/tennis-storage.js';
+
+test('基準被刪掉之後，只有「新的」紀錄會自動成為基準；改舊紀錄的備註或名稱不會', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile;
+  const old = rec(s, p.id), base = rec(s, p.id); s.saveSession(old); s.saveSession(base);
+  s.setFocus(p.id, { metric: 'turn', type: 'forehand', baseline: base.id });
+  s.deleteSession(base.id);
+  assert.equal(s.index.profiles[0].focus.baseline, null);
+  assert.equal(s.updateSessionMeta(old.id, { note: '補一句備註' }).ok, true);
+  assert.equal(s.updateSessionMeta(old.id, { label: '改個名' }).ok, true);
+  assert.equal(s.saveSession({ ...s.getSession(old.id).session }).ok, true, '原地更新（例如改拍型）');
+  assert.equal(s.index.profiles[0].focus.baseline, null, '舊紀錄不會悄悄變成基準');
+  const fresh = rec(s, p.id); s.saveSession(fresh);
+  assert.equal(s.index.profiles[0].focus.baseline, fresh.id);
+});
+
+test('對照組存下「可能」；紀錄的拍子改過之後，存起來的結論跟著重算；另一筆讀不出來時標成過時', () => {
+  const fs = fakeStorage(), s = createProgressStore({ storage: fs, now });
+  const p = s.addProfile('我').profile;
+  const fhs = (turns) => analyzeTennis(makeTennisRaw({ headingDeg: 30, strokes: turns.map(turn => fh({ turn })) }));
+  const mk = (res) => sessionFromResult(res, { id: s.newId(), profileId: p.id, at: new Date(now()).toISOString(), label: 'x', source: { name: 'x.mp4', fps: 30 } });
+  const A = mk(fhs([24, 28, 31, 26])), B = mk(fhs([58, 63]));
+  s.saveSession(A); s.saveSession(B);
+  const pr = s.savePair({ profileId: p.id, a: A.id, b: B.id, metric: 'turn', type: 'forehand', strokeA: null, strokeB: null, anchor: 'metric', verdict: 'better', maybe: true, medA: 27, medB: 60 });
+  assert.equal(pr.ok, true);
+  assert.equal(s.index.pairs[0].maybe, true, '「可能」要存下來');
+  assert.equal(validatePair({ ...s.index.pairs[0] }).pair.maybe, true);
+  // 把之後那筆的兩拍改成別的拍型（像使用者在逐拍數據表改拍型）：轉肩量不到 → 重算成「無法判定」
+  const edited = s.getSession(B.id).session;
+  edited.strokes = edited.strokes.map(x => ({ ...x, type: 'backhand1' })); edited.updatedAt = new Date(now()).toISOString();
+  assert.equal(s.saveSession(edited).ok, true);
+  assert.equal(s.index.pairs[0].verdict, 'unknown');
+  assert.equal(s.index.pairs[0].maybe, false);
+  assert.equal(s.index.pairs[0].stale, false);
+  // 改之前那筆、但之後那筆的內容讀不出來：不能重算，標成過時
+  fs.raw.setItem(SESSION_KEY(B.id), '{broken');
+  assert.equal(s.updateSessionMeta(A.id, { note: 'x' }).ok, true);
+  assert.equal(s.index.pairs[0].stale, true);
+});
+
+test('IndexedDB 的標記和實際內容對帳：索引壞掉重建後，保留的影片找得回來；不屬於任何紀錄的影片另外列出', () => {
+  const fs = fakeStorage(), s = createProgressStore({ storage: fs, now });
+  const p = s.addProfile('我').profile;
+  const a = rec(s, p.id), b = rec(s, p.id); s.saveSession(a); s.saveSession(b);
+  s.setFlags(a.id, { hasClip: true, hasVideo: true });
+  fs.raw.setItem(INDEX_KEY, '{broken');
+  const s2 = createProgressStore({ storage: fs, now });
+  assert.equal(s2.index.sessions.length, 2, '內容還在的紀錄被找回來');
+  assert.ok(s2.index.sessions.every(x => !x.hasVideo && !x.hasClip), '重建的索引不知道 IndexedDB 裡有什麼');
+  const r = s2.syncMediaFlags([a.id, 'gone1'], [a.id, 'gone2']);
+  assert.equal(r.ok, true); assert.equal(r.changed, true);
+  const sa = s2.index.sessions.find(x => x.id === a.id);
+  assert.ok(sa.hasClip && sa.hasVideo, '有保留影片的那一列又有刪除按鈕');
+  assert.deepEqual(r.orphanVideos, ['gone2']); assert.deepEqual(r.orphanClips, ['gone1']);
+  // 反過來：索引說有、實際沒有（刪影片失敗、瀏覽器清掉了）→ 改成沒有
+  const r2 = s2.syncMediaFlags([], []);
+  assert.equal(r2.changed, true); assert.ok(!s2.index.sessions.find(x => x.id === a.id).hasVideo);
+  assert.equal(s2.syncMediaFlags([], []).changed, false, '一致時不寫入');
+});
+
+test('時間必須是嚴格的 ISO-8601；算法版本要是 tn-<數字>；拍次不能是負的', () => {
+  assert.equal(isoOk('=HYPERLINK("a") 2020'), false, 'Date.parse 會接受這個，嚴格格式不收');
+  assert.equal(isoOk('2020'), false); assert.equal(isoOk('Mon, 01 Jan 2020 00:00:00 GMT'), false);
+  assert.equal(isoOk('2026-12-01T10:00:00.000Z'), true); assert.equal(isoOk('2026-12-01T10:00+08:00'), true);
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile, r = rec(s, p.id);
+  assert.equal(validateSession({ ...r, at: '=HYPERLINK("a") 2020' }).ok, false);
+  assert.equal(validateSession({ ...r, algo: '=cmd|"/c calc"!A0' }).ok, false);
+  assert.equal(validateSession({ ...r, algo: 'tn-3' }).ok, true);
+  assert.equal(validateSession({ ...r, strokes: r.strokes.map((x, k) => (k ? x : { ...x, i: -1 })) }).ok, false);
+  assert.equal(validateSession({ ...r, strokes: r.strokes.map((x, k) => (k ? x : { ...x, i: 1.5 })) }).ok, false);
+});
+
+test('CSV：每一格都防公式（名稱、備註、時間、算法版本、拍型…），單純的數字不改', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('@SUM(A1)').profile;
+  const r = rec(s, p.id, { label: '\tTAB', note: '\rCR' });
+  s.saveSession(r);
+  const sess = s.getSession(r.id).session;
+  // 直接給一筆繞過驗證的紀錄（模擬未來的欄位或程式錯誤），所有文字格都要被擋
+  const evil = { ...sess, at: '=HYPERLINK("http://x")', algo: '+cmd', strokes: sess.strokes.map(x => ({ ...x, type: 'forehand', flags: [] })) };
+  const csv = progressCsv(s.index, [evil], {});
+  const cells = csv.slice(1).split('\r\n').slice(1).flatMap(line => line.split('","').map(c => c.replace(/^"|"$/g, '')));
+  for (const c of cells) assert.ok(!/^[=+\-@\t\r]/.test(c) || /^-?\d+(\.\d+)?$/.test(c), `沒被擋：${JSON.stringify(c)}`);
+  assert.ok(cells.includes(`'@SUM(A1)`) && cells.includes(`'=HYPERLINK(""http://x"")`) && cells.includes(`'+cmd`) && cells.includes(`'\rCR`));
+  assert.ok(cells.some(c => /^-\d/.test(c)) || cells.some(c => /^\d/.test(c)), '數值欄照常');
+});
+
+test('匯入：trend 一律從逐拍數字重算；中位數是 null 的 trend 不收', () => {
+  const a = createProgressStore({ storage: fakeStorage(), now });
+  const p = a.addProfile('我').profile; a.saveSession(rec(a, p.id));
+  const out = a.exportJSON({});
+  const real = out.sessions[0].trend;
+  out.sessions[0].trend = { forehand: { turn: [999, 999, 999, 3, 0] } };
+  const b = createProgressStore({ storage: fakeStorage(), now });
+  const plan = b.previewImport(JSON.stringify(out));
+  assert.equal(b.importPlan(plan.plan, {}).ok, true);
+  assert.deepEqual(b.index.sessions[0].trend, real, '時間線用的是重算的數字，不是檔案裡寫的');
+  // 索引裡的 trend：中位數 null、拍數 0、超標數比拍數多 → 那一格丟掉
+  const idx = JSON.parse(JSON.stringify(b.index));
+  idx.sessions[0].trend = { forehand: { turn: [null, 1, 2, 3, 0], knee: [130, 120, 140, 0, 0], lean: [5, 4, 6, 2, 3], finish: [5, 4, 6, 3, 1, 1] } };
+  const v = validateIndex(idx);
+  assert.deepEqual(Object.keys(v.index.sessions[0].trend.forehand), ['finish']);
+});
+
+test('驗證只收認得的鍵：不認得的指標、拍型、__proto__ 都丟掉', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile, r = rec(s, p.id);
+  const st0 = JSON.parse(JSON.stringify(r.strokes[0]));
+  const evil = JSON.parse(JSON.stringify(r));
+  evil.strokes[0] = { ...st0, m: JSON.parse('{"__proto__":{"polluted":1},"turn":30,"bogus":5}'), f: JSON.parse('{"turn":-3,"zzz":1}') };
+  evil.cam = JSON.parse('{"forehand":{"angle":30,"toward":false,"right":true},"martian":{"angle":1}}');
+  evil.trend = JSON.parse('{"forehand":{"turn":[30,28,32,3,0],"bogus":[1,1,1,1,0]},"martian":{"turn":[1,1,1,1,0]}}');
+  const v = validateSession(evil);
+  assert.equal(v.ok, true);
+  const m = v.session.strokes[0].m;
+  assert.deepEqual(Object.keys(m), ['turn']); assert.equal(Object.getPrototypeOf(m), Object.prototype); assert.equal({}.polluted, undefined);
+  assert.deepEqual(Object.keys(v.session.strokes[0].f), ['turn']);
+  assert.deepEqual(Object.keys(v.session.cam), ['forehand']);
+  assert.deepEqual(Object.keys(v.session.trend), ['forehand']); assert.deepEqual(Object.keys(v.session.trend.forehand), ['turn']);
+});
+
+test('每筆紀錄的逐拍資料最多 60 拍：多的設 truncated，trend 仍用全部的拍子算；超過 60 拍的存檔不收', () => {
+  const many = { ...RES, strokes: Array.from({ length: 70 }, (_, i) => ({ ...RES.strokes[i % 3], index: i, key: 1000 + i })) };
+  const r = sessionFromResult(many, { id: 'big1', profileId: 'P1', at: '2026-12-01T10:00:00.000Z', label: 'x' });
+  assert.equal(r.strokes.length, LIMITS.strokes); assert.equal(r.truncated, true); assert.equal(r.n, 70);
+  const nFh = many.strokes.filter(x => x.type === 'forehand').length;
+  assert.equal(r.trend.forehand.turn[3], nFh, 'trend 的拍數是全部 70 拍裡的正拍');
+  assert.equal(validateSession(r).ok, true);
+  assert.equal(validateSession({ ...r, strokes: [...r.strokes, r.strokes[0]] }).ok, false);
+});
+
+test('匯入後會超過上限：整批不匯入、回報差多少、不改動現有資料；用量檢查算進索引變大的部分', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const pid = s.addProfile('我').profile.id;
+  const idx = JSON.parse(JSON.stringify(s.index));
+  idx.sessions = Array.from({ length: 299 }, (_, i) => ({ id: 'x' + i, profileId: pid, at: '2026-01-01T00:00:00.000Z', n: 1, types: {}, trend: {} }));
+  const plan = { profiles: [], sessions: [rec(s, pid), rec(s, pid)], pairs: [], conflicts: [] };
+  const r = applyImport(idx, plan, {});
+  assert.equal(r.ok, false); assert.equal(r.reason, 'limit'); assert.deepEqual(r.over, { profiles: 0, sessions: 1 });
+  // 用量：剩下的空間放得下內容、但放不下索引變大的部分 → 拒絕
+  const fs = fakeStorage(), t = createProgressStore({ storage: fs, now });
+  const p2 = t.addProfile('我').profile.id;
+  const src = createProgressStore({ storage: fakeStorage(), now });
+  const sp = src.addProfile('我').profile;
+  for (let i = 0; i < 15; i++) src.saveSession(rec(src, sp.id));
+  const text = JSON.stringify(src.exportJSON({}));
+  const pl = t.previewImport(text).plan;
+  const content = pl.sessions.reduce((a, x) => a + JSON.stringify(x).length + SESSION_KEY(x.id).length, 0);
+  const grow = JSON.stringify(applyImport(t.index, pl, {}).index).length - JSON.stringify(t.index).length;
+  assert.ok(grow > 3000, `索引會變大 ${grow}`);
+  fs.raw.setItem(PREFIX + 'pad', 'x'.repeat(LIMITS.bytes - t.usage().bytes - content - Math.round(grow / 2) - (PREFIX + 'pad').length));
+  const before = fs.raw.getItem(INDEX_KEY);
+  const res = t.importPlan(pl, {});
+  assert.equal(res.ok, false); assert.equal(res.reason, 'limit'); assert.equal(res.what, 'bytes');
+  assert.equal(fs.raw.getItem(INDEX_KEY), before);
+  assert.ok(p2);
+});
+
+test('先後順序比的是實際時間，不是字串（時區寫法不同時）', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile;
+  const early = rec(s, p.id, { at: '2026-12-01T10:00:00+08:00' });   // = 02:00Z
+  const late = rec(s, p.id, { at: '2026-12-01T05:00:00.000Z' });
+  s.saveSession(late); s.saveSession(early);
+  assert.deepEqual(s.sessionsOf(p.id).map(x => x.id), [late.id, early.id], '新到舊');
+  assert.deepEqual(oldestDeletable(s.index, 1), [early.id]);
+  const tl = timeline(s.index, p.id, 'forehand', 'turn');
+  assert.deepEqual(tl.points.map(q => q.id), [early.id, late.id]);
+});
+
+/** 會被擋住的假 IndexedDB：open 只發 onblocked；deleteDatabase 也只發 onblocked。 */
+const blockedIDB = () => ({
+  open() { const req = {}; queueMicrotask(() => req.onblocked?.()); return req; },
+  deleteDatabase() { const req = {}; queueMicrotask(() => req.onblocked?.()); return req; },
+});
+test('IndexedDB 被另一個分頁擋住：open 與刪除資料庫都會在時間內回報 blocked，不會一直等', async () => {
+  const m = mediaStore({ indexedDB: blockedIDB(), storage: null, blockedMs: 20, openMs: 2000 });
+  const t0 = Date.now();
+  const r = await m.getClip('x');
+  assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: 'blocked' });
+  const d = await m.deleteAll();
+  assert.deepEqual(d, { ok: false, reason: 'blocked' });
+  assert.ok(Date.now() - t0 < 1500);
+  // 正常的資料庫：刪除成功
+  const okIDB = { ...fakeIDB(), deleteDatabase() { const req = {}; queueMicrotask(() => req.onsuccess?.()); return req; } };
+  assert.deepEqual(await mediaStore({ indexedDB: okIDB, storage: null }).deleteAll(), { ok: true });
 });

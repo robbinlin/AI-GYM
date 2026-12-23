@@ -56,6 +56,49 @@ export function excess(key, v) {
   if (m.dir === 'range') return v < m.lo ? m.lo - v : v > m.hi ? v - m.hi : Math.min(v - m.lo, m.hi - v);
   return Math.abs(v - m.limit);
 }
+/**
+ * 兩種界線（介面上一律這樣分）：
+ * - 目標：想達到的地方（取自目標文字），用來算「離目標的差距」與「未達標」；
+ * - 問題門檻：超過才算「問題」、結果頁才會出問題卡的界線，比目標寬（METRIC.limit；範圍型是建議範圍加上緩衝帶）。
+ * 轉肩 ≥ 60°、膝蓋 ≤ 130°（115–130° 的上緣）、前傾 ≤ 10°、收拍高過肩膀（≥ 0 cm）、非持拍手收在胸前（≥ 0 cm）、引拍時肩下 10 cm 內（≤ 10 cm）。
+ */
+export const GOAL = { turn: 60, knee: 130, lean: 10, finish: 0, offImpact: 0, offPrep: 10, xfactor: 30 };
+export const GOAL_VS_ISSUE = '「目標」是想達到的值；「問題門檻」比目標寬，超過才算問題（結果頁的問題卡用這條線）。';
+/** 離目標的差距（規格 8.3.1）。0＝達標。範圍型：離建議範圍最近那一端的距離。 */
+export function gapOf(key, v) {
+  const m = METRIC[key];
+  if (v == null || !Number.isFinite(v) || !m) return null;
+  if (m.dir === 'range') return Math.max(0, m.goalLo - v, v - m.goalHi);
+  const goal = GOAL[key] ?? m.goal;
+  if (m.dir === 'min') return Math.max(0, goal - v);
+  if (m.dir === 'max') return Math.max(0, v - goal);
+  return 0;
+}
+/** 範圍型指標落在建議範圍的哪一邊：-1 下方、0 範圍內、1 上方。其他指標回傳 0。 */
+export const bandSide = (key, v) => { const m = METRIC[key]; if (!m || m.dir !== 'range' || v == null) return 0; return v < m.goalLo ? -1 : v > m.goalHi ? 1 : 0; };
+/** 目標的文字：例如「≥ 60°」。 */
+export function goalText(key) {
+  const m = METRIC[key];
+  if (m.dir === 'range') return `${m.goalLo}–${m.goalHi}（暫定）`;
+  if (m.dir === 'none') return m.target;
+  const g = GOAL[key] ?? m.goal;
+  return `${m.dir === 'min' ? '≥' : '≤'} ${fmtValue(key, g)}`;
+}
+/** 問題門檻的文字：例如「< 35°」。只描述、不判斷的指標回傳 null。 */
+export function issueText(key) {
+  const m = METRIC[key];
+  if (!m || m.refOnly || m.dir === 'none') return null;
+  if (m.dir === 'range') return `< ${m.lo} 或 > ${m.hi}`;
+  return `${m.dir === 'min' ? '<' : '>'} ${fmtValue(key, m.limit)}`;
+}
+/** 圖上要畫的線：goal＝目標（實線）、issue＝問題門檻（虛線）、band＝建議範圍（淡色帶，範圍型才有）。 */
+export function refLines(key) {
+  const m = METRIC[key];
+  if (!m) return { goal: [], issue: [], band: null };
+  if (m.dir === 'range') return { goal: [], issue: m.refOnly ? [] : [m.lo, m.hi], band: [m.goalLo, m.goalHi] };
+  if (m.dir === 'none') return { goal: [], issue: [], band: null };
+  return { goal: [GOAL[key] ?? m.goal], issue: m.refOnly || m.limit == null ? [] : [m.limit], band: null };
+}
 /** 門檻線（橫條圖的虛線）：一般指標一條，範圍型兩條。 */
 export const thresholds = (key) => { const m = METRIC[key]; return m.dir === 'range' ? [m.lo, m.hi] : m.limit != null ? [m.limit] : []; };
 

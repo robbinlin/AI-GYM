@@ -1,8 +1,8 @@
 // 網球分析的整合：逐格偵測結果 → 揮拍、指標、診斷、矯正版。
 import { buildSeries, sides, J } from './series.js';
 import { findStrokes, hitDirection, classify, TYPE_NAME } from './strokes.js';
-import { strokeMetrics, flagsOf, METRICS, METRIC, applies, fmtNum } from './metrics.js';
-import { computeSpacing, trunkLength, spaceFlag, SPACING_MODE, CONF_NAME } from './spacing.js';
+import { strokeMetrics, flagsOf, METRICS, METRIC, applies, fmtNum, forward } from './metrics.js';
+import { computeSpacing, trunkLength, depthScaleOf, spaceFlag, SPACING_MODE, CONF_NAME } from './spacing.js';
 import { diagnose, summaryLines } from './diagnose.js';
 import { makeCorrected, CORRECTABLE } from './correct.js';
 
@@ -30,6 +30,7 @@ export function analyzeTennis(raw, opts = {}) {
   const at = (i) => S.world[Math.max(0, Math.min(S.n - 1, i))];
   const speed = hand === 'R' ? found.speedR : found.speedL;
   const T = trunkLength(S);
+  const depth = spacingMode !== 'off' ? depthScaleOf(S) : { k: null, spread: 0 };
   const skip = new Set(opts.skip || []);
   const base = found.strokes.filter(s => !skip.has(s.c)).map(s => ({ ...s, manual: false }));
   for (const f of opts.add || []) {
@@ -47,7 +48,7 @@ export function analyzeTennis(raw, opts = {}) {
     const partial = c - 25 < 0 || c + 20 > S.n - 1;
     let sp = null;
     if (spacingMode !== 'off') {
-      sp = computeSpacing(S, c, { hand, type, T, sourceFps: raw.fps, height: raw.height, partial, mode: spacingMode });
+      sp = computeSpacing(S, c, { hand, type, T, sourceFps: raw.fps, height: raw.height, partial, mode: spacingMode, kz: depth.k });
       metrics.space = applies('space', type) ? sp.space : null;
     } else delete mf.space;
     const flags = flagsOf(metrics);
@@ -65,6 +66,7 @@ export function analyzeTennis(raw, opts = {}) {
   });
   const diag = diagnose(strokes);
   // 拍攝角度：擊球方向大致朝向或背向鏡頭時，是從正面或背後拍的
+  const facing = facingOf(S);
   let view = 'unknown';
   if (strokes.length) {
     const z = strokes.reduce((a, s) => a + Math.abs(s.dir[2]), 0) / strokes.length;
@@ -73,10 +75,21 @@ export function analyzeTennis(raw, opts = {}) {
   return {
     ok: strokes.length > 0, reason: strokes.length ? null : 'no_stroke',
     S, at, hand, handAuto: found.handAuto, handGuess: found.handGuess, strokes, diag,
-    summary: summaryLines(strokes, diag), view, quality, speed, algo: ALGO, T, spacingMode,
+    summary: summaryLines(strokes, diag), view, facing, quality, speed, algo: ALGO, T, spacingMode, depthScale: depth.k,
   };
 }
 
+/**
+ * 球員整段影片大致面向哪裡（相對鏡頭，水平面上的角度，度）：每一格「鼻子減肩中點」的水平方向取單位向量平均。
+ * r：平均向量的長度（1＝一直面向同一個方向；越小越分散）。拍攝位置比較用（規格 8.2 的補充）：
+ * 實拍同一支影片分析 3 次，差異在 1° 以內；兩個機位（正後方、側後方）差約 70°。擊球方向每拍差很多，比它穩定得多。
+ */
+export function facingOf(S) {
+  let x = 0, z = 0, n = 0;
+  for (let i = 0; i < S.n; i++) { if (S.gap && S.gap[i]) continue; const f = forward(S.world[i]); x += f[0]; z += f[2]; n++; }
+  if (!n) return null;
+  return { deg: Math.round(Math.atan2(x, z) * 180 / Math.PI * 10) / 10, r: Math.round(Math.hypot(x, z) / n * 100) / 100 };
+}
 /** 這個結果要顯示哪些指標（揮拍空間在 off 模式不顯示）。 */
 export const metricsFor = (res) => METRICS.filter(m => !m.spacing || (res && res.spacingMode && res.spacingMode !== 'off'));
 
@@ -88,11 +101,16 @@ export function spaceCell(s) {
 }
 export const spaceConfText = (s) => (!s.sp || !applies('space', s.type) ? '不適用' : CONF_NAME[s.sp.conf]);
 
+/**
+ * CSV 儲存格的防呆：以 = + - @、Tab、CR 開頭的文字前面加一個單引號，避免試算表把它當公式執行。
+ * 單純的數字（例如 −12.3 寫成 -12.3）不改，數值欄才能照常計算。
+ */
+export const csvSafe = (v) => { const s = String(v ?? ''); return /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s) ? `'${s}` : s; };
 /** 逐拍數據轉成 CSV 文字。 */
 export function tennisCsv(res) {
   const ms = metricsFor(res), hasSpace = ms.some(m => m.spacing);
   const head = ['拍', '時間(秒)', '拍型', ...ms.map(m => `${m.short || m.name}(${m.unit})`), ...(hasSpace ? ['揮拍空間信心'] : []), '超標項目'];
   const rows = res.strokes.map(s => [s.index + 1, s.time.toFixed(2), s.typeName, ...ms.map(m => (m.spacing ? spaceCell(s) : s.metrics[m.key] == null ? '不適用' : s.metrics[m.key].toFixed(1))), ...(hasSpace ? [spaceConfText(s)] : []), s.flags.map(k => METRIC[k].name).join('／')]);
-  return [head, ...rows].map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  return [head, ...rows].map(r => r.map(x => `"${csvSafe(x).replace(/"/g, '""')}"`).join(',')).join('\r\n');
 }
 export { METRICS, applies, TYPE_NAME, sides, J, fmtNum };

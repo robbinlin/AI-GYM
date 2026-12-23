@@ -2,7 +2,7 @@
 import { analyzeTennis, tennisCsv, PHASES, phaseAt, TYPE_NAME, metricsFor, spaceCell, spaceConfText } from '../sports/tennis/session.js';
 import { demoTennisRaw } from '../sports/tennis/demo.js';
 import { METRIC, shMid, forward, trunkLean, kneeAngles, fmtValue, fmtNum, unitLabel, thresholds, applies } from '../sports/tennis/metrics.js';
-import { SPACE_REASON, CONF_NAME, CLS_NAME, SPACE_GOAL, spaceCm } from '../sports/tennis/spacing.js';
+import { SPACE_REASON, SPACE_CAP, CONF_NAME, CLS_NAME, SPACE_GOAL, spaceCm } from '../sports/tennis/spacing.js';
 import { shoulderHeading } from '../sports/tennis/strokes.js';
 import { sides } from '../sports/tennis/series.js';
 import { sub, dot, wrapDeg } from '../sports/tennis/vec.js';
@@ -259,7 +259,8 @@ export function createTennis(ctx) {
     }
     const cm = spaceCm(s.metrics.space, st.res.T);
     const bad = s.flags.includes('space');
-    const tail = [cm != null ? `約 ${Math.round(cm)} cm` : null, `信心${CONF_NAME[sp.conf]}`, sp.cls ? CLS_NAME[sp.cls] + (sp.near ? '・接近門檻' : '') : null].filter(Boolean);
+    const caps = (sp.caps || []).map(k => SPACE_CAP[k]).filter(Boolean);
+    const tail = [cm != null ? `約 ${Math.round(cm)} cm` : null, `信心${CONF_NAME[sp.conf]}${sp.conf === 'mid' ? '（僅供參考）' : ''}`, ...caps, sp.cls ? CLS_NAME[sp.cls] + (sp.near ? '・接近門檻' : '') : null].filter(Boolean);
     return h('li', { class: bad ? 'bad' : 'ref', 'data-k': 'space' }, h('span', {}, m.name, h('small', { text: `${tail.join('・')}・建議範圍 ${m.target}` })), h('span', { class: 'val', text: `${fmtNum('space', s.metrics.space)} 倍軀幹長` }));
   }
   function miniBars(issue) {

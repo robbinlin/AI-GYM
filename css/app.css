@@ -1010,7 +1010,7 @@ label.btn.disabled { opacity: 0.45; pointer-events: none; }
 .tl-axis { font: 400 10.5px var(--font-mono); fill: var(--muted); }
 .tl-ref { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .tl-ref-label, .tl-focus-label { font: 400 10.5px var(--font-body); fill: var(--muted); }
-.tl-band { fill: var(--text); opacity: 0.06; }
+.tl-band { fill: var(--good); opacity: 0.12; }
 .tl-focus { fill: var(--text); opacity: 0.05; }
 .tl-focus.same { opacity: 0.09; }
 .tl-break { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; }
@@ -1032,3 +1032,21 @@ label.btn.disabled { opacity: 0.45; pointer-events: none; }
 .tl-tip b { font-size: 14px; }
 .tl-sel p { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .tl-table { font-size: 12.5px; }
+/* 目標與問題門檻的圖例（結論卡、時間線共用） */
+.tn-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.tn-legend > span { white-space: nowrap; }
+.tn-legend i { display: inline-block; vertical-align: middle; margin-right: 5px; }
+.tn-legend .sw { width: 11px; height: 11px; border-radius: 2px; }
+.tn-legend .sw.ok { background: var(--good); }
+.tn-legend .sw.short { background: var(--warn); }
+.tn-legend .sw.bad { background: var(--bad); }
+.tn-legend .sw.band { background: rgba(123,224,168,0.25); border: 1px solid rgba(123,224,168,0.5); }
+.tn-legend .ln { width: 20px; height: 0; border-top: 2px solid var(--good); }
+.tn-legend .ln.ln-issue { border-top: 2px dashed var(--bad); }
+.tl-goal { stroke: var(--good); stroke-width: 1.5; }
+.tl-ref.tl-issue { stroke: var(--bad); }
+.tl-goal-label { font: 400 10.5px var(--font-body); fill: var(--good); }
+.tl-issue-label { font: 400 10.5px var(--font-body); fill: var(--bad); }
+.tnc-keptonly { width: 100%; height: 100%; display: block; object-fit: contain; background: #05090D; }
+.tnh-orphans { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.tnh-orphans li { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }

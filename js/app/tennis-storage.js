@@ -4,8 +4,9 @@
 // 原則：寫入失敗時記憶體裡的資料保留、儲存的資料不會只寫一半（先寫內容、再寫索引；寫索引失敗就把剛寫的內容還原）。
 import {
   PROGRESS_V, LIMITS, emptyIndex, validateIndex, validateSession, migrateIndex, MIGRATIONS, summarize, newId, cleanName,
-  removeSessionFrom, removeProfileFrom, oldestDeletable, exportObject, progressCsv, planImport, applyImport, isId, validatePair, FOCUS_METRICS, TYPES,
+  removeSessionFrom, removeProfileFrom, oldestDeletable, exportObject, progressCsv, planImport, applyImport, isId, validatePair, FOCUS_METRICS, TYPES, byAt, atMs,
 } from '../sports/tennis/history.js';
+import { verdict } from '../sports/tennis/compare.js';
 
 export const PREFIX = 'motionlab.tennis.progress.';
 export const INDEX_KEY = PREFIX + 'index';
@@ -206,6 +207,21 @@ export function createProgressStore(opts = {}) {
   }
 
   // ---------- 紀錄 ----------
+  /**
+   * 對照組的結論跟著紀錄更新（使用者改了拍型、擊球格、移除或補拍之後，存起來的結論就過時了）。
+   * idx：草稿索引；changed：剛改過的那一筆（完整紀錄）。重算不了（另一筆讀不出來）就標成過時（stale）。
+   */
+  function refreshPairs(idx, changed) {
+    for (const p of idx.pairs) {
+      if (p.a !== changed.id && p.b !== changed.id) continue;
+      const other = p.a === changed.id ? p.b : p.a;
+      const o = getSession(other);
+      if (!o.ok) { p.stale = true; continue; }
+      const [A, B] = p.a === changed.id ? [changed, o.session] : [o.session, changed];
+      const v = verdict(A, B, { metric: p.metric, type: p.type });
+      Object.assign(p, { verdict: v.code, maybe: !!v.maybe, medA: v.mA, medB: v.mB, stale: false, uA: A.updatedAt || A.at, uB: B.updatedAt || B.at });
+    }
+  }
   /** 存一筆（新的或原地更新）。session 是完整紀錄（history.sessionFromResult 產生）。 */
   function saveSession(session, extra = {}) {
     const g = guard(); if (g) return g;
@@ -217,13 +233,15 @@ export function createProgressStore(opts = {}) {
     const exists = idx.sessions.some(x => x.id === s.id);
     if (!exists && idx.sessions.length >= LIMITS.sessions) return { ok: false, reason: 'limit', what: 'sessions' };
     const text = JSON.stringify(s);
-    if (bytesAfter([[SESSION_KEY(s.id), text]]) + 400 > LIMITS.bytes) return { ok: false, reason: 'limit', what: 'bytes' };
     const old = idx.sessions.find(x => x.id === s.id);
     const sum = summarize(s, { hasClip: extra.hasClip ?? old?.hasClip, hasVideo: extra.hasVideo ?? old?.hasVideo });
     idx.sessions = idx.sessions.filter(x => x.id !== s.id).concat([sum]);
-    // 練習重點的基準被刪掉之後，下一筆有這個拍型的紀錄自動成為基準（規格 4.6）
+    // 練習重點的基準被刪掉之後，下一筆「新的」、有這個拍型的紀錄自動成為基準（規格 4.6）。改舊紀錄的名稱或備註不算。
     const prof = idx.profiles.find(p => p.id === s.profileId);
-    if (prof?.focus && !prof.focus.baseline && !s.demo && (s.types?.[prof.focus.type] || 0) > 0) prof.focus = { ...prof.focus, baseline: s.id };
+    if (!exists && prof?.focus && !prof.focus.baseline && !s.demo && (s.types?.[prof.focus.type] || 0) > 0) prof.focus = { ...prof.focus, baseline: s.id };
+    if (exists) refreshPairs(idx, s);
+    // 用量要算進索引變大的部分
+    if (bytesAfter([[SESSION_KEY(s.id), text], [INDEX_KEY, JSON.stringify(idx)]]) > LIMITS.bytes) return { ok: false, reason: 'limit', what: 'bytes' };
     const res = commit(idx, [[SESSION_KEY(s.id), text]]);
     if (res.ok) st.bad.delete(s.id);
     return res.ok ? { ok: true, id: s.id, created: !exists } : res;
@@ -257,11 +275,10 @@ export function createProgressStore(opts = {}) {
     const r = commit(idx, [], ids.map(SESSION_KEY));
     return r.ok ? { ok: true, deleted: ids.length, ids } : r;
   }
-  /** 刪除這台裝置上所有網球進度資料（localStorage 的相關鍵＋整個 IndexedDB 資料庫）。 */
+  /** 刪除這台裝置上所有網球進度紀錄（localStorage 的相關鍵）。IndexedDB 的動作片段與影片由 media.deleteAll() 刪（要等結果）。 */
   function deleteAll() {
     if (st.readonly) return { ok: false, reason: 'readonly' };
     for (const k of keys()) if (k.startsWith(PREFIX)) { try { ls.removeItem(k); } catch { /* 盡力 */ } }
-    try { globalThis.indexedDB?.deleteDatabase(DB_NAME); } catch { /* 沒有資料庫也沒關係 */ }
     st.index = emptyIndex(); st.bad = new Set(); st.broken = null;
     emit();
     return { ok: true };
@@ -302,6 +319,8 @@ export function createProgressStore(opts = {}) {
     if (!sa || !sb || sa.profileId !== p.profileId || sb.profileId !== p.profileId) return { ok: false, reason: 'missing' };
     const old = idx.pairs.find(x => x.id === p.id || (x.a === p.a && x.b === p.b && x.metric === p.metric && x.type === p.type));
     if (old) p.id = old.id;
+    // 記下兩筆紀錄當時的版本：之後紀錄改過，就知道這個結論是舊的
+    p.uA = sa.updatedAt || sa.at; p.uB = sb.updatedAt || sb.at; p.stale = false;
     idx.pairs = idx.pairs.filter(x => x.id !== p.id).concat([p]);
     const c = commit(idx);
     return c.ok ? { ok: true, id: p.id, created: !old } : c;
@@ -311,6 +330,21 @@ export function createProgressStore(opts = {}) {
     const idx = structuredClone(freshIndex());
     idx.pairs = idx.pairs.filter(x => x.id !== id);
     return commit(idx);
+  }
+  /**
+   * 用 IndexedDB 實際的內容校正索引上的標記（有動作片段、有保留影片）：索引壞掉重建、刪除影片失敗之後，標記會和實際不符。
+   * clipIds、videoIds：IndexedDB 裡有的 sessionId。回傳 { ok, changed, orphanClips, orphanVideos }（不屬於任何紀錄的片段與影片）。
+   */
+  function syncMediaFlags(clipIds, videoIds) {
+    const cs = new Set(clipIds), vs = new Set(videoIds);
+    const have = new Set(st.index.sessions.map(x => x.id));
+    const orphanClips = [...cs].filter(id => !have.has(id)), orphanVideos = [...vs].filter(id => !have.has(id));
+    const diff = st.index.sessions.some(x => x.hasClip !== cs.has(x.id) || x.hasVideo !== vs.has(x.id));
+    if (!diff || st.readonly) return { ok: true, changed: false, orphanClips, orphanVideos };
+    const idx = structuredClone(freshIndex());
+    for (const x of idx.sessions) { x.hasClip = cs.has(x.id); x.hasVideo = vs.has(x.id); }
+    const r = commit(idx);
+    return { ...r, changed: r.ok, orphanClips, orphanVideos };
   }
   /** 改索引摘要上的標記（有動作片段、有保留影片）。 */
   function setFlags(id, flags) {
@@ -326,7 +360,7 @@ export function createProgressStore(opts = {}) {
   function allSessions(filter = () => true) {
     const out = [];
     for (const s of st.index.sessions) { if (!filter(s)) continue; const r = getSession(s.id); if (r.ok) out.push(r.session); }
-    return out.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    return out.sort(byAt);
   }
   function exportJSON(o = {}) {
     return exportObject(st.index, allSessions(s => o.profileId == null || s.profileId === o.profileId), { ...o, now: now() });
@@ -341,7 +375,7 @@ export function createProgressStore(opts = {}) {
     const r = applyImport(structuredClone(freshIndex()), plan, choices);
     if (!r.ok) return r;
     const writes = r.sessions.map(s => [SESSION_KEY(s.id), JSON.stringify(s)]);
-    const after = bytesAfter(writes) + 2000;
+    const after = bytesAfter([...writes, [INDEX_KEY, JSON.stringify(r.index)]]);   // 索引變大的部分也算
     if (after > LIMITS.bytes) return { ok: false, reason: 'limit', what: 'bytes', over: { bytes: after - LIMITS.bytes } };
     const c = commit(r.index, writes);
     return c.ok ? { ok: true, added: r.added } : c;
@@ -362,9 +396,9 @@ export function createProgressStore(opts = {}) {
     isBad: (id) => st.bad.has(id),
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     activeProfile: () => st.index.profiles.find(p => p.id === st.index.activeProfile) || null,
-    sessionsOf: (pid) => st.index.sessions.filter(s => s.profileId === pid).sort((a, b) => String(b.at).localeCompare(String(a.at))),
+    sessionsOf: (pid) => st.index.sessions.filter(s => s.profileId === pid).sort((a, b) => atMs(b.at) - atMs(a.at)),
     addProfile, renameProfile, deleteProfile, setActive, setAutoSave, updateProfile,
-    saveSession, getSession, updateSessionMeta, deleteSession, deleteOldest, deleteAll, setFocus, endFocus, savePair, deletePair, setFlags,
+    saveSession, getSession, updateSessionMeta, deleteSession, deleteOldest, deleteAll, setFocus, endFocus, savePair, deletePair, setFlags, syncMediaFlags,
     exportJSON, exportCSV, previewImport, importPlan, newId: () => newId(now(), rnd),
     brokenText: () => st.broken?.text ?? null,
   };
@@ -382,12 +416,17 @@ export function createMediaStore(opts = {}) {
   const idb = opts.indexedDB === undefined ? globalThis.indexedDB : opts.indexedDB;
   const storageApi = opts.storage === undefined ? globalThis.navigator?.storage : opts.storage;
   let dbp = null, lastError = null;
+  const BLOCK_MS = opts.blockedMs ?? 3000, OPEN_MS = opts.openMs ?? 15000;
   function open() {
     if (!idb) return Promise.resolve(null);
     if (dbp) return dbp;
     dbp = new Promise((resolve) => {
-      let req;
-      try { req = idb.open(DB_NAME, DB_VERSION); } catch (e) { lastError = e; resolve(null); return; }
+      let req, settled = false;
+      const finish = (db) => { if (settled) { try { db?.close(); } catch { /* 晚到的連線直接關掉 */ } return; } settled = true; clearTimeout(t1); clearTimeout(t2); resolve(db); };
+      // 被另一個分頁的舊版本連線擋住、或一直沒有回應：不要讓呼叫端一直等
+      let t1 = 0;
+      const t2 = setTimeout(() => { lastError = new Error('timeout'); finish(null); }, OPEN_MS);
+      try { req = idb.open(DB_NAME, DB_VERSION); } catch (e) { lastError = e; finish(null); return; }
       req.onupgradeneeded = () => {
         const db = req.result;
         for (const name of ['clips', 'videos']) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'sessionId' });
@@ -396,17 +435,17 @@ export function createMediaStore(opts = {}) {
         const db = req.result;
         // 「刪除所有資料」會刪整個資料庫：先關掉自己的連線，刪除才不會被擋住
         db.onversionchange = () => { try { db.close(); } catch { /* 已關閉 */ } dbp = null; };
-        resolve(db);
+        finish(db);
       };
-      req.onerror = () => { lastError = req.error; resolve(null); };
-      req.onblocked = () => { lastError = new Error('blocked'); };
+      req.onerror = () => { lastError = req.error; finish(null); };
+      req.onblocked = () => { lastError = new Error('blocked'); clearTimeout(t1); t1 = setTimeout(() => finish(null), BLOCK_MS); };
     }).then((db) => { if (!db) dbp = null; return db; });
     return dbp;
   }
   /** 跑一個交易。fn(store) 回傳 request（或不回傳）。結果：{ ok, value } 或 { ok:false, reason }。 */
   async function run(name, mode, fn) {
     const db = await open();
-    if (!db) return { ok: false, reason: 'unavailable' };
+    if (!db) return { ok: false, reason: lastError?.message === 'blocked' ? 'blocked' : 'unavailable' };
     return new Promise((resolve) => {
       let t, req, value;
       try {
@@ -419,9 +458,11 @@ export function createMediaStore(opts = {}) {
       t.onabort = () => { const e = t.error || req?.error; resolve({ ok: false, reason: idbQuota(e) ? 'quota' : 'error', error: e }); };
     });
   }
-  const put = (name, rec) => run(name, 'readwrite', (s) => s.put(rec));
+  // version：每次寫入或刪除都加一（呼叫端用來確認「讀清單的期間沒有人改過」，避免拿舊清單去校正標記）
+  let version = 0;
+  const put = (name, rec) => { version++; return run(name, 'readwrite', (s) => s.put(rec)).finally(() => { version++; }); };
   const get = (name, id) => run(name, 'readonly', (s) => s.get(id));
-  const del = (name, id) => run(name, 'readwrite', (s) => s.delete(id));
+  const del = (name, id) => { version++; return run(name, 'readwrite', (s) => s.delete(id)).finally(() => { version++; }); };
   const all = (name) => run(name, 'readonly', (s) => s.getAll());
 
   /** 各片段的 { sessionId, savedAt, strokes }（不含座標）。 */
@@ -471,8 +512,27 @@ export function createMediaStore(opts = {}) {
     const a = await del('clips', sessionId), b = await del('videos', sessionId);
     return { ok: a.ok && b.ok, reason: a.reason || b.reason };
   }
+  /**
+   * 刪掉整個 motionlab-tennis 資料庫（「刪除所有資料」用）。先關掉自己的連線。
+   * 回傳 { ok } 或 { ok:false, reason: 'blocked'（另一個分頁還開著）｜'error'｜'unavailable' }；被擋住時等 blockedMs 毫秒就回報。
+   */
+  async function deleteAll() {
+    if (!idb) return { ok: false, reason: 'unavailable' };
+    try { const db = await dbp; db?.close(); } catch { /* 已關閉 */ }
+    dbp = null;
+    return new Promise((resolve) => {
+      let done = false, t = 0, t2 = 0;
+      const finish = (r) => { if (done) return; done = true; clearTimeout(t); clearTimeout(t2); resolve(r); };
+      let req;
+      try { req = idb.deleteDatabase(DB_NAME); } catch (e) { finish({ ok: false, reason: 'error', error: e }); return; }
+      req.onsuccess = () => finish({ ok: true });
+      req.onerror = () => finish({ ok: false, reason: 'error', error: req.error });
+      req.onblocked = () => { t = setTimeout(() => finish({ ok: false, reason: 'blocked' }), BLOCK_MS); };
+      t2 = setTimeout(() => finish({ ok: false, reason: 'error', error: new Error('timeout') }), OPEN_MS);
+    });
+  }
   return {
-    open, available: async () => !!(await open()), get lastError() { return lastError; },
+    open, available: async () => !!(await open()), get lastError() { return lastError; }, get version() { return version; }, deleteAll,
     putClip, getClip: (id) => get('clips', id), deleteClip: (id) => del('clips', id), clipList,
     putVideo, getVideo: (id) => get('videos', id), deleteVideo: (id) => del('videos', id), videoList,
     deleteFor,
