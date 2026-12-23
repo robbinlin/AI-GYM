@@ -22,6 +22,7 @@ const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other
 
 const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), jumprec: $('#view-jumprec'), result: $('#view-result'), jump: $('#view-jump'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb'), bmsetup: $('#view-bm-setup'), bmtag: $('#view-bm-tag'), bmanalysis: $('#view-bm-analysis'), bmreplay: $('#view-bm-replay') };
 views.bmauto = $('#view-bm-auto');   // 羽球自動分析影片
+views.tnhistory = $('#view-tn-history');   // 網球：我的進度
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false, jumpView: null };
 
 function show(name) {
@@ -89,6 +90,7 @@ function applySport() {
   // 羽球不是「分析影片」：右上角的按鈕改叫「回首頁」，其他運動維持原來的字
   const hb = $('#btn-home'); hb.dataset.label ??= hb.textContent; hb.textContent = state.sport === 'badminton' ? '回首頁' : hb.dataset.label;
   if (state.sport === 'badminton') { $('#model-box').hidden = true; loadBadminton().then(b => b.renderHome(), (e) => { console.error(e); homeError(BM_LOAD_FAIL); }); }
+  if (state.sport === 'tennis') loadTennisProgress().then(p => p.renderHome(), (e) => console.error(e));
   applyExercise();
   homeError('');
 }
@@ -97,6 +99,12 @@ async function loadTennis() {
   if (tennis) return tennis;
   tennisLoading ??= import('./tennis-main.js').then((m) => { tennis = m.createTennis({ show, setStatus, setProgress, homeError, workCanvas, fmtEta, getDownloads: () => hostDownloads }); state.tennis = tennis.state; return tennis; });
   return tennisLoading;
+}
+// 網球「我的進度」：首頁的卡片要用，所以和網球分析模組分開載入（不需要 3D 與姿勢模型）
+let tennisProgressLoading = null;
+function loadTennisProgress() {
+  tennisProgressLoading ??= import('./tennis-history.js').then((m) => { const p = m.getTennisProgress({ show, getDownloads: () => hostDownloads }); state.tennisProgress = p; return p; });
+  return tennisProgressLoading;
 }
 async function loadVolleyball() {
   if (volleyball) return volleyball;
@@ -850,6 +858,6 @@ applyExercise();
 refreshModelBox('');
 
 // 測試用入口
-window.__motionlab = { state, get live() { return liveView; }, get jumpRec() { return jumpRec; } };
+window.__motionlab = { state, get live() { return liveView; }, get jumpRec() { return jumpRec; }, loadTennis, loadTennisProgress };
 let hostDownloads = null;
 try { window.claude?.use?.('downloads').then((d) => { hostDownloads = d; }, () => {}); } catch { /* 不在平台內 */ }

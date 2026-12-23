@@ -76,7 +76,15 @@ function poseLocal(t, P, kind) {
     const imp = P.offImpact ? [-0.10, -0.20, 0.20] : [-0.36, -0.26, -0.30];
     offKeys = [[-36, [0.02, -0.25, 0.30]], [-24, prep], [-8, prep], [0, imp], [8, imp], [20, [-0.2, -0.3, 0.1]], [34, [0.02, -0.25, 0.30]]];
   }
-  const hk = catmull(hitKeys, t), ok = catmull(offKeys, t);
+  let hk = catmull(hitKeys, t);
+  const ok = catmull(offKeys, t);
+  // 指定擊球格的手腕位置（揮拍空間的測試用）：把設計擊球格前後一段路徑平滑地平移過去，擊球格剛好落在指定位置
+  if (P.contactSide != null || P.contactFront != null || P.contactUp != null) {
+    // 擊球前後 6 格整段平移（速度不變，擊球格與揮拍方向不變），再往外平滑地接回原本的路徑
+    const base = catmull(hitKeys, 0), w = smoothstep(-15, -6, t) * (1 - smoothstep(5, 13, t));
+    const want = [P.contactSide ?? base[0], P.contactUp ?? base[1], P.contactFront ?? base[2]];
+    hk = hk.map((v, k) => v + (want[k] - base[k]) * w);
+  }
   let wrR = add(shC, L3(hk[0], hk[1], hk[2])), wrL = add(shC, L3(ok[0], ok[1], ok[2]));
   const armR = twoBone(shR, wrR, DIM.upper, DIM.fore, add(mul(UP, -1), mul(Rs, 0.5)));
   if (kind === 'backhand2') { const w = smoothstep(-26, -18, t) * (1 - smoothstep(4, 9, t)); wrL = lerp(wrL, add(armR.end, [0, 0.09, 0]), w); }
@@ -102,7 +110,12 @@ function mirror(p) {
 
 /**
  * 產生一段合成影片的偵測結果（和真實分析同樣的 raw 格式）。
- * spec：{ strokes: [{ kind, ...參數 }], hand, gap（兩拍間隔格數）, headingDeg（球網方向，0＝畫面右方，90＝遠離鏡頭）, fps, noise }
+ * spec：{ strokes: [{ kind, ...參數 }], hand, gap（兩拍間隔格數）, headingDeg（球網方向，0＝畫面右方，90＝遠離鏡頭）, fps, noise,
+ *         depthScale（世界座標的深度相對髖中點乘上這個倍數，模擬單一鏡頭的深度誤差；不影響畫面座標）,
+ *         pxScale（畫面上 1 公尺幾個像素，預設 330）,
+ *         hide: [{ joints: [編號…], from, to（格，含）, v（可見度） }] }
+ * 每一拍可以多給 contactSide、contactFront、contactUp：擊球格持拍手腕相對肩中點的橫向（往持拍手那一側為正）、前方（往球網）、高度（公尺）。
+ * 這些參數都沒給時，輸出和以前完全一樣。
  */
 export function makeTennisRaw(spec = {}) {
   const strokes = spec.strokes || [{ kind: 'forehand', ...GOOD }];
@@ -110,7 +123,7 @@ export function makeTennisRaw(spec = {}) {
   const n = lead + (strokes.length - 1) * gap + tail + 1;
   const centers = strokes.map((_, k) => lead + k * gap);
   const head = spec.headingDeg ?? 0;
-  const W = 720, H = 1280, scale = 330;
+  const W = 720, H = 1280, scale = spec.pxScale ?? 330, ds = spec.depthScale ?? 1;
   let seed = spec.seed || 7;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296 - 0.5; };
   const frames = [];
@@ -123,11 +136,36 @@ export function makeTennisRaw(spec = {}) {
     p = p.map(v => rotY(v, [0, 0, 0], head - 90));
     const hc = [(p[23][0] + p[24][0]) / 2, (p[23][1] + p[24][1]) / 2, (p[23][2] + p[24][2]) / 2];
     const nz = spec.noise || 0;
-    const world = p.map(v => [v[0] - hc[0] + rnd() * nz, -(v[1] - hc[1]) + rnd() * nz, -(v[2] - hc[2]) + rnd() * nz]);
+    const world = p.map(v => [v[0] - hc[0] + rnd() * nz, -(v[1] - hc[1]) + rnd() * nz, -(v[2] - hc[2]) * ds + rnd() * nz]);
     const lm = p.map(v => [W / 2 + v[0] * scale, H * 0.78 - v[1] * scale, -v[2], 1]);
+    for (const hd of spec.hide || []) if (i >= hd.from && i <= hd.to) for (const j of hd.joints) lm[j][3] = hd.v ?? 0;
     frames.push({ t: i / fps, tv: i / fps, lm, world });
   }
   return { sport: 'tennis', source: 'demo', demo: true, width: W, height: H, fps, frames, centers, timing: { model: 'demo', delegate: '—', msPerFrame: 0 }, settings: { hand: spec.hand || 'R' } };
+}
+
+/**
+ * 揮拍空間的答案（測試用）：同樣的 spec，無雜訊的姿勢在每一拍的設計擊球格，
+ * 以真正的球網方向為準，持拍手腕離軀幹中心的橫向距離與前後位置（除以軀幹長）。
+ * 回傳 [{ side, front, T }]，每拍一個。手臂伸不到時合成器會把手腕夾住，所以答案要從這裡拿，不要從參數換算。
+ */
+export function spacingTruth(spec = {}) {
+  const strokes = spec.strokes || [{ kind: 'forehand', ...GOOD }];
+  return strokes.map((st) => {
+    const P = { ...GOOD, ...st }, kind = st.kind || 'forehand';
+    const pose = (t) => { const p = poseLocal(t, P, kind); return spec.hand === 'L' ? mirror(p) : p; };
+    const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+    const Ts = [];
+    for (let t = -36; t <= 34; t++) { const p = pose(t); Ts.push(len(sub(mid(p[11], p[12]), mid(p[23], p[24])))); }
+    Ts.sort((a, b) => a - b);
+    const T = Ts[Math.floor(Ts.length / 2)];
+    const p = pose(0), wr = spec.hand === 'L' ? 15 : 16;
+    const C = mid(mid(p[11], p[12]), mid(p[23], p[24]));
+    const d = [p[wr][0] - C[0], 0, p[wr][2] - C[2]];
+    const f = [0, 0, -1];                       // 本地座標裡球網在 −z
+    const l = [f[2], 0, -f[0]];
+    return { side: Math.abs(dot(d, l)) / T, front: dot(d, f) / T, T };
+  });
 }
 
 /** 首頁「看示範」用的一段：5 拍正拍，其中幾拍刻意加入問題。 */

@@ -35,7 +35,7 @@
       <h1 data-sport="tennis" hidden>用手機拍一段網球，<wbr>看<em>自己的動作</em>和<em>矯正版</em>疊在一起</h1>
       <h1 data-sport="volleyball" hidden>用固定機位拍一段排球，<wbr>看整個回合的<em>3D 重播</em>和<em>數據</em></h1>
       <h1 data-sport="badminton" hidden>邊看比賽邊標記，<wbr>每一拍點三下，自動算出<em>戰術統計</em>和<em>3D 重播</em></h1>
-      <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。</p>
+      <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。<span data-sport="tennis" hidden>進度紀錄也只存在這台裝置上。</span></p>
       <div class="actions">
         <label class="btn primary" for="file-input" data-sport-hide="badminton">選擇或拍攝影片</label>
         <input type="file" id="file-input" accept="video/*" class="visually-hidden">
@@ -172,11 +172,17 @@
       </div>
     </form>
 
+    <section class="card" id="tn-progress-card" data-sport="tennis" hidden>
+      <div class="card-head"><h2>我的進度</h2><span class="sub" id="tn-progress-sub"></span></div>
+      <div id="tn-progress-body"></div>
+    </section>
+
     <details class="card guide" data-sport="tennis" hidden>
       <summary><h2>怎麼拍，結果才準</h2></summary>
       <ol>
         <li><b>全身入鏡。</b>從頭到腳、揮拍時的球拍都要在畫面裡，不要被切掉。</li>
         <li><b>從側面或斜後方拍。</b>正面或正後方也能分析，但轉肩這類數字的誤差比較大。</li>
+        <li><b>要看揮拍空間，請從正後方拍</b>（鏡頭在球員身後、對著球網），鏡頭大約在胸口到頭頂的高度。側面拍量不到這一項。看哪一項就怎麼拍。</li>
         <li><b>連續打 3 球以上。</b>同一個問題至少出現 2 拍，才會列為主要問題。</li>
         <li><b>畫面裡盡量只有一個人。</b>有其他人時，開始前可以在畫面上點選要分析的球員。</li>
         <li><b>手機固定、長度 10–40 秒。</b>影片越長分析越久；一格大約 0.05–0.2 秒，依手機而定。</li>
@@ -239,6 +245,7 @@
         <li><b>自動找出每一拍</b>：正拍、單手／雙手反拍、發球，以及擊球的那一格。</li>
         <li><b>3D 人形對照</b>：你的動作和「矯正版」疊在一起播，出問題的部位會變紅。</li>
         <li><b>擊球瞬間定格</b>：自動畫出上身前傾、膝蓋角度和手的位置。</li>
+        <li><b>揮拍空間</b>：擊球時持拍手腕離身體多遠（以軀幹長為單位）。從正後方拍才量得到；這一版只顯示數字和建議範圍，不判斷太擠或太遠。</li>
         <li><b>逐拍數據與練習</b>：重複出現的問題附上改法和可以在球場做的練習。</li>
       </ul>
       <p class="fine">用單一鏡頭估計 3D，角度誤差約 5–10°，適合找方向，不能取代教練。矯正版是依規則從你自己的動作修改出來的示意，不是真人示範。判定的門檻是暫定值，尚未以實驗資料驗證。</p>
@@ -566,6 +573,7 @@
   <!-- 網球結果 -->
   <section id="view-tennis" class="view" hidden>
     <div id="tn-notices"></div>
+    <div id="tn-save" class="tn-save" role="status" hidden></div>
     <header class="tn-head">
       <p class="eyebrow" id="tn-eyebrow"></p>
       <h1>網球動作 <em>3D 分析</em></h1>
@@ -637,6 +645,8 @@
       <div class="actions">
         <button type="button" class="btn" id="tn-csv">下載 CSV</button>
         <button type="button" class="btn" id="tn-csv-show">顯示 CSV 文字</button>
+        <button type="button" class="btn" id="tn-save-btn" hidden>存到我的進度</button>
+        <button type="button" class="btn ghost" id="tn-history-btn">看進度</button>
       </div>
       <textarea id="tn-csv-text" class="mono" rows="7" readonly hidden aria-label="CSV 內容"></textarea>
     </div>
@@ -656,6 +666,27 @@
       <dl class="kv" id="tn-kv"></dl>
       <div class="prose" id="tn-method"></div>
     </details>
+  </section>
+  <!-- 網球：我的進度 -->
+  <section id="view-tn-history" class="view" hidden>
+    <header class="tn-head">
+      <p class="eyebrow"><span>MOTION LAB</span><b>網球</b><span>只存在這台裝置上</span></p>
+      <h1>我的<em>進度</em></h1>
+      <div class="actions"><button type="button" class="btn small" id="tnh-back" hidden>回到結果</button></div>
+    </header>
+    <div id="tnh-notices" role="status"></div>
+    <section class="card" id="tnh-profile-card">
+      <div class="card-head"><h2>球員</h2><span class="sub" id="tnh-profile-sub"></span></div>
+      <div id="tnh-profile"></div>
+    </section>
+    <section class="card" id="tnh-list-card">
+      <div class="card-head"><h2>紀錄</h2><span class="sub" id="tnh-list-sub"></span></div>
+      <div id="tnh-list"></div>
+    </section>
+    <section class="card" id="tnh-data-card">
+      <div class="card-head"><h2>資料管理</h2><span class="sub" id="tnh-usage"></span></div>
+      <div id="tnh-data"></div>
+    </section>
   </section>
   <!-- 排球：選片段、校正、分析 -->
   <section id="view-vb-setup" class="view" hidden>

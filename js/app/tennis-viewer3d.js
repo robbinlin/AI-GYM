@@ -3,7 +3,8 @@
 // 單一鏡頭推出來的 3D 有誤差，球拍位置是用前臂與手掌方向推估的。
 import * as THREE from '../../vendor/three/three.module.min.js';
 import { J, sides } from '../sports/tennis/series.js';
-import { METRIC } from '../sports/tennis/metrics.js';
+import { METRIC, fmtNum } from '../sports/tennis/metrics.js';
+import { SPACE_GOAL, CLS_NAME } from '../sports/tennis/spacing.js';
 
 const C = { you: 0xff7a59, fix: 0x5fe3f0, bad: 0xff4d6d, warn: 0xffc857, line: 0x1d3243, grid: 0x16293a };
 const UP = new THREE.Vector3(0, 1, 0);
@@ -201,7 +202,7 @@ export function createTennisViewer(host, res) {
     m.position.copy(p); m.userData.billboard = true; annot3d.add(m); return m;
   }
   const V = (p) => new THREE.Vector3(p[0], p[1], p[2]);
-  const fmtV = (key, v) => (v == null ? '—' : `${Math.round(v)}${METRIC[key].unit === '°' ? '°' : ' cm'}`);
+  const fmtV = (key, v) => (v == null ? '—' : METRIC[key].digits ? `${fmtNum(key, v)} ${METRIC[key].unit}` : `${Math.round(v)}${METRIC[key].unit === '°' ? '°' : ' cm'}`);
   function clearAnnot() {
     for (const o of [...annot3d.children]) { annot3d.remove(o); o.geometry?.dispose(); o.material?.dispose(); }
     for (const l of labels) l.el.remove();
@@ -216,6 +217,18 @@ export function createTennisViewer(host, res) {
     const val = document.createElement('span'); val.className = 'v'; val.textContent = bad && s.fix.includes(key) ? `${fmtV(key, v)} → ${fmtV(key, cv)}` : fmtV(key, v);
     el.append(t, val); overlay.append(el);
     labels.push({ el, anchor, key });
+  }
+  /** 自己寫內容的標註框（揮拍空間用）。 */
+  function addTextLabel(key, anchor, title, value, sub, bad) {
+    const el = document.createElement('div');
+    el.className = 'tv-label ' + (bad ? 'bad' : 'ok');
+    for (const [cls, txt] of [['k', title], ['v', value], ['k', sub]]) { if (!txt) continue; const e = document.createElement('span'); e.className = cls; e.textContent = txt; el.append(e); }
+    overlay.append(el);
+    labels.push({ el, anchor, key });
+  }
+  function addQuad(a, b, c, d, color, op) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([a, b, c, a, c, d].flatMap(p => [p.x, p.y, p.z]), 3));
+    annot3d.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false })));
   }
   /** 建立這一拍的標註（以擊球格的姿勢為準）。 */
   function buildAnnot() {
@@ -248,6 +261,23 @@ export function createTennisViewer(host, res) {
     if (s.fix.includes('finish')) { const p = V(poseAt(s.cor, c + 10)[hit.wr]); s.rings.push({ ring: addRing(p, C.fix), joint: hit.wr, line: addLine([p, V(P[hit.wr])], C.fix, true), p }); addLabel('finish', p, s); }
     else if (s.metrics.finish != null && !s.flags.includes('finish')) addLabel('finish', V(P[hit.wr]), s);
     if (s.metrics.offImpact != null) addLabel('offImpact', V(P[off.wr]), s);
+    // 揮拍空間：地面上從軀幹中心到手腕的橫向線段、建議範圍的色帶
+    if (s.sp && s.metrics.space != null && Number.isFinite(res.T)) {
+      const T = res.T, f = s.sp.dir, C0 = mid(P, 11, 12).add(mid(P, 23, 24)).multiplyScalar(0.5), W = V(P[hit.wr]);
+      const F = new THREE.Vector3(f[0], 0, f[2]).normalize(), L = new THREE.Vector3(f[2], 0, -f[0]).normalize();
+      const dx = W.x - C0.x, dz = W.z - C0.z, side = dx * L.x + dz * L.z, along = dx * F.x + dz * F.z;
+      if (side < 0) L.multiplyScalar(-1);
+      const y0 = 0.006, base = new THREE.Vector3(C0.x, y0, C0.z).addScaledVector(F, along);
+      const at = (k, w) => base.clone().addScaledVector(L, k * T).addScaledVector(F, w);
+      addQuad(at(SPACE_GOAL[0], -0.14), at(SPACE_GOAL[1], -0.14), at(SPACE_GOAL[1], 0.14), at(SPACE_GOAL[0], 0.14), C.fix, 0.3);
+      addLine([at(SPACE_GOAL[0], -0.14), at(SPACE_GOAL[0], 0.14)], C.fix, false); addLine([at(SPACE_GOAL[1], -0.14), at(SPACE_GOAL[1], 0.14)], C.fix, false);
+      const tip = base.clone().addScaledVector(L, Math.abs(side));
+      addLine([base, tip], C.warn, false);
+      addLine([tip, new THREE.Vector3(W.x, W.y, W.z)], C.warn, true);
+      const bad = s.flags.includes('space');
+      const cls = s.sp.cls ? `・${CLS_NAME[s.sp.cls]}${s.sp.near ? '（接近門檻）' : ''}` : '';
+      addTextLabel('space', new THREE.Vector3(W.x, W.y, W.z), `揮拍空間・建議範圍 ${SPACE_GOAL[0]}–${SPACE_GOAL[1]}（暫定）`, `手腕離身體 ${fmtNum('space', s.metrics.space)} 倍軀幹長${cls}`, `前後位置約 ${fmtNum('space', s.sp.frontLo)}～${fmtNum('space', s.sp.frontHi)}（受擊球格影響，僅供參考）`, bad);
+    }
   }
   const toScreen = (p, w, h) => { const q = p.clone().project(camera); return { x: (q.x * 0.5 + 0.5) * w, y: (-q.y * 0.5 + 0.5) * h, behind: q.z > 1 }; };
   /** 把標註框排在人形的左右兩欄，互相不重疊，並避開畫面角落的面板。 */

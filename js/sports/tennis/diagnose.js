@@ -1,8 +1,10 @@
 // 診斷：同一個問題至少出現在 2 拍才列為主要問題；只出現 1 拍的列為參考。
-import { METRIC, applies } from './metrics.js';
+import { METRIC, applies, fmtValue, excess } from './metrics.js';
 import { TYPE_NAME } from './strokes.js';
 
-// 依「對球的影響」排的先後順序
+// 依「對球的影響」排的先後順序。
+// 每個問題預設看同名的指標（metric＝key）、用指標本身的超標條件（METRIC[metric].bad）；
+// 也可以指定 metric（幾個問題共用一個指標）、bad（自己的判定條件）、use（哪些拍子計入，例如只算信心高的）、worse（排序：越前面越嚴重）。
 export const ISSUES = [
   { key: 'turn', title: '引拍時沒有轉身', part: 'torso',
     why: '肩膀沒有轉開，揮拍只能靠手臂出力，球速和穩定度都會受限，也比較容易來不及。',
@@ -30,11 +32,11 @@ export const ISSUES = [
     drill: '餵球練習時，每一球先用非持拍手指球，再揮拍，做 2 組 10 球。' },
 ];
 const ISSUE = Object.fromEntries(ISSUES.map(i => [i.key, i]));
+const fmt = (mk, v) => { const m = METRIC[mk]; return m.digits ? fmtValue(mk, v) : `${Math.round(v)}${m.unit === '°' ? '°' : ' ' + m.unit}`; };
 const GOOD_TEXT = {
   turn: '引拍有轉開肩膀', knee: '引拍時有彎膝蓄力', lean: '擊球時上身保持直立', finish: '收拍有帶到肩膀以上',
   offImpact: '擊球時非持拍手收在胸前', offPrep: '引拍時非持拍手有抬起來指球',
 };
-const fmt = (v, unit) => `${Math.round(v)}${unit === '°' ? '°' : ' ' + unit}`;
 
 /**
  * strokes：[{ type, metrics, flags }]
@@ -44,17 +46,19 @@ const fmt = (v, unit) => `${Math.round(v)}${unit === '°' ? '°' : ' ' + unit}`;
 export function diagnose(strokes) {
   const main = [], minor = [], good = [];
   for (const def of ISSUES) {
-    const m = METRIC[def.key];
-    const rows = strokes.map((s, i) => ({ i, v: s.metrics[def.key], on: applies(def.key, s.type) && s.metrics[def.key] != null })).filter(r => r.on);
+    const mk = def.metric || def.key, m = METRIC[mk];
+    const isBad = def.bad || m.bad;
+    const rows = strokes.map((s, i) => ({ i, v: s.metrics[mk], on: applies(mk, s.type) && s.metrics[mk] != null && (!def.use || def.use(s)) })).filter(r => r.on);
     if (!rows.length) continue;
-    const hit = rows.filter(r => m.bad(r.v));
-    if (!hit.length) { if (rows.length >= 2 || strokes.length === 1) good.push({ key: def.key, text: GOOD_TEXT[def.key], n: rows.length }); continue; }
+    const hit = rows.filter(r => isBad(r.v));
+    if (!hit.length) { if (GOOD_TEXT[def.key] && (rows.length >= 2 || strokes.length === 1)) good.push({ key: def.key, text: GOOD_TEXT[def.key], n: rows.length }); continue; }
     // 示範球：超標最多的那一拍
-    const worstRow = hit.slice().sort((a, b) => (m.dir === 'min' ? a.v - b.v : b.v - a.v))[0];
-    const list = hit.map(r => `第 ${r.i + 1} 拍 ${fmt(r.v, m.unit)}`).join('、');
+    const worse = def.worse || ((a, b) => (m.dir === 'min' ? a - b : m.dir === 'range' ? excess(mk, b) - excess(mk, a) : b - a));
+    const worstRow = hit.slice().sort((a, b) => worse(a.v, b.v))[0];
+    const list = hit.map(r => `第 ${r.i + 1} 拍 ${fmt(mk, r.v)}`).join('、');
     const issue = {
-      ...def, severity: hit.length >= 2 ? 'main' : 'minor', strokes: hit.map(r => r.i), n: rows.length,
-      values: rows.map(r => ({ i: r.i, v: r.v, bad: m.bad(r.v) })), demo: worstRow.i,
+      ...def, metric: mk, severity: hit.length >= 2 ? 'main' : 'minor', strokes: hit.map(r => r.i), n: rows.length,
+      values: rows.map(r => ({ i: r.i, v: r.v, bad: isBad(r.v) })), demo: worstRow.i,
       text: `${hit.length}／${rows.length} 拍出現：${list}。目標 ${m.target}。`,
     };
     (hit.length >= 2 ? main : minor).push(issue);
@@ -63,7 +67,7 @@ export function diagnose(strokes) {
   const top = main.slice(0, 4);
   minor.push(...main.slice(4).map(x => ({ ...x, severity: 'minor' })));
   // 最標準的一拍、最亂的一拍：看超標的項目數，同分時看離目標多遠
-  const score = (s) => s.flags.length * 100 + s.flags.reduce((a, k) => a + Math.abs(s.metrics[k] - METRIC[k].limit), 0);
+  const score = (s) => s.flags.length * 100 + s.flags.reduce((a, k) => a + excess(k, s.metrics[k]), 0);
   let best = -1, worst = -1;
   strokes.forEach((s, i) => { if (best < 0 || score(s) < score(strokes[best])) best = i; if (worst < 0 || score(s) > score(strokes[worst])) worst = i; });
   if (strokes.length < 2 || (worst >= 0 && !strokes[worst].flags.length)) worst = -1;

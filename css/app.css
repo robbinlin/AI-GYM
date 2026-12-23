@@ -925,3 +925,36 @@ dialog.bm-xp::backdrop { background: rgba(3,7,10,0.72); }
 .bma-side select { font: inherit; font-size: 13px; padding: 4px 6px; }
 .bma-edited-suggest, .bma-edited-on { display: grid; gap: 4px; }
 .bma-edited-suggest .actions, .bma-edited-on .actions { margin-top: 4px; }
+
+/* ---------- 網球：我的進度 ---------- */
+.tn-save { margin: 0 0 14px; display: grid; gap: 8px; }
+.tn-save .tn-save-first, .tn-save > .tn-save-row { border: 1px solid var(--line-2); border-left: 4px solid var(--cyan); background: var(--panel); border-radius: 10px; padding: 10px 14px; font-size: 13.5px; }
+.tn-save-first p { margin: 0 0 8px; }
+.tn-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
+.tn-save-row .field.inline { flex: 1 1 200px; min-width: 0; }
+.tn-save-row input[type="text"] { min-width: 0; width: 100%; max-width: 260px; min-height: 36px; padding: 6px 9px; }
+.btn.danger { border-color: var(--bad); color: var(--bad); }
+.btn.danger:disabled { opacity: 0.45; }
+label.btn.disabled { opacity: 0.45; pointer-events: none; }
+.tn-inline-edit { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: 8px; }
+.tn-inline-edit .field { display: grid; gap: 4px; }
+.tn-inline-edit textarea { white-space: pre-wrap; font: 400 13px/1.5 var(--font-body); margin-top: 0; width: 100%; }
+.tn-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; background: rgba(255, 200, 87, 0.06); }
+.tn-confirm p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.tnh-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.tnh-row { border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.tnh-row.bad { border-color: var(--bad); }
+.tnh-main { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; min-width: 0; }
+.tnh-label { overflow-wrap: anywhere; min-width: 0; }
+.tnh-date { font-size: 12px; color: var(--muted); }
+.tnh-meta { font-size: 12.5px; color: var(--muted); flex-basis: 100%; overflow-wrap: anywhere; }
+.tnh-main .tn-tags { margin-top: 4px; flex-basis: 100%; }
+.tnh-note { margin: 6px 0 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.tnh-row .actions { margin-top: 8px; }
+.tnh-conflict { border: 1px solid var(--line-2); border-radius: 8px; margin: 8px 0; padding: 6px 10px; display: grid; }
+.tnh-conflict legend { font-size: 13px; overflow-wrap: anywhere; }
+.tnh-conflict .check { white-space: normal; }
+.tnh-wipe { margin-top: 12px; }
+.tnh-wipe summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+#tnh-data textarea, #tnh-out textarea { width: 100%; }
+#tn-progress-body p { margin: 0 0 8px; }

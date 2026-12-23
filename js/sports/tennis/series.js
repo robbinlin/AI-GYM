@@ -17,16 +17,16 @@ function lerpPose(a, b, u, dims) {
 }
 
 /**
- * 回傳 { fps, n, t0, world: [[x,y,z]×33]×n, img: [[x,y,z,v]×33]×n, tv: Float64Array(n), filled, detected, total }
- * world 已做 5 格移動平均；沒有偵測到人的格數用前後格線性內插補齊。
+ * 回傳 { fps, n, t0, world: [[x,y,z]×33]×n, img: [[x,y,z,v]×33]×n, tv: Float64Array(n), gap: Uint8Array(n), filled, detected, total }
+ * world 已做 5 格移動平均；沒有偵測到人的格數用前後格線性內插補齊。gap[i]＝1 表示第 i 格是補上的（和 filled 的計數同一個條件）。
  */
 export function buildSeries(raw, { fps = FPS, smooth = 5 } = {}) {
   const src = raw.frames.filter(f => f.world && f.lm);
   const total = raw.frames.length;
-  if (src.length < 8) return { fps, n: 0, world: [], img: [], tv: new Float64Array(0), filled: 0, detected: src.length, total };
+  if (src.length < 8) return { fps, n: 0, world: [], img: [], tv: new Float64Array(0), gap: new Uint8Array(0), filled: 0, detected: src.length, total };
   const t0 = src[0].t, t1 = src[src.length - 1].t;
   const n = Math.max(1, Math.floor((t1 - t0) * fps + 1e-6) + 1);
-  const world = new Array(n), img = new Array(n), tv = new Float64Array(n);
+  const world = new Array(n), img = new Array(n), tv = new Float64Array(n), gap = new Uint8Array(n);
   const srcDt = total > 1 ? (raw.frames[total - 1].t - raw.frames[0].t) / (total - 1) : 1 / fps;
   let k = 0, filled = 0;
   for (let i = 0; i < n; i++) {
@@ -35,7 +35,7 @@ export function buildSeries(raw, { fps = FPS, smooth = 5 } = {}) {
     const a = src[k], b = src[Math.min(k + 1, src.length - 1)];
     const span = b.t - a.t;
     const u = span > 1e-9 ? Math.max(0, Math.min(1, (t - a.t) / span)) : 0;
-    if (span > srcDt * 1.6) filled++;
+    if (span > srcDt * 1.6) { filled++; gap[i] = 1; }
     const w = lerpPose(a.world, b.world, u, 3);
     for (let j = 0; j < 33; j++) { w[j][1] = -w[j][1]; w[j][2] = -w[j][2]; }
     world[i] = w;
@@ -50,5 +50,5 @@ export function buildSeries(raw, { fps = FPS, smooth = 5 } = {}) {
     for (let j = 0; j < 33; j++) { let x = 0, y = 0, z = 0; for (let q = lo; q <= hi; q++) { const p = world[q][j]; x += p[0]; y += p[1]; z += p[2]; } out[j] = [x / cnt, y / cnt, z / cnt]; }
     sm[i] = out;
   }
-  return { fps, n, t0, world: sm, img, tv, filled, detected: src.length, total };
+  return { fps, n, t0, world: sm, img, tv, gap, filled, detected: src.length, total };
 }

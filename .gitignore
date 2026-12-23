@@ -9,3 +9,8 @@ vendor/ort/*.wasm
 tests/.synth_part_*.json
 node_modules/
 _site/
+# 影片不進版本庫（實拍測試影片的授權不允許散布）
+*.mp4
+*.mov
+*.avi
+*.webm

@@ -1,11 +1,13 @@
 // 網球流程：選影片 → 確認球員 → 逐格偵測 → 結果頁（3D 對照、定格標註、問題卡、逐拍表）。
-import { analyzeTennis, tennisCsv, PHASES, phaseAt, METRICS, TYPE_NAME } from '../sports/tennis/session.js';
+import { analyzeTennis, tennisCsv, PHASES, phaseAt, TYPE_NAME, metricsFor, spaceCell, spaceConfText } from '../sports/tennis/session.js';
 import { demoTennisRaw } from '../sports/tennis/demo.js';
-import { METRIC, shMid, forward, trunkLean, kneeAngles } from '../sports/tennis/metrics.js';
+import { METRIC, shMid, forward, trunkLean, kneeAngles, fmtValue, fmtNum, unitLabel, thresholds, applies } from '../sports/tennis/metrics.js';
+import { SPACE_REASON, CONF_NAME, CLS_NAME, SPACE_GOAL, spaceCm } from '../sports/tennis/spacing.js';
 import { shoulderHeading } from '../sports/tennis/strokes.js';
 import { sides } from '../sports/tennis/series.js';
 import { sub, dot, wrapDeg } from '../sports/tennis/vec.js';
 import { createTennisViewer, PART_WINDOW } from './tennis-viewer3d.js';
+import { getTennisProgress } from './tennis-history.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -16,7 +18,7 @@ const h = (tag, attrs = {}, ...kids) => {
   return e;
 };
 const svgEl = (tag, attrs = {}, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const fmt = (key, v) => (v == null || !Number.isFinite(v) ? '—' : `${Math.round(v)}${METRIC[key].unit === '°' ? '°' : ' cm'}`.replace('-', '−'));
+const fmt = fmtValue;
 const FREEZE_MS = 2600;
 const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 31], [28, 32]];
 const VIEW_FOR = { turn: 'top', knee: 'side', lean: 'side', finish: 'front', offImpact: 'front', offPrep: 'front' };
@@ -41,11 +43,14 @@ export function createTennis(ctx) {
   const readSettings = () => { const f = new FormData(form); return { hand: f.get('hand') || '', slow: parseFloat(f.get('slow')) || 1, model: f.get('model') || 'full' }; };
   const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const loadMod = async () => (st.mod ??= await import('./tennis-analyze.js'));
+  const progress = getTennisProgress({ show: ctx.show, getDownloads: ctx.getDownloads });
+  progress.setHooks({ hasResult: () => !!st.res, showResult: () => { if (st.res) { ctx.show('tennis'); startLoop(); } } });
+  const editsOf = () => JSON.parse(JSON.stringify(st.opts));
 
   // ---------- 選影片、確認球員 ----------
   async function startFromFile(file) {
     cleanup();
-    st.demo = false; st.fileName = file.name || '';
+    st.demo = false; st.fileName = file.name || ''; st.source = null;
     const settings = readSettings();
     st.opts = { hand: settings.hand, types: {}, shift: {}, skip: [], add: [] };
     ctx.show('work');
@@ -147,10 +152,22 @@ export function createTennis(ctx) {
     renderAll();
     selectStroke(0, !reduceMotion());
     startLoop();
+    // 我的進度：示範資料不存；其餘依設定提示第一次儲存或自動儲存
+    const p = st.prep, raw = st.raw;
+    const source = st.demo ? null : (st.source || { name: st.fileName, size: p?.file?.size ?? null, lastModified: p?.file?.lastModified ?? null, duration: p?.duration ?? null, width: raw.width ?? p?.vw ?? null, height: raw.height ?? p?.vh ?? null, fps: raw.fps ?? null, slow: raw.slow ?? 1 });
+    progress.onResult(res, { demo: st.demo, fileName: st.fileName, source, edits: editsOf() });
+  }
+  /** 測試掛鉤：把一段逐格資料當成真的影片分析結果（端對端測試用；不經過影片）。 */
+  function startFromRaw(raw, info = {}) {
+    cleanup();
+    st.demo = false; st.fileName = info.fileName || 'test.mp4'; st.source = info.source || null;
+    st.opts = { hand: info.hand || '', types: {}, shift: {}, skip: [], add: [] };
+    st.raw = raw;
+    finish();
   }
   function startDemo() {
     cleanup();
-    st.demo = true; st.fileName = '模擬資料';
+    st.demo = true; st.fileName = '模擬資料'; st.source = null;
     st.opts = { hand: '', types: {}, shift: {}, skip: [], add: [] };
     st.raw = demoTennisRaw();
     finish();
@@ -178,6 +195,15 @@ export function createTennis(ctx) {
     if (q.total && q.detected / q.total < 0.85) add('', '有些畫面沒有偵測到人', `${q.total} 格裡有 ${q.total - q.detected} 格沒抓到，已用前後格內插補上。這些時段的數字比較不可靠。`);
     if (res.strokes.some(s => s.partial)) add('info', '有幾拍太靠近影片開頭或結尾', '引拍或收拍沒有完整拍到，那幾拍的數字可能不完整。');
     if (q.sourceFps && q.sourceFps < 24) add('', '影片幀率偏低', `大約 ${q.sourceFps.toFixed(0)} fps。揮拍很快，幀率低時擊球的那一格容易抓不準。`);
+    // 揮拍空間：這段影片所有正拍的信心都低
+    const fhs = res.strokes.filter(s => s.type === 'forehand' && s.sp);
+    if (fhs.length && fhs.every(s => s.sp.conf === 'low')) {
+      if (fhs.every(s => s.sp.reasons.includes('angle'))) add('info', '這段影片的角度量不到揮拍空間', '要看這一項，請從球員的正後方或正前方拍。');
+      else {
+        const why = [...new Set(fhs.flatMap(s => s.sp.reasons))].map(k => SPACE_REASON[k]).filter(Boolean);
+        add('info', '這段影片量不到揮拍空間', `原因：${why.join('；')}。要看這一項，請從球員的正後方或正前方拍，球員不要太小、手臂不要被擋住。`);
+      }
+    }
   }
   function renderHead() {
     const res = st.res, n = res.strokes.length;
@@ -204,7 +230,8 @@ export function createTennis(ctx) {
     const s = stroke(), body = $('#tn-check-body'); body.textContent = '';
     $('#tn-check-sub').textContent = `第 ${s.index + 1} 拍 · ${s.typeName} · ${s.time.toFixed(2)} 秒`;
     const ul = h('ul', { class: 'tn-check-list' });
-    for (const m of METRICS) {
+    for (const m of metricsFor(st.res)) {
+      if (m.spacing) { ul.append(spaceRow(s)); continue; }
       const v = s.metrics[m.key];
       const cls = v == null ? 'na' : s.flags.includes(m.key) ? 'bad' : m.refOnly ? 'ref' : 'ok';
       const state = v == null ? '不適用' : cls === 'bad' ? `${fmt(m.key, v)}（超標）` : fmt(m.key, v);
@@ -212,29 +239,45 @@ export function createTennis(ctx) {
     }
     body.append(ul);
   }
+  /** 「這一拍的體檢」裡的揮拍空間：數值（約略公分數）、信心、分類（分類模式才有）；信心低時寫原因。 */
+  function spaceRow(s) {
+    const m = METRIC.space, sp = s.sp;
+    const name = h('span', {}, m.name, h('small', { text: `建議範圍 ${m.target}` }));
+    if (!applies('space', s.type)) return h('li', { class: 'na', 'data-k': 'space' }, name, h('span', { class: 'val', text: '不適用' }));
+    if (s.metrics.space == null) {
+      const why = (sp?.reasons || []).map(k => SPACE_REASON[k]).filter(Boolean);
+      return h('li', { class: 'na', 'data-k': 'space' }, h('span', {}, m.name, h('small', { text: `量不到：${why.join('；') || '資料不足'}` })), h('span', { class: 'val', text: '量不到' }));
+    }
+    const cm = spaceCm(s.metrics.space, st.res.T);
+    const bad = s.flags.includes('space');
+    const tail = [cm != null ? `約 ${Math.round(cm)} cm` : null, `信心${CONF_NAME[sp.conf]}`, sp.cls ? CLS_NAME[sp.cls] + (sp.near ? '・接近門檻' : '') : null].filter(Boolean);
+    return h('li', { class: bad ? 'bad' : 'ref', 'data-k': 'space' }, h('span', {}, m.name, h('small', { text: `${tail.join('・')}・建議範圍 ${m.target}` })), h('span', { class: 'val', text: `${fmtNum('space', s.metrics.space)} 倍軀幹長` }));
+  }
   function miniBars(issue) {
-    const m = METRIC[issue.key], rows = st.res.strokes.map((s, i) => ({ i, v: s.metrics[issue.key] }));
-    const vals = rows.filter(r => r.v != null).map(r => r.v);
-    const lo = Math.min(0, m.limit, ...vals), hi = Math.max(0, m.limit, ...vals), span = hi - lo || 1;
+    const key = issue.metric || issue.key, m = METRIC[key], rows = st.res.strokes.map((s, i) => ({ i, v: s.metrics[key] }));
+    const bad = (v) => (issue.bad || m.bad)(v);
+    const vals = rows.filter(r => r.v != null).map(r => r.v), lines = thresholds(key);
+    const lo = Math.min(0, ...lines, ...vals), hi = Math.max(0, ...lines, ...vals), span = hi - lo || 1;
     const W = 320, H = 96, padL = 4, padR = 4, top = 16, bot = 18, plotH = H - top - bot;
     const y = (v) => top + (hi - v) / span * plotH;
     const slot = (W - padL - padR) / rows.length, bw = Math.min(26, slot * 0.6);
-    const svg = svgEl('svg', { class: 'tn-bars', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${m.name}：每一拍的數值，虛線是門檻 ${fmt(issue.key, m.limit)}` });
+    const lineText = lines.length === 2 ? `兩條虛線是 ${fmt(key, lines[0])} 與 ${fmt(key, lines[1])}` : `虛線是門檻 ${fmt(key, lines[0])}`;
+    const svg = svgEl('svg', { class: 'tn-bars', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${m.name}：每一拍的數值，${lineText}` });
     svg.append(svgEl('line', { x1: padL, x2: W - padR, y1: y(0), y2: y(0), stroke: '#2A4A60', 'stroke-width': 1 }));
     rows.forEach((r, k) => {
       const cx = padL + slot * (k + 0.5);
       if (r.v == null) { svg.append(svgEl('text', { x: cx, y: top + plotH / 2, 'text-anchor': 'middle' }, '不適用')); }
       else {
-        const bad = m.bad(r.v), y0 = y(0), y1 = y(r.v), hgt = Math.max(2, Math.abs(y1 - y0));
-        const bar = svgEl('rect', { x: cx - bw / 2, y: Math.min(y0, y1), width: bw, height: hgt, rx: Math.min(4, hgt / 2), fill: bad ? '#FF4D6D' : '#5B7486' });
-        bar.append(svgEl('title', {}, `第 ${r.i + 1} 拍：${fmt(issue.key, r.v)}${bad ? '（超標）' : ''}`));
+        const isBad = bad(r.v), y0 = y(0), y1 = y(r.v), hgt = Math.max(2, Math.abs(y1 - y0));
+        const bar = svgEl('rect', { x: cx - bw / 2, y: Math.min(y0, y1), width: bw, height: hgt, rx: Math.min(4, hgt / 2), fill: isBad ? '#FF4D6D' : '#5B7486' });
+        bar.append(svgEl('title', {}, `第 ${r.i + 1} 拍：${fmt(key, r.v)}${isBad ? '（超標）' : ''}`));
         svg.append(bar);
-        if (rows.length <= 10) svg.append(svgEl('text', { class: 'val', x: cx, y: (r.v >= 0 ? Math.min(y0, y1) - 3 : Math.max(y0, y1) + 11), 'text-anchor': 'middle' }, `${Math.round(r.v)}`.replace('-', '−')));
+        if (rows.length <= 10) svg.append(svgEl('text', { class: 'val', x: cx, y: (r.v >= 0 ? Math.min(y0, y1) - 3 : Math.max(y0, y1) + 11), 'text-anchor': 'middle' }, fmtNum(key, r.v)));
       }
       svg.append(svgEl('text', { x: cx, y: H - 4, 'text-anchor': 'middle' }, `${r.i + 1}`));
     });
-    svg.append(svgEl('line', { x1: padL, x2: W - padR, y1: y(m.limit), y2: y(m.limit), stroke: '#FFC857', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
-    return [svg, h('p', { class: 'fine tn-bars-note', text: `橫軸是第幾拍；虛線是門檻 ${fmt(issue.key, m.limit)}，紅色是超過門檻的拍子。` })];
+    for (const L of lines) svg.append(svgEl('line', { x1: padL, x2: W - padR, y1: y(L), y2: y(L), stroke: '#FFC857', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
+    return [svg, h('p', { class: 'fine tn-bars-note', text: lines.length === 2 ? `橫軸是第幾拍；兩條虛線是 ${fmt(key, lines[0])} 與 ${fmt(key, lines[1])}，紅色是落在這個範圍外的拍子。` : `橫軸是第幾拍；虛線是門檻 ${fmt(key, lines[0])}，紅色是超過門檻的拍子。` })];
   }
   function renderIssues() {
     const box = $('#tn-issues'); box.textContent = '';
@@ -255,7 +298,8 @@ export function createTennis(ctx) {
   }
   function renderTable() {
     const t = $('#tn-table'); t.textContent = '';
-    t.append(h('thead', {}, h('tr', {}, h('th', { text: '拍' }), h('th', { text: '時間' }), h('th', { text: '拍型' }), h('th', { text: '擊球格' }), ...METRICS.map(m => h('th', { text: `${m.name}${m.unit === '°' ? ' °' : ' cm'}` })), h('th', { text: '操作' }))));
+    const ms = metricsFor(st.res);
+    t.append(h('thead', {}, h('tr', {}, h('th', { text: '拍' }), h('th', { text: '時間' }), h('th', { text: '拍型' }), h('th', { text: '擊球格' }), ...ms.flatMap(m => (m.spacing ? [h('th', { text: `${m.short} ${m.unit}` }), h('th', { text: '揮拍空間信心' })] : [h('th', { text: `${m.name} ${unitLabel(m.key)}` })])), h('th', { text: '操作' }))));
     const tb = h('tbody');
     st.res.strokes.forEach((s, i) => {
       const sel = h('select', { 'aria-label': `第 ${i + 1} 拍的拍型`, onchange: (e) => { st.opts.types[s.key] = e.target.value; recompute(); } }, ...Object.entries(TYPE_NAME).filter(([k]) => k !== 'unknown').map(([k, nm]) => h('option', { value: k, selected: k === s.type }, nm)));
@@ -265,7 +309,10 @@ export function createTennis(ctx) {
         h('button', { type: 'button', class: 'btn small', 'aria-label': '擊球格往後一格', onclick: () => { st.opts.shift[s.key] = (st.opts.shift[s.key] || 0) + 1; recompute(); } }, '＋'));
       const tr = h('tr', { class: i === st.cur ? 'on' : '', onclick: (e) => { if (e.target.closest('select,button')) return; selectStroke(i, true); } },
         h('td', { text: `${i + 1}${s.manual ? '＊' : ''}` }), h('td', { text: `${s.time.toFixed(2)} s` }), h('td', {}, sel), h('td', {}, nudge),
-        ...METRICS.map(m => { const v = s.metrics[m.key]; return h('td', { class: v == null ? 'na' : s.flags.includes(m.key) ? 'bad' : '', text: v == null ? '不適用' : `${Math.round(v)}`.replace('-', '−') }); }),
+        ...ms.flatMap(m => {
+          if (m.spacing) { const txt = spaceCell(s); return [h('td', { class: s.metrics.space == null ? 'na' : s.flags.includes('space') ? 'bad' : '', text: txt }), h('td', { class: s.metrics.space == null ? 'na' : '', text: spaceConfText(s) })]; }
+          const v = s.metrics[m.key]; return [h('td', { class: v == null ? 'na' : s.flags.includes(m.key) ? 'bad' : '', text: v == null ? '不適用' : fmtNum(m.key, v) })];
+        }),
         h('td', { class: 'rm' }, h('button', { type: 'button', class: 'btn ghost small', disabled: st.res.strokes.length < 2, 'aria-label': `移除第 ${i + 1} 拍`, title: st.res.strokes.length < 2 ? '至少要留一拍' : '這不是揮拍，移除它', onclick: () => removeStroke(s) }, '移除')));
       tb.append(tr);
     });
@@ -293,6 +340,17 @@ export function createTennis(ctx) {
       h('li', { text: '球拍沒有被偵測，畫面上的球拍是用前臂和手掌的方向推估的位置。' }),
       h('li', { text: '建議範圍主要是依右手正拍的常見教學標準訂的暫定值，還沒有用實驗資料校正；反拍和發球只看適用的項目。' }),
       h('li', { text: fixes.length ? `矯正版是拿你自己的動作，只修改超標的項目：${fixes.map(k => FIX_TEXT[k]).join('；')}。它是依規則推算的示意，不是真人示範。` : '這段影片沒有需要修改的項目，所以沒有產生矯正版。' })));
+    if (res.spacingMode !== 'off') {
+      m.append(h('h3', { text: '揮拍空間（手腕離身體）怎麼算、有什麼限制' }), h('ul', {},
+        h('li', { text: `擊球的那一格前後各一格，持拍手腕在水平面上離軀幹中心（肩中點與髖中點的中點）多遠，只取垂直於揮拍方向的分量，再除以軀幹長（肩中點到髖中點，這段影片是 ${Number.isFinite(res.T) ? res.T.toFixed(2) + ' 公尺' : '—'}）。公分數是乘回軀幹長的約略值。` }),
+        h('li', { text: '量的是手腕，不是擊球點：球拍和球都沒有被偵測，握把到甜區大約還有 50 公分，方向看不到。' }),
+        h('li', { text: '「擊球的那一格」是手腕最快的那一格，通常比球碰到拍面早一點；所以前後位置只供參考，也不拿來判斷。' }),
+        h('li', { text: '單一鏡頭的深度誤差最大；只有從正後方或正前方拍，橫向距離才在畫面平面內。側面拍時不回報。' }),
+        h('li', { text: `建議範圍 ${SPACE_GOAL[0]}–${SPACE_GOAL[1]} 倍軀幹長是用人體比例推導的暫定值，沒有用教練判讀或動作捕捉資料校正過${res.spacingMode === 'classify' ? '' : '，所以這一版只顯示數字，不判斷太擠或太遠'}。` }),
+        h('li', { text: '寬鏡頭或魚眼鏡頭、球員在畫面裡很小、幀率低於每秒 24 格、手臂被擋住、擊球前後有畫面沒偵測到人時，這一項不回報。' }),
+        h('li', { text: '鏡頭太高（往下拍）會讓「水平」方向混入畫面的上下方向；程式不偵測俯角，請把鏡頭放在大約胸口到頭頂的高度。' }),
+        h('li', { text: '信心：高＝正後方或正前方拍、擊球前後手腕位置穩定、3D 估計和畫面一致；中＝其餘可以量的情況（數字僅供參考）；低＝不回報，並寫出原因。' })));
+    }
   }
   function renderHud() {
     const s = stroke(), res = st.res;
@@ -328,6 +386,7 @@ export function createTennis(ctx) {
     st.cur = idx >= 0 ? idx : Math.min(st.cur, res.strokes.length - 1);
     renderAll();
     selectStroke(st.cur, focusKey != null ? false : wasPlaying);
+    progress.onEdit(res, editsOf());
     return true;
   }
   function removeStroke(s) {
@@ -479,6 +538,19 @@ export function createTennis(ctx) {
     }
     g.fillStyle = '#fff';
     for (const j of [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) { const p = pt(j); g.beginPath(); g.arc(p[0], p[1], 4.5, 0, Math.PI * 2); g.fill(); }
+    // 揮拍空間（只在信心高、停在擊球附近時畫）：軀幹中心的垂直線，到手腕的水平線段
+    const s = stroke();
+    if (s.sp && s.sp.conf === 'high' && s.metrics.space != null && Math.abs(st.frame - s.c) <= 1.5) {
+      const wr = sides(st.res.hand).hit.wr, c2 = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const sh = c2(pt(11), pt(12)), hp = c2(pt(23), pt(24)), cc = c2(sh, hp), w = pt(wr);
+      g.save(); g.lineWidth = 2.5; g.strokeStyle = '#FFC857'; g.setLineDash([7, 6]);
+      g.beginPath(); g.moveTo(cc[0], sh[1] - 20); g.lineTo(cc[0], hp[1] + 20); g.stroke();
+      g.setLineDash([]); g.beginPath(); g.moveTo(cc[0], w[1]); g.lineTo(w[0], w[1]); g.stroke();
+      g.font = '600 16px "IBM Plex Mono", monospace'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = 'rgba(5,9,13,0.9)'; g.fillStyle = '#FFC857';
+      const tx = (cc[0] + w[0]) / 2, ty = Math.max(18, Math.min(hp[1], w[1]) - 26);
+      g.strokeText(`${fmtNum('space', s.metrics.space)} 倍軀幹長`, tx, ty); g.fillText(`${fmtNum('space', s.metrics.space)} 倍軀幹長`, tx, ty);
+      g.restore();
+    }
   }
   function draw() {
     if (!st.res) return;
@@ -522,6 +594,7 @@ export function createTennis(ctx) {
   });
 
   function cleanup() {
+    progress.onLeave();
     cancelAnimationFrame(st.raf); st.raf = 0;
     st.abort?.abort(); st.abort = null;
     st.viewer?.dispose(); st.viewer = null;
@@ -532,5 +605,6 @@ export function createTennis(ctx) {
   }
   let rz = 0;
   window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (st.res && !$('#view-tennis').hidden) renderSpeed(); }, 150); });
-  return { startFromFile, startDemo, cleanup, resetEngine: () => st.mod?.resetTennisEngine(), state: st };
+  $('#tn-history-btn').addEventListener('click', () => progress.open());
+  return { startFromFile, startDemo, startFromRaw, cleanup, resetEngine: () => st.mod?.resetTennisEngine(), state: st, progress };
 }
