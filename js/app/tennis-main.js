@@ -8,6 +8,7 @@ import { sides } from '../sports/tennis/series.js';
 import { sub, dot, wrapDeg } from '../sports/tennis/vec.js';
 import { createTennisViewer, PART_WINDOW } from './tennis-viewer3d.js';
 import { getTennisProgress } from './tennis-history.js';
+import { getTennisCompare, headHash } from './tennis-compare.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -44,15 +45,19 @@ export function createTennis(ctx) {
   const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const loadMod = async () => (st.mod ??= await import('./tennis-analyze.js'));
   const progress = getTennisProgress({ show: ctx.show, getDownloads: ctx.getDownloads });
-  progress.setHooks({ hasResult: () => !!st.res, showResult: () => { if (st.res) { ctx.show('tennis'); startLoop(); } } });
+  progress.setHooks({ hasResult: () => !!st.res, showResult });
+  const compare = getTennisCompare({ show: ctx.show, progress, main: { startCompareFile: (f) => startFromFile(f, { compare: true }), releaseViewer, showResult, hasResult: () => !!st.res } });
   const editsOf = () => JSON.parse(JSON.stringify(st.opts));
 
   // ---------- 選影片、確認球員 ----------
-  async function startFromFile(file) {
+  /** o.compare：「再拍一段來比較」選的影片（慣用手沿用基準的，不再自動判斷）。 */
+  async function startFromFile(file, o = {}) {
+    if (!o.compare) compare.disarm();
     cleanup();
-    st.demo = false; st.fileName = file.name || ''; st.source = null;
+    st.demo = false; st.fileName = file.name || ''; st.source = null; st.file = file; st.compareNext = !!o.compare; st.head = null;
+    headHash(file).then((hh) => { if (st.file === file) st.head = hh; });
     const settings = readSettings();
-    st.opts = { hand: settings.hand, types: {}, shift: {}, skip: [], add: [] };
+    st.opts = { hand: (o.compare && compare.armedHand()) || settings.hand, types: {}, shift: {}, skip: [], add: [] };
     ctx.show('work');
     $('#work-title').textContent = '準備中';
     $('#align-panel').hidden = true; $('#tn-confirm').hidden = true;
@@ -154,20 +159,24 @@ export function createTennis(ctx) {
     startLoop();
     // 我的進度：示範資料不存；其餘依設定提示第一次儲存或自動儲存
     const p = st.prep, raw = st.raw;
-    const source = st.demo ? null : (st.source || { name: st.fileName, size: p?.file?.size ?? null, lastModified: p?.file?.lastModified ?? null, duration: p?.duration ?? null, width: raw.width ?? p?.vw ?? null, height: raw.height ?? p?.vh ?? null, fps: raw.fps ?? null, slow: raw.slow ?? 1 });
-    progress.onResult(res, { demo: st.demo, fileName: st.fileName, source, edits: editsOf() });
+    const source = st.demo ? null : (st.source || { name: st.fileName, head: st.head || null, size: p?.file?.size ?? null, lastModified: p?.file?.lastModified ?? null, duration: p?.duration ?? null, width: raw.width ?? p?.vw ?? null, height: raw.height ?? p?.vh ?? null, fps: raw.fps ?? null, slow: raw.slow ?? 1 });
+    progress.onResult(res, { demo: st.demo, fileName: st.fileName, source, edits: editsOf(), file: st.demo ? null : st.file || null });
+    const cmp = st.compareNext; st.compareNext = false;
+    compare.onResult(res, { demo: st.demo, compare: cmp });
   }
   /** 測試掛鉤：把一段逐格資料當成真的影片分析結果（端對端測試用；不經過影片）。 */
   function startFromRaw(raw, info = {}) {
+    if (!info.compare) compare.disarm();
     cleanup();
-    st.demo = false; st.fileName = info.fileName || 'test.mp4'; st.source = info.source || null;
-    st.opts = { hand: info.hand || '', types: {}, shift: {}, skip: [], add: [] };
+    st.demo = false; st.fileName = info.fileName || 'test.mp4'; st.source = info.source || null; st.file = info.file || null; st.compareNext = !!info.compare;
+    st.opts = { hand: info.hand || (info.compare ? compare.armedHand() : '') || '', types: {}, shift: {}, skip: [], add: [] };
     st.raw = raw;
     finish();
   }
   function startDemo() {
+    compare.disarm();
     cleanup();
-    st.demo = true; st.fileName = '模擬資料'; st.source = null;
+    st.demo = true; st.fileName = '模擬資料'; st.source = null; st.file = null; st.compareNext = false;
     st.opts = { hand: '', types: {}, shift: {}, skip: [], add: [] };
     st.raw = demoTennisRaw();
     finish();
@@ -289,12 +298,22 @@ export function createTennis(ctx) {
         h('p', { text: i.text }),
         miniBars(i),
         h('dl', {}, h('dt', { text: '為什麼重要' }), h('dd', { text: i.why }), h('dt', { text: '怎麼改' }), h('dd', { text: i.fix }), h('dt', { text: '練習' }), h('dd', { text: i.drill })),
-        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small', onclick: () => { setView(VIEW_FOR[i.key] || 'cam'); selectStroke(i.demo, true); $('#tn-3d').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'center' }); } }, `看示範（第 ${i.demo + 1} 拍）`))));
+        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small', onclick: () => { setView(VIEW_FOR[i.key] || 'cam'); selectStroke(i.demo, true); $('#tn-3d').scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'center' }); } }, `看示範（第 ${i.demo + 1} 拍）`),
+          focusBtn(i))));
     }
     if (!all.length) box.append(h('article', { class: 'tn-issue ref', style: 'border-top-color: var(--good)' }, h('h3', { text: '沒有發現需要優先處理的問題' }), h('p', { text: '量得到的項目都在建議範圍內。可以換個角度再拍一段，或看下面的逐拍數據。' })));
     const good = $('#tn-good'); good.textContent = '';
     for (const g of st.res.diag.good) good.append(h('div', { class: 'tn-good-item' }, g.text, h('small', { text: `${g.n} 拍都有做到` })));
     $('#tn-good-card').hidden = !st.res.diag.good.length;
+  }
+  /** 問題卡上的「設為練習重點」（示範資料、只是參考值的指標、揮拍空間的數字模式不顯示）。 */
+  function focusBtn(issue) {
+    const k = issue.metric || issue.key;
+    if (st.demo || progress.store.readonly || METRIC[k]?.refOnly || (k === 'space' && st.res.spacingMode !== 'classify')) return null;
+    const tc = {}; for (const si of issue.strokes) { const t = st.res.strokes[si]?.type; if (t) tc[t] = (tc[t] || 0) + 1; }
+    const type = Object.keys(tc).sort((a, b) => tc[b] - tc[a])[0];
+    if (!type) return null;
+    return h('button', { type: 'button', class: 'btn small ghost', 'data-focus': k, onclick: async () => { await compare.setFocusHere(k, type); $('#tn-focus')?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' }); } }, '設為練習重點');
   }
   function renderTable() {
     const t = $('#tn-table'); t.textContent = '';
@@ -387,6 +406,7 @@ export function createTennis(ctx) {
     renderAll();
     selectStroke(st.cur, focusKey != null ? false : wasPlaying);
     progress.onEdit(res, editsOf());
+    compare.renderFocus();
     return true;
   }
   function removeStroke(s) {
@@ -593,6 +613,20 @@ export function createTennis(ctx) {
     } catch (e) { if (e?.code !== 'declined') $('#tn-csv-text').hidden = false; }
   });
 
+  /** 進入前後對照時釋放結果頁的 3D 視窗（同時最多兩個 WebGL）；回到結果頁時重建。 */
+  function releaseViewer() {
+    cancelAnimationFrame(st.raf); st.raf = 0;
+    st.viewer?.dispose(); st.viewer = null;
+    if (st.video) { try { st.video.pause(); } catch { /* 忽略 */ } }
+    st.playing = false;
+  }
+  function showResult() {
+    if (!st.res) return;
+    ctx.show('tennis');
+    if (!st.viewer) { renderAll(); selectStroke(st.cur, false); }
+    compare.renderFocus();
+    startLoop();
+  }
   function cleanup() {
     progress.onLeave();
     cancelAnimationFrame(st.raf); st.raf = 0;
@@ -606,5 +640,5 @@ export function createTennis(ctx) {
   let rz = 0;
   window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (st.res && !$('#view-tennis').hidden) renderSpeed(); }, 150); });
   $('#tn-history-btn').addEventListener('click', () => progress.open());
-  return { startFromFile, startDemo, startFromRaw, cleanup, resetEngine: () => st.mod?.resetTennisEngine(), state: st, progress };
+  return { startFromFile, startDemo, startFromRaw, cleanup, resetEngine: () => st.mod?.resetTennisEngine(), state: st, progress, compare };
 }

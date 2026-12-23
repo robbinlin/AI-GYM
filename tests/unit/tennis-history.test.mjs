@@ -391,3 +391,146 @@ test('效能：300 筆時存一筆（含更新索引）< 30 毫秒、匯出 JSON
   assert.ok(dt2 < 1000 && out.length > 0, `${dt2.toFixed(0)} 毫秒`);
   void PROGRESS_V; void planImport;
 });
+
+// ---------- M3：練習重點與對照組的欄位；M4：時間線；M5：動作片段與保留影片（IndexedDB） ----------
+import { timeline, timelineTypes, timelineMetrics } from '../../js/sports/tennis/history.js';
+import { createMediaStore, MEDIA_LIMITS } from '../../js/app/tennis-storage.js';
+
+test('練習重點：設定、改重點寫進 focusLog、刪掉基準後下一筆自動成為基準', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile;
+  const a = rec(s, p.id); s.saveSession(a);
+  assert.equal(s.setFocus(p.id, { metric: 'turn', type: 'forehand', baseline: a.id }).ok, true);
+  let pf = s.index.profiles[0].focus;
+  assert.equal(pf.baseline, a.id); assert.equal(pf.setAt, a.at, '期間從基準那筆算起');
+  assert.equal(s.setFocus(p.id, { metric: 'xx', type: 'forehand' }).reason, 'invalid');
+  assert.equal(s.setFocus(p.id, { metric: 'knee', type: 'forehand', baseline: a.id }).ok, true);
+  assert.equal(s.index.profiles[0].focusLog.length, 1);
+  assert.equal(s.index.profiles[0].focusLog[0].metric, 'turn');
+  // 刪掉基準：重點保留、基準清空；下一筆有這個拍型的紀錄自動成為基準
+  s.deleteSession(a.id);
+  assert.equal(s.index.profiles[0].focus.metric, 'knee');
+  assert.equal(s.index.profiles[0].focus.baseline, null);
+  const b = rec(s, p.id); s.saveSession(b);
+  assert.equal(s.index.profiles[0].focus.baseline, b.id);
+  assert.equal(s.endFocus(p.id).ok, true);
+  assert.equal(s.index.profiles[0].focus, null);
+  assert.equal(s.index.profiles[0].focusLog.length, 2);
+});
+
+test('對照組：存、同樣兩筆同指標只留一個、更新選拍、刪紀錄時一併刪；標記 hasClip／hasVideo', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile;
+  const a = rec(s, p.id), b = rec(s, p.id); s.saveSession(a); s.saveSession(b);
+  const base = { profileId: p.id, a: a.id, b: b.id, metric: 'turn', type: 'forehand', strokeA: a.strokes[0].key, strokeB: b.strokes[1].key, anchor: 'metric', verdict: 'better', medA: 30, medB: 50 };
+  const r1 = s.savePair({ ...base, id: undefined });
+  assert.equal(r1.ok, true); assert.equal(r1.created, true);
+  const r2 = s.savePair({ ...base, strokeA: a.strokes[2].key });
+  assert.equal(r2.id, r1.id); assert.equal(r2.created, false);
+  assert.equal(s.index.pairs.length, 1); assert.equal(s.index.pairs[0].strokeA, a.strokes[2].key);
+  assert.equal(s.savePair({ ...base, b: 'nosuch' }).ok, false);
+  assert.equal(s.savePair({ ...base, metric: 'zzz' }).reason, 'invalid');
+  s.setFlags(a.id, { hasClip: true, hasVideo: true });
+  assert.ok(s.index.sessions.find(x => x.id === a.id).hasClip && s.index.sessions.find(x => x.id === a.id).hasVideo);
+  s.saveSession({ ...s.getSession(a.id).session, note: '改備註' });
+  assert.ok(s.index.sessions.find(x => x.id === a.id).hasClip, '原地更新不會清掉標記');
+  s.deleteSession(b.id);
+  assert.equal(s.index.pairs.length, 0);
+});
+
+test('M4 時間線：點＝trend 的中位數與百分位（和表格同一份數字）、空心點、練習重點期間、對照組括線、算法改版斷線、只畫最近 60 筆', () => {
+  const s = createProgressStore({ storage: fakeStorage(), now });
+  const p = s.addProfile('我').profile;
+  const ids = [];
+  for (let i = 0; i < 5; i++) { const r = rec(s, p.id, i === 1 ? { algo: 'tn-1' } : {}); if (i === 1) { r.algo = 'tn-1'; } if (i === 3) r.strokes = r.strokes.slice(0, 2); s.saveSession(r); ids.push(r.id); }
+  s.setFocus(p.id, { metric: 'turn', type: 'forehand', baseline: ids[2] });
+  s.savePair({ profileId: p.id, a: ids[2], b: ids[4], metric: 'turn', type: 'forehand', strokeA: null, strokeB: null, anchor: 'metric', verdict: 'same', medA: 1, medB: 1 });
+  const tt = timelineTypes(s.index, p.id);
+  assert.equal(tt.def, 'forehand');
+  const tm = timelineMetrics(s.index, p.id, 'forehand');
+  assert.ok(tm.main.includes('turn'));
+  const tl = timeline(s.index, p.id, 'forehand', 'turn');
+  assert.equal(tl.points.length, 5);
+  tl.points.forEach((q, i) => { const t = s.index.sessions.find(x => x.id === ids[i]).trend.forehand.turn; assert.deepEqual([q.med, q.q1, q.q3, q.n, q.nBad], t); });
+  assert.equal(tl.points.filter(q => q.hollow).length, s.index.sessions.filter(x => x.trend.forehand.turn[3] < 3).length);
+  assert.equal(tl.points[2].baseline, true);
+  assert.deepEqual(tl.pairs.map(x => [x.ia, x.ib, x.verdict]), [[2, 4, 'same']]);
+  assert.deepEqual(tl.breaks, [1, 2]);
+  assert.equal(tl.focus.length, 1); assert.equal(tl.focus[0].i0, 2); assert.equal(tl.focus[0].i1, 4);
+  const lim = timeline(s.index, p.id, 'forehand', 'turn', { limit: 3 });
+  assert.equal(lim.points.length, 3); assert.equal(lim.earlier, 2); assert.equal(lim.points[0].id, ids[2]);
+  const older = timeline(s.index, p.id, 'forehand', 'turn', { limit: 3, offset: 3 });
+  assert.deepEqual(older.points.map(q => q.id), ids.slice(0, 2));
+});
+
+/** 最小的假 IndexedDB（只有這裡用到的部分）。quota：put 時丟空間不足。 */
+function fakeIDB(opts = {}) {
+  const dbs = new Map();
+  return {
+    open(name) {
+      const req = {};
+      queueMicrotask(() => {
+        let db = dbs.get(name), fresh = false;
+        if (!db) {
+          fresh = true;
+          const stores = new Map();
+          db = {
+            stores, objectStoreNames: { contains: (n) => stores.has(n) }, close() {},
+            createObjectStore(n, o) { stores.set(n, { key: o.keyPath, m: new Map() }); },
+            transaction(n) {
+              const st = stores.get(n), t = {};
+              const op = (fn) => { const r = {}; queueMicrotask(() => { try { r.result = fn(); r.onsuccess?.(); t.oncomplete?.(); } catch (e) { t.error = e; t.onabort?.(); } }); return r; };
+              t.objectStore = () => ({
+                put: (rec) => op(() => { if (opts.quota) { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; } st.m.set(rec[st.key], rec); return rec[st.key]; }),
+                get: (id) => op(() => st.m.get(id)), delete: (id) => op(() => { st.m.delete(id); }), getAll: () => op(() => [...st.m.values()]),
+              });
+              return t;
+            },
+          };
+          dbs.set(name, db);
+        }
+        req.result = db;
+        if (fresh) req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+}
+
+test('M5 IndexedDB 不能用：每個函式回傳 unavailable，不丟例外', async () => {
+  const m = createMediaStore({ indexedDB: null });
+  assert.equal(await m.available(), false);
+  for (const r of [await m.putClip({ sessionId: 'a' }), await m.getClip('a'), await m.putVideo('a', { size: 10 }), await m.videoList(), await m.clipList()]) assert.equal(r.reason, 'unavailable');
+  const bad = createMediaStore({ indexedDB: { open() { throw new Error('SecurityError'); } } });
+  assert.equal((await bad.getClip('x')).reason, 'unavailable');
+});
+
+test('M5 動作片段：存、讀、超過 30 筆刪最舊的（不刪基準與最近的對照組）；空間不足回傳 quota', async () => {
+  const m = createMediaStore({ indexedDB: fakeIDB(), storage: null });
+  for (let i = 0; i < MEDIA_LIMITS.clips; i++) assert.equal((await m.putClip({ sessionId: 'c' + i, savedAt: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), strokes: [] })).ok, true);
+  assert.equal((await m.getClip('c3')).value.sessionId, 'c3');
+  const r = await m.putClip({ sessionId: 'new', savedAt: '2026-02-01T00:00:00.000Z', strokes: [] }, ['c0']);
+  assert.deepEqual(r.removed, ['c1']);
+  assert.equal((await m.clipList()).list.length, MEDIA_LIMITS.clips);
+  assert.ok((await m.getClip('c0')).value);
+  await m.deleteFor('c0');
+  assert.equal((await m.getClip('c0')).value, undefined);
+  const q = createMediaStore({ indexedDB: fakeIDB({ quota: true }), storage: null });
+  assert.equal((await q.putClip({ sessionId: 'x', strokes: [] })).reason, 'quota');
+});
+
+test('M5 保留影片：上限（4 支、200 MB、90 秒、剩餘空間 1.5 倍）', async () => {
+  const m = createMediaStore({ indexedDB: fakeIDB(), storage: { estimate: async () => ({ quota: 1000, usage: 100 }) } });
+  const f = (size) => ({ size, name: 'v.mp4', type: 'video/mp4' });
+  assert.equal((await m.putVideo('a', f(MEDIA_LIMITS.videoBytes + 1))).reason, 'size');
+  assert.equal((await m.putVideo('a', f(10), { duration: 91 })).reason, 'long');
+  assert.equal((await m.putVideo('a', f(700))).reason, 'space');
+  for (const id of ['a', 'b', 'c', 'd']) assert.equal((await m.putVideo(id, f(100), { duration: 30 })).ok, true);
+  assert.equal((await m.putVideo('e', f(100))).reason, 'count');
+  assert.equal((await m.putVideo('a', f(120))).ok, true, '同一筆換一支不算新的一支');
+  const l = await m.videoList();
+  assert.equal(l.list.length, 4); assert.equal(l.list.find(v => v.sessionId === 'a').size, 120);
+  await m.deleteVideo('b');
+  assert.equal((await m.putVideo('e', f(100))).ok, true);
+});

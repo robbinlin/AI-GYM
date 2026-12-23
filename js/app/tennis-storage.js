@@ -4,7 +4,7 @@
 // 原則：寫入失敗時記憶體裡的資料保留、儲存的資料不會只寫一半（先寫內容、再寫索引；寫索引失敗就把剛寫的內容還原）。
 import {
   PROGRESS_V, LIMITS, emptyIndex, validateIndex, validateSession, migrateIndex, MIGRATIONS, summarize, newId, cleanName,
-  removeSessionFrom, removeProfileFrom, oldestDeletable, exportObject, progressCsv, planImport, applyImport, isId,
+  removeSessionFrom, removeProfileFrom, oldestDeletable, exportObject, progressCsv, planImport, applyImport, isId, validatePair, FOCUS_METRICS, TYPES,
 } from '../sports/tennis/history.js';
 
 export const PREFIX = 'motionlab.tennis.progress.';
@@ -221,6 +221,9 @@ export function createProgressStore(opts = {}) {
     const old = idx.sessions.find(x => x.id === s.id);
     const sum = summarize(s, { hasClip: extra.hasClip ?? old?.hasClip, hasVideo: extra.hasVideo ?? old?.hasVideo });
     idx.sessions = idx.sessions.filter(x => x.id !== s.id).concat([sum]);
+    // 練習重點的基準被刪掉之後，下一筆有這個拍型的紀錄自動成為基準（規格 4.6）
+    const prof = idx.profiles.find(p => p.id === s.profileId);
+    if (prof?.focus && !prof.focus.baseline && !s.demo && (s.types?.[prof.focus.type] || 0) > 0) prof.focus = { ...prof.focus, baseline: s.id };
     const res = commit(idx, [[SESSION_KEY(s.id), text]]);
     if (res.ok) st.bad.delete(s.id);
     return res.ok ? { ok: true, id: s.id, created: !exists } : res;
@@ -252,7 +255,7 @@ export function createProgressStore(opts = {}) {
     const ids = oldestDeletable(idx, n);
     for (const id of ids) idx = removeSessionFrom(idx, id);
     const r = commit(idx, [], ids.map(SESSION_KEY));
-    return r.ok ? { ok: true, deleted: ids.length } : r;
+    return r.ok ? { ok: true, deleted: ids.length, ids } : r;
   }
   /** 刪除這台裝置上所有網球進度資料（localStorage 的相關鍵＋整個 IndexedDB 資料庫）。 */
   function deleteAll() {
@@ -262,6 +265,61 @@ export function createProgressStore(opts = {}) {
     st.index = emptyIndex(); st.bad = new Set(); st.broken = null;
     emit();
     return { ok: true };
+  }
+
+  // ---------- 練習重點與對照組（規格 4.2、5.2） ----------
+  /** 設定（或改）練習重點：舊的重點寫進 focusLog（起訖時間），基準換成指定的那筆。 */
+  function setFocus(pid, { metric, type, baseline, setAt }) {
+    const g = guard(); if (g) return g;
+    if (!FOCUS_METRICS.includes(metric) || !TYPES.includes(type)) return { ok: false, reason: 'invalid' };
+    const idx = structuredClone(freshIndex());
+    const p = idx.profiles.find(x => x.id === pid); if (!p) return { ok: false, reason: 'missing' };
+    if (baseline != null && !idx.sessions.some(x => x.id === baseline && x.profileId === pid)) return { ok: false, reason: 'missing' };
+    if (p.focus) p.focusLog = [...(p.focusLog || []), { metric: p.focus.metric, type: p.focus.type, from: p.focus.setAt || iso(), to: iso() }].slice(-LIMITS.focusLog);
+    // 期間從基準那筆的時間算起（基準本身在練習重點的期間裡）
+    const from = setAt || idx.sessions.find(x => x.id === baseline)?.at || iso();
+    p.focus = { metric, type, setAt: from, baseline: baseline ?? null };
+    p.updatedAt = iso();
+    return commit(idx);
+  }
+  /** 結束目前的練習重點（寫進 focusLog）。 */
+  function endFocus(pid) {
+    const g = guard(); if (g) return g;
+    const idx = structuredClone(freshIndex());
+    const p = idx.profiles.find(x => x.id === pid); if (!p) return { ok: false, reason: 'missing' };
+    if (p.focus) p.focusLog = [...(p.focusLog || []), { metric: p.focus.metric, type: p.focus.type, from: p.focus.setAt || iso(), to: iso() }].slice(-LIMITS.focusLog);
+    p.focus = null; p.updatedAt = iso();
+    return commit(idx);
+  }
+  /** 存一個對照組（同樣兩筆、同樣指標與拍型的對照組只留一個，新的蓋過舊的）。 */
+  function savePair(pair) {
+    const g = guard(); if (g) return g;
+    const idx = structuredClone(freshIndex());
+    const r = validatePair({ ...pair, id: pair.id || newId(now(), rnd), at: iso() });
+    if (!r.ok) return { ok: false, reason: 'invalid' };
+    const p = r.pair;
+    const sa = idx.sessions.find(x => x.id === p.a), sb = idx.sessions.find(x => x.id === p.b);
+    if (!sa || !sb || sa.profileId !== p.profileId || sb.profileId !== p.profileId) return { ok: false, reason: 'missing' };
+    const old = idx.pairs.find(x => x.id === p.id || (x.a === p.a && x.b === p.b && x.metric === p.metric && x.type === p.type));
+    if (old) p.id = old.id;
+    idx.pairs = idx.pairs.filter(x => x.id !== p.id).concat([p]);
+    const c = commit(idx);
+    return c.ok ? { ok: true, id: p.id, created: !old } : c;
+  }
+  function deletePair(id) {
+    const g = guard(); if (g) return g;
+    const idx = structuredClone(freshIndex());
+    idx.pairs = idx.pairs.filter(x => x.id !== id);
+    return commit(idx);
+  }
+  /** 改索引摘要上的標記（有動作片段、有保留影片）。 */
+  function setFlags(id, flags) {
+    const g = guard(); if (g) return g;
+    const idx = structuredClone(freshIndex());
+    const s = idx.sessions.find(x => x.id === id); if (!s) return { ok: false, reason: 'missing' };
+    if (flags.hasClip != null) s.hasClip = !!flags.hasClip;
+    if (flags.hasVideo != null) s.hasVideo = !!flags.hasVideo;
+    return commit(idx);
   }
 
   // ---------- 匯出入 ----------
@@ -306,8 +364,118 @@ export function createProgressStore(opts = {}) {
     activeProfile: () => st.index.profiles.find(p => p.id === st.index.activeProfile) || null,
     sessionsOf: (pid) => st.index.sessions.filter(s => s.profileId === pid).sort((a, b) => String(b.at).localeCompare(String(a.at))),
     addProfile, renameProfile, deleteProfile, setActive, setAutoSave, updateProfile,
-    saveSession, getSession, updateSessionMeta, deleteSession, deleteOldest, deleteAll,
+    saveSession, getSession, updateSessionMeta, deleteSession, deleteOldest, deleteAll, setFocus, endFocus, savePair, deletePair, setFlags,
     exportJSON, exportCSV, previewImport, importPlan, newId: () => newId(now(), rnd),
     brokenText: () => st.broken?.text ?? null,
+  };
+}
+
+// ---------- 動作片段與保留影片（IndexedDB，規格 5.1、5.4、5.5、第 6 節） ----------
+// 資料庫 motionlab-tennis（版本 1）：物件庫 clips、videos，主鍵都是 sessionId。
+// IndexedDB 不能用、被擋、空間不足時：紀錄照存，只是動作片段與影片不存；每個函式都回傳 { ok, reason }，不丟例外。
+export const DB_VERSION = 1;
+export const MEDIA_LIMITS = { clips: 30, keepPairs: 10, videos: 4, videoBytes: 200 * 1024 * 1024, videoSec: 90, freeFactor: 1.5 };
+const idbQuota = (e) => !!e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
+
+/** opts：{ indexedDB（預設 globalThis.indexedDB；給 null 模擬不能用）, storage（navigator.storage，給 estimate 用） } */
+export function createMediaStore(opts = {}) {
+  const idb = opts.indexedDB === undefined ? globalThis.indexedDB : opts.indexedDB;
+  const storageApi = opts.storage === undefined ? globalThis.navigator?.storage : opts.storage;
+  let dbp = null, lastError = null;
+  function open() {
+    if (!idb) return Promise.resolve(null);
+    if (dbp) return dbp;
+    dbp = new Promise((resolve) => {
+      let req;
+      try { req = idb.open(DB_NAME, DB_VERSION); } catch (e) { lastError = e; resolve(null); return; }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        for (const name of ['clips', 'videos']) if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'sessionId' });
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        // 「刪除所有資料」會刪整個資料庫：先關掉自己的連線，刪除才不會被擋住
+        db.onversionchange = () => { try { db.close(); } catch { /* 已關閉 */ } dbp = null; };
+        resolve(db);
+      };
+      req.onerror = () => { lastError = req.error; resolve(null); };
+      req.onblocked = () => { lastError = new Error('blocked'); };
+    }).then((db) => { if (!db) dbp = null; return db; });
+    return dbp;
+  }
+  /** 跑一個交易。fn(store) 回傳 request（或不回傳）。結果：{ ok, value } 或 { ok:false, reason }。 */
+  async function run(name, mode, fn) {
+    const db = await open();
+    if (!db) return { ok: false, reason: 'unavailable' };
+    return new Promise((resolve) => {
+      let t, req, value;
+      try {
+        t = db.transaction(name, mode);
+        req = fn(t.objectStore(name));
+        if (req) req.onsuccess = () => { value = req.result; };
+      } catch (e) { resolve({ ok: false, reason: idbQuota(e) ? 'quota' : 'error', error: e }); return; }
+      t.oncomplete = () => resolve({ ok: true, value });
+      t.onerror = () => { const e = t.error || req?.error; resolve({ ok: false, reason: idbQuota(e) ? 'quota' : 'error', error: e }); };
+      t.onabort = () => { const e = t.error || req?.error; resolve({ ok: false, reason: idbQuota(e) ? 'quota' : 'error', error: e }); };
+    });
+  }
+  const put = (name, rec) => run(name, 'readwrite', (s) => s.put(rec));
+  const get = (name, id) => run(name, 'readonly', (s) => s.get(id));
+  const del = (name, id) => run(name, 'readwrite', (s) => s.delete(id));
+  const all = (name) => run(name, 'readonly', (s) => s.getAll());
+
+  /** 各片段的 { sessionId, savedAt, strokes }（不含座標）。 */
+  async function clipList() {
+    const r = await all('clips');
+    return r.ok ? { ok: true, list: (r.value || []).map(c => ({ sessionId: c.sessionId, savedAt: c.savedAt, strokes: c.strokes?.length || 0 })) } : r;
+  }
+  /**
+   * 存片段，然後把超過上限的舊片段刪掉（不刪 keep 裡的：目前的基準與最近 10 個對照組的紀錄）。
+   * 回傳 { ok, removed: [被刪掉片段的 sessionId] }。
+   */
+  async function putClip(clip, keep = []) {
+    const r = await put('clips', clip);
+    if (!r.ok) return r;
+    const l = await clipList();
+    const removed = [];
+    if (l.ok && l.list.length > MEDIA_LIMITS.clips) {
+      const keepSet = new Set([...keep, clip.sessionId]);
+      const old = l.list.filter(c => !keepSet.has(c.sessionId)).sort((a, b) => String(a.savedAt).localeCompare(String(b.savedAt)));
+      for (const c of old.slice(0, l.list.length - MEDIA_LIMITS.clips)) { const d = await del('clips', c.sessionId); if (d.ok) removed.push(c.sessionId); }
+    }
+    return { ok: true, removed };
+  }
+  /** 影片的清單（含檔案大小，不讀影片內容到記憶體以外的地方）。 */
+  async function videoList() {
+    const r = await all('videos');
+    return r.ok ? { ok: true, list: (r.value || []).map(v => ({ sessionId: v.sessionId, name: v.name, type: v.type, size: v.size, savedAt: v.savedAt })) } : r;
+  }
+  /**
+   * 保留影片（使用者明確勾選才呼叫）。檢查：最多 4 支、每支 ≤ 200 MB、≤ 90 秒、剩餘空間 > 檔案大小 × 1.5。
+   * 回傳 { ok } 或 { ok:false, reason: 'unavailable'｜'quota'｜'count'｜'size'｜'long'｜'space'｜'error' }。
+   */
+  async function putVideo(sessionId, file, { duration } = {}) {
+    const size = file?.size ?? 0;
+    if (size > MEDIA_LIMITS.videoBytes) return { ok: false, reason: 'size' };
+    if (Number.isFinite(duration) && duration > MEDIA_LIMITS.videoSec) return { ok: false, reason: 'long' };
+    const l = await videoList();
+    if (!l.ok) return l;
+    if (!l.list.some(v => v.sessionId === sessionId) && l.list.length >= MEDIA_LIMITS.videos) return { ok: false, reason: 'count' };
+    try {
+      const est = await storageApi?.estimate?.();
+      if (est && Number.isFinite(est.quota) && Number.isFinite(est.usage) && est.quota - est.usage < size * MEDIA_LIMITS.freeFactor) return { ok: false, reason: 'space' };
+    } catch { /* 量不到就照存，失敗時再說明 */ }
+    return put('videos', { sessionId, blob: file, name: String(file.name || '').slice(0, 200), type: String(file.type || '').slice(0, 60), size, savedAt: new Date().toISOString() });
+  }
+  async function deleteFor(sessionId) {
+    const a = await del('clips', sessionId), b = await del('videos', sessionId);
+    return { ok: a.ok && b.ok, reason: a.reason || b.reason };
+  }
+  return {
+    open, available: async () => !!(await open()), get lastError() { return lastError; },
+    putClip, getClip: (id) => get('clips', id), deleteClip: (id) => del('clips', id), clipList,
+    putVideo, getVideo: (id) => get('videos', id), deleteVideo: (id) => del('videos', id), videoList,
+    deleteFor,
+    close: async () => { const db = await dbp; try { db?.close(); } catch { /* 已關閉 */ } dbp = null; },
   };
 }

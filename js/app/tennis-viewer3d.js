@@ -113,9 +113,10 @@ const lerpPose = (p, q, u) => p.map((a, j) => [a[0] + (q[j][0] - a[0]) * u, a[1]
 
 /**
  * host：放 3D 畫面的元素（裡面可以有 .hud-tl／.hud-tr／.hud-bl，標註框會避開它們）。
- * 回傳 { setStroke, setFrame, setMode, setView, setAnnot, resize, dispose, ok }；沒有 WebGL 時回傳 null。
+ * opts.onOrbit({ az, elv, dist })：使用者拖曳或縮放之後呼叫（前後對照讓兩個視窗一起轉）；opts.onlyKey：只為這個指標加標註框。
+ * 回傳 { setStroke, setFrame, setMode, setView, setAnnot, getOrbit, setOrbit, resize, dispose, ok }；沒有 WebGL 時回傳 null。
  */
-export function createTennisViewer(host, res) {
+export function createTennisViewer(host, res, opts = {}) {
   let renderer;
   try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false }); } catch { return null; }
   const S = res.S, n = S.n;
@@ -209,6 +210,7 @@ export function createTennisViewer(host, res) {
     labels.length = 0; svg.textContent = '';
   }
   function addLabel(key, anchor, s) {
+    if (opts.onlyKey && key !== opts.onlyKey) return;   // 前後對照：只標要比的那個指標，畫面才不會被標註框蓋住
     const m = METRIC[key], v = s.metrics[key]; if (v == null) return;
     const bad = s.flags.includes(key), cv = s.corMetrics[key];
     const el = document.createElement('div');
@@ -220,6 +222,7 @@ export function createTennisViewer(host, res) {
   }
   /** 自己寫內容的標註框（揮拍空間用）。 */
   function addTextLabel(key, anchor, title, value, sub, bad) {
+    if (opts.onlyKey && key !== opts.onlyKey) return;
     const el = document.createElement('div');
     el.className = 'tv-label ' + (bad ? 'bad' : 'ok');
     for (const [cls, txt] of [['k', title], ['v', value], ['k', sub]]) { if (!txt) continue; const e = document.createElement('span'); e.className = cls; e.textContent = txt; el.append(e); }
@@ -367,11 +370,11 @@ export function createTennisViewer(host, res) {
     if (pts.size === 1) { az -= (e.clientX - p[0]) * 0.008; elv = Math.max(-0.15, Math.min(1.45, elv + (e.clientY - p[1]) * 0.006)); }
     pts.set(e.pointerId, [e.clientX, e.clientY]);
     if (pts.size === 2) { const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) dist = Math.max(2.4, Math.min(11, dist * pinch / d)); pinch = d; }
-    render();
+    render(); opts.onOrbit?.({ az, elv, dist });
   });
   const up = (e) => { pts.delete(e.pointerId); pinch = 0; };
   dom.addEventListener('pointerup', up); dom.addEventListener('pointercancel', up);
-  dom.addEventListener('wheel', (e) => { e.preventDefault(); dist = Math.max(2.4, Math.min(11, dist * (1 + e.deltaY * 0.001))); render(); }, { passive: false });
+  dom.addEventListener('wheel', (e) => { e.preventDefault(); dist = Math.max(2.4, Math.min(11, dist * (1 + e.deltaY * 0.001))); render(); opts.onOrbit?.({ az, elv, dist }); }, { passive: false });
   const ro = new ResizeObserver(resize); ro.observe(host);
   resize();
   return {
@@ -381,8 +384,10 @@ export function createTennisViewer(host, res) {
     setMode(m) { mode = m; render(); },
     setView,
     setAnnot(on) { if (on === annot) return; annot = on; buildAnnot(); render(); },
+    getOrbit: () => ({ az, elv, dist }),
+    setOrbit(o) { if (!o) return; az = o.az; elv = o.elv; dist = o.dist; render(); },
     refresh() { buildAnnot(); render(); },
     resize,
-    dispose() { ro.disconnect(); clearAnnot(); renderer.dispose(); dom.remove(); overlay.remove(); },
+    dispose() { ro.disconnect(); clearAnnot(); renderer.dispose(); try { renderer.forceContextLoss(); } catch { /* 已釋放 */ } dom.remove(); overlay.remove(); },
   };
 }

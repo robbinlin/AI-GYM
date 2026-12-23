@@ -574,6 +574,7 @@
   <section id="view-tennis" class="view" hidden>
     <div id="tn-notices"></div>
     <div id="tn-save" class="tn-save" role="status" hidden></div>
+    <div id="tn-focus" class="tn-focus" hidden></div>
     <header class="tn-head">
       <p class="eyebrow" id="tn-eyebrow"></p>
       <h1>網球動作 <em>3D 分析</em></h1>
@@ -679,6 +680,14 @@
       <div class="card-head"><h2>球員</h2><span class="sub" id="tnh-profile-sub"></span></div>
       <div id="tnh-profile"></div>
     </section>
+    <section class="card" id="tnh-focus-card" hidden>
+      <div class="card-head"><h2>練習重點</h2><span class="sub">選一個指標，之後的紀錄和基準比</span></div>
+      <div id="tnh-focus"></div>
+    </section>
+    <section class="card" id="tnh-timeline-card" hidden>
+      <div class="card-head"><h2>時間線</h2><span class="sub">每次紀錄的中位數</span></div>
+      <div id="tnh-timeline"></div>
+    </section>
     <section class="card" id="tnh-list-card">
       <div class="card-head"><h2>紀錄</h2><span class="sub" id="tnh-list-sub"></span></div>
       <div id="tnh-list"></div>
@@ -687,6 +696,20 @@
       <div class="card-head"><h2>資料管理</h2><span class="sub" id="tnh-usage"></span></div>
       <div id="tnh-data"></div>
     </section>
+  </section>
+  <!-- 網球：前後對照 -->
+  <section id="view-tn-compare" class="view" hidden>
+    <header class="tn-head">
+      <p class="eyebrow"><span>MOTION LAB</span><b>網球</b><span>影片只在這台裝置上播放</span></p>
+      <h1 id="tnc-title">前後對照</h1>
+      <p class="tn-summary" id="tnc-sub"></p>
+      <div class="actions"><button type="button" class="btn small" id="tnc-back" hidden>回到結果</button><button type="button" class="btn small ghost" id="tnc-history">看進度</button></div>
+    </header>
+    <div id="tnc-verdict" class="card tnc-verdict" role="status"></div>
+    <div id="tnc-notices"></div>
+    <div class="tnc-panes" id="tnc-panes"></div>
+    <div class="card tnc-controls" id="tnc-controls"></div>
+    <div class="actions" id="tnc-actions"></div>
   </section>
   <!-- 排球：選片段、校正、分析 -->
   <section id="view-vb-setup" class="view" hidden>

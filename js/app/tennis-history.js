@@ -1,12 +1,14 @@
 // 網球「我的進度」的介面（規格 4.1、4.2 的 1–3、4.6 的 1、4、5、6、第 6 節、第 13 節）：
 // 首頁的卡片、結果頁的儲存提示與自動儲存、#view-tn-history 畫面（球員、紀錄列表、資料管理）。
-// 時間線（M4）、練習重點與前後對照（M3）、保留影片（M5）不在這裡。
+// 也包含：練習重點卡與對照組列表（M3）、時間線圖（M4）、動作片段與保留影片的管理（M5）。前後對照畫面在 tennis-compare.js。
 // 使用者打的字（球員名稱、紀錄名稱、備註、匯入檔的內容）一律當成文字節點。
-import { createProgressStore } from './tennis-storage.js';
-import { sessionFromResult, labelFromName, exportFilename, LIMITS, IMPORT_MSG, cleanName } from '../sports/tennis/history.js';
+import { createProgressStore, createMediaStore, MEDIA_LIMITS } from './tennis-storage.js';
+import { sessionFromResult, labelFromName, exportFilename, LIMITS, IMPORT_MSG, cleanName, timeline, timelineTypes, timelineMetrics, FOCUS_METRICS } from '../sports/tennis/history.js';
 import { TYPE_NAME } from '../sports/tennis/strokes.js';
 import { ISSUE } from '../sports/tennis/diagnose.js';
-import { METRIC } from '../sports/tennis/metrics.js';
+import { METRIC, fmtValue, fmtNum, thresholds } from '../sports/tennis/metrics.js';
+import { SPACING_MODE, SPACE_GOAL } from '../sports/tennis/spacing.js';
+import { VERDICT_NAME } from '../sports/tennis/compare.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => {
@@ -28,6 +30,10 @@ const MSG = {
 const fmtDate = (iso) => { const d = new Date(iso); if (Number.isNaN(+d)) return '—'; const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}/${z(d.getMonth() + 1)}/${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
 const kb = (b) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 const typesText = (t) => Object.entries(t || {}).map(([k, n]) => `${TYPE_NAME[k] || k} ${n}`).join('、');
+const svgEl = (tag, attrs = {}, text) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+const focusName = (metric, type) => `${METRIC[metric]?.name || metric}（${TYPE_NAME[type] || type}）`;
+const md = (iso) => { const d = new Date(iso); return Number.isNaN(+d) ? '—' : `${d.getMonth() + 1}/${d.getDate()}`; };
+const focusable = (k) => FOCUS_METRICS.includes(k) && (k !== 'space' || SPACING_MODE === 'classify') && !METRIC[k]?.refOnly;
 
 let inst = null;
 /** 整個頁面共用一個（首頁卡片、結果頁、進度畫面都用它）。ctx：{ show, getDownloads } */
@@ -36,7 +42,10 @@ export function getTennisProgress(ctx) { if (!inst) inst = createTennisProgress(
 function createTennisProgress(ctx0) {
   const ctx = { ...ctx0 };
   const store = createProgressStore();
-  const ui = { cur: null, saved: null, dismissed: false, undoTimer: 0, editTimer: 0, pendingEdit: null, fail: null, flash: null, importPlan: null, edit: null, confirm: null, hooks: null };
+  const media = createMediaStore();
+  let api = null;
+  const getCompare = async () => (await import('./tennis-compare.js')).getTennisCompare({ show: ctx.show, progress: api });
+  const ui = { cur: null, saved: null, dismissed: false, undoTimer: 0, editTimer: 0, pendingEdit: null, fail: null, flash: null, importPlan: null, edit: null, confirm: null, hooks: null, tlType: null, tlOffset: {}, tlTable: {}, tlSel: null, mediaStat: null };
   if (typeof window !== 'undefined') window.addEventListener('storage', (e) => store.handleStorageEvent(e));
   store.onChange(() => { renderHome(); if (visible()) renderView(); });
   const visible = () => { const v = $('#view-tn-history'); return v && !v.hidden; };
@@ -117,7 +126,7 @@ function createTennisProgress(ctx0) {
       const out = h('div');
       msg.append(h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn small', onclick: () => download(exportFilename(), JSON.stringify(store.exportJSON({ includeDemo: true }), null, 1), 'application/json', out) }, '匯出全部（JSON）'),
-        h('button', { type: 'button', class: 'btn small', onclick: () => { const d = store.deleteOldest(20); flashMsg(d.ok ? `已刪除最舊的 ${d.deleted} 筆（基準與對照組沒有刪）。` : '刪除失敗。'); if (ui.cur && !ui.saved && ui.fail) { const again = saveCurrent(); if (again.ok) armUndo(); } renderSaveBar(); } }, '刪除最舊的 20 筆')), out);
+        h('button', { type: 'button', class: 'btn small', onclick: () => { const d = store.deleteOldest(20); for (const id of d.ids || []) media.deleteFor(id); flashMsg(d.ok ? `已刪除最舊的 ${d.deleted} 筆（基準與對照組沒有刪）。` : '刪除失敗。'); if (ui.cur && !ui.saved && ui.fail) { const again = saveCurrent(); if (again.ok) armUndo(); } renderSaveBar(); } }, '刪除最舊的 20 筆')), out);
     }
     box.append(msg);
   }
@@ -157,6 +166,15 @@ function createTennisProgress(ctx0) {
     bar.hidden = !bar.childNodes.length;
     if (btn) { btn.hidden = !!ui.saved || s.readonly || (first && !ui.dismissed); btn.onclick = manualSave; }
   }
+  /** 前後對照要用的：目前的結果還沒存就存起來（沒有球員就建立「我」）。 */
+  function saveNow() {
+    if (!ui.cur || ui.cur.info.demo) return { ok: false };
+    if (ui.saved) return { ok: true };
+    if (!store.index.profiles.length) { const p = store.addProfile('我'); if (!p.ok) { ui.fail = p; renderSaveBar(); return p; } }
+    const r = saveCurrent(); if (r.ok) armUndo();
+    renderSaveBar();
+    return r;
+  }
   function manualSave() {
     if (!ui.cur) return;
     if (!store.index.profiles.length) { const p = store.addProfile('我'); if (!p.ok) { ui.fail = p; renderSaveBar(); return; } }
@@ -165,8 +183,8 @@ function createTennisProgress(ctx0) {
   }
   function undoSave() {
     if (!ui.saved) return;
-    const r = store.deleteSession(ui.saved.id);
-    if (r.ok) { ui.saved = null; flashMsg('已復原，這次的結果沒有存。'); } else ui.fail = r;
+    const id = ui.saved.id, r = store.deleteSession(id);
+    if (r.ok) { media.deleteFor(id); ui.saved = null; flashMsg('已復原，這次的結果沒有存。'); } else ui.fail = r;
     clearTimeout(ui.undoTimer);
     renderSaveBar();
   }
@@ -201,11 +219,23 @@ function createTennisProgress(ctx0) {
     const before = analyzeTennis(makeTennisRaw({ headingDeg: 30, strokes: [24, 28, 31, 26].map(turn => ({ kind: 'forehand', ...GOOD, turn })) }));
     const after = analyzeTennis(makeTennisRaw({ headingDeg: 30, seed: 3, strokes: [52, 58, 47, 61, 55].map(turn => ({ kind: 'forehand', ...GOOD, turn })) }));
     const t0 = Date.now() - 3 * 86400000;
+    const made = [];
     for (const [res, at, label] of [[before, t0, '示範：之前'], [after, Date.now() - 60000, '示範：之後']]) {
-      const r = store.saveSession(sessionFromResult(res, { id: store.newId(), profileId: p.id, at: new Date(at).toISOString(), label, demo: true, source: { name: '示範資料' } }));
+      const sess = sessionFromResult(res, { id: store.newId(), profileId: p.id, at: new Date(at).toISOString(), label, demo: true, source: { name: '示範資料', width: 720, height: 1280, fps: 30 } });
+      const r = store.saveSession(sess);
       if (!r.ok) { flashFail(r); return; }
+      made.push({ res, session: store.getSession(r.id).session });
     }
-    flashMsg('已建立「示範球員」和兩筆合成的紀錄（之前、之後）。這些資料標記為示範，匯出時預設不含，可以整個刪掉。');
+    // 練習重點（之前那筆當基準）＋一個對照組；動作片段存進 IndexedDB（之後重新整理再打開時只有骨架）
+    const [{ verdict }, cmp] = await Promise.all([import('../sports/tennis/compare.js'), getCompare()]);
+    const F = { metric: 'turn', type: 'forehand' };
+    store.setFocus(p.id, { ...F, baseline: made[0].session.id });
+    const v = verdict(made[0].session, made[1].session, F);
+    const { representative } = await import('../sports/tennis/compare.js');
+    store.savePair({ profileId: p.id, a: made[0].session.id, b: made[1].session.id, ...F, strokeA: representative(made[0].session, F.type, F.metric)?.key ?? null, strokeB: representative(made[1].session, F.type, F.metric)?.key ?? null, anchor: 'metric', verdict: v.code, medA: v.mA, medB: v.mB });
+    for (const m of made) { cmp.demoMem.set(m.session.id, m.res); await cmp.saveClip(m.session, m.res, F.type, F.metric); }
+    refreshMedia();
+    flashMsg('已建立「示範球員」、兩筆合成的紀錄（之前、之後）、練習重點「引拍轉肩（正拍）」和一個對照組。這些資料標記為示範，匯出時預設不含，可以整個刪掉。');
   }
   function flashFail(r) { ui.failView = r; if (visible()) renderView(); }
 
@@ -234,7 +264,7 @@ function createTennisProgress(ctx0) {
     }
     if (s.writeBackFailed) note('', '進度資料已經更新成新的格式，但存不回去', '這次開啟期間照常使用；原本的資料沒有被改動。');
     if (s.usage.warn) note('', '儲存空間快滿了', `已用 ${kb(s.usage.bytes)}／上限 2.5 MB，紀錄 ${s.usage.sessions}／${LIMITS.sessions} 筆。建議先匯出 JSON，再刪掉舊的紀錄。`);
-    renderProfiles(); renderList(); renderData();
+    renderProfiles(); renderFocusCard(); renderTimeline(); renderList(); renderData();
   }
 
   function renderProfiles() {
@@ -277,7 +307,7 @@ function createTennisProgress(ctx0) {
       const pp = idx.profiles.find(x => x.id === ui.confirm.id);
       if (pp) {
         const n = store.sessionsOf(pp.id).length;
-        box.append(confirmBox(`要刪除球員「${pp.name}」嗎？會一併刪掉他的 ${n} 筆紀錄、練習重點與對照組，刪了不能復原。`, '確定刪除球員', () => { store.deleteProfile(pp.id); ui.confirm = null; ui.flash = `已刪除「${pp.name}」和他的 ${n} 筆紀錄。`; renderView(); renderHome(); }, () => { ui.confirm = null; renderProfiles(); }));
+        box.append(confirmBox(`要刪除球員「${pp.name}」嗎？會一併刪掉他的 ${n} 筆紀錄、練習重點、對照組、動作片段與保留的影片，刪了不能復原。`, '確定刪除球員', () => { const ids = store.sessionsOf(pp.id).map(x => x.id); if (store.deleteProfile(pp.id).ok) for (const id of ids) media.deleteFor(id); ui.confirm = null; ui.flash = `已刪除「${pp.name}」和他的 ${n} 筆紀錄。`; renderView(); renderHome(); }, () => { ui.confirm = null; renderProfiles(); }));
       }
     }
   }
@@ -285,6 +315,249 @@ function createTennisProgress(ctx0) {
     const okBtn = h('button', { type: 'button', class: 'btn small danger', 'data-confirm': 'ok', onclick: onOk }, okLabel);
     setTimeout(() => okBtn.focus(), 0);
     return h('div', { class: 'tn-confirm', role: 'alertdialog', 'aria-label': text }, h('p', { text }), h('div', { class: 'actions' }, okBtn, h('button', { type: 'button', class: 'btn small ghost', onclick: onCancel }, '取消')));
+  }
+
+  // ---------- 練習重點卡與對照組（規格 4.6.2） ----------
+  function latestWithType(pid, type) { return store.sessionsOf(pid).find(x => (x.types?.[type] || 0) > 0 && !store.isBad(x.id)) || null; }
+  function renderFocusCard() {
+    const box = $('#tnh-focus'); if (!box) return;
+    box.textContent = '';
+    const p = store.activeProfile();
+    $('#tnh-focus-card').hidden = !p;
+    if (!p) return;
+    const f = p.focus, idx = store.index;
+    const pairs = idx.pairs.filter(x => x.profileId === p.id).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    if (f) {
+      const base = f.baseline ? idx.sessions.find(x => x.id === f.baseline) : null;
+      const last = pairs.find(x => x.metric === f.metric && x.type === f.type);
+      box.append(h('p', { id: 'tnh-focus-text' }, '目前的練習重點：', h('b', { text: focusName(f.metric, f.type) }), '。',
+        base ? `基準：${fmtDate(base.at)}「${base.label}」。` : '還沒有基準（下一筆有這個拍型的紀錄會自動成為基準）。',
+        last ? `最近一次的結論：${VERDICT_NAME[last.verdict] || '—'}（${fmtDate(last.at)}）。` : ''));
+    } else box.append(h('p', { class: 'help', text: '還沒有練習重點。可以在結果頁的問題卡按「設為練習重點」，或在這裡選一個（最近一筆有這個拍型的紀錄會當基準）。' }));
+    // 改重點：指標＋拍型，基準＝最近一筆有這個拍型的紀錄
+    const types = timelineTypes(idx, p.id).types;
+    const opts = [];
+    for (const t of types) for (const k of FOCUS_METRICS) if (focusable(k) && METRIC[k].types.includes(t) && idx.sessions.some(x => x.profileId === p.id && x.trend?.[t]?.[k])) opts.push({ metric: k, type: t });
+    if (ui.edit?.kind === 'focus' && opts.length) {
+      const sel = h('select', { id: 'tnh-focus-select', 'aria-label': '練習重點' }, ...opts.map((o, i) => h('option', { value: String(i), selected: f && o.metric === f.metric && o.type === f.type }, focusName(o.metric, o.type))));
+      box.append(h('div', { class: 'tn-inline-edit' }, h('label', { class: 'field inline' }, h('span', { text: '新的練習重點' }), sel),
+        h('p', { class: 'fine', text: '舊的重點會記在進度裡（時間線上看得到期間）；基準改成最近一筆有這個拍型的紀錄。' }),
+        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small primary', id: 'tnh-focus-ok', onclick: () => { const o = opts[+sel.value]; const b = latestWithType(p.id, o.type); const r = store.setFocus(p.id, { ...o, baseline: b?.id ?? null }); ui.edit = null; ui.flash = r.ok ? `練習重點改成「${focusName(o.metric, o.type)}」。` : MSG.quota; renderView(); renderHome(); } }, '設為練習重點'),
+          h('button', { type: 'button', class: 'btn small ghost', onclick: () => { ui.edit = null; renderFocusCard(); } }, '取消'))));
+    } else {
+      box.append(h('div', { class: 'actions' },
+        opts.length ? h('button', { type: 'button', class: 'btn small', id: 'tnh-focus-change', disabled: ro(), onclick: () => { ui.edit = { kind: 'focus' }; renderFocusCard(); } }, f ? '改重點' : '選練習重點') : null,
+        f ? h('button', { type: 'button', class: 'btn small ghost', id: 'tnh-focus-end', disabled: ro(), onclick: () => { const r = store.endFocus(p.id); ui.flash = r.ok ? '已結束這個練習重點（期間記在進度裡）。' : MSG.quota; renderView(); renderHome(); } }, '結束這個重點') : null));
+    }
+    if (pairs.length) {
+      const ul = h('ul', { class: 'tnh-pairs', id: 'tnh-pairs' });
+      for (const pr of pairs) {
+        const a = idx.sessions.find(x => x.id === pr.a), b = idx.sessions.find(x => x.id === pr.b);
+        ul.append(h('li', {}, h('span', {}, h('b', { text: VERDICT_NAME[pr.verdict] || '—' }), `・${focusName(pr.metric, pr.type)}・${a ? md(a.at) : '?'} → ${b ? md(b.at) : '?'}`, pr.medA != null && pr.medB != null ? `（${fmtValue(pr.metric, pr.medA)} → ${fmtValue(pr.metric, pr.medB)}）` : ''),
+          h('button', { type: 'button', class: 'btn small', 'data-pair': pr.id, 'aria-label': `打開對照組：${focusName(pr.metric, pr.type)}，${a ? fmtDate(a.at) : ''} 到 ${b ? fmtDate(b.at) : ''}`, onclick: () => openPair(pr.id) }, '打開')));
+      }
+      box.append(h('h3', { text: '對照組' }), ul);
+    }
+  }
+  async function openPair(id) { const c = await getCompare(); if (!c.openPair(id)) { ui.flash = '這個對照組的紀錄讀不出來。'; renderView(); } }
+  async function openSessions(a, b, metric, type) { const c = await getCompare(); return c.openSessions(a, b, metric, type); }
+
+  // ---------- 時間線（規格 4.6.3） ----------
+  function renderTimeline() {
+    const card = $('#tnh-timeline-card'), box = $('#tnh-timeline'); if (!box) return;
+    box.textContent = '';
+    const p = store.activeProfile();
+    const tt = p ? timelineTypes(store.index, p.id) : { types: [] };
+    card.hidden = !tt.types.length;
+    if (!tt.types.length) return;
+    if (!tt.types.includes(ui.tlType)) ui.tlType = tt.def;
+    const type = ui.tlType;
+    box.append(h('div', { class: 'seg', role: 'group', 'aria-label': '拍型', id: 'tnh-tl-types' }, ...tt.types.map(t => h('button', { type: 'button', class: 'btn small' + (t === type ? ' on' : ''), 'aria-pressed': t === type ? 'true' : 'false', 'data-type': t, onclick: () => { ui.tlType = t; ui.tlSel = null; renderTimeline(); } }, `${TYPE_NAME[t] || t}（${tt.counts[t]} 拍）`))));
+    const { main, other } = timelineMetrics(store.index, p.id, type);
+    const first = main.length ? main : other.slice(0, 1);
+    const rest = main.length ? other : other.slice(1);
+    for (const k of first) box.append(chartCard(p, type, k));
+    if (rest.length) {
+      const det = h('details', { class: 'tnh-more', id: 'tnh-tl-more' }, h('summary', { text: `顯示其他指標（${rest.length}）` }));
+      det.addEventListener('toggle', () => { if (det.open && !det.dataset.done) { det.dataset.done = '1'; for (const k of rest) det.append(chartCard(p, type, k)); } });
+      box.append(det);
+    }
+    box.append(h('p', { class: 'fine', text: '每一點是那次紀錄裡這個拍型的中位數，上下短線是第 25 到第 75 百分位；空心點是有效拍數少於 3 拍。菱形是練習重點的基準，底色是練習重點的期間，上方的括線連起一個對照組。橫軸是紀錄的先後（等距），不是實際的日期間隔。' }));
+  }
+  function chartCard(p, type, metric) {
+    const key = `${type}.${metric}`, offset = ui.tlOffset[key] || 0;
+    const tl = timeline(store.index, p.id, type, metric, { offset });
+    const m = METRIC[metric];
+    const wrap = h('figure', { class: 'tl-chart', 'data-metric': metric });
+    const unit = m.unit === '°' ? '度' : m.unit;
+    wrap.append(h('figcaption', {}, h('b', { text: m.name }), h('span', { class: 'sub', text: `${unit}・目標 ${m.target}` })));
+    const plot = h('div', { class: 'tl-plot' });
+    wrap.append(plot);
+    const tip = h('div', { class: 'tl-tip', role: 'status', hidden: true });
+    plot.append(tip);
+    const sel = h('div', { class: 'tl-sel', id: `tl-sel-${metric}` });
+    const tableOn = !!ui.tlTable[key];
+    const table = tableOn ? tlTable(tl, metric) : null;
+    const nav = h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'table', 'aria-expanded': tableOn ? 'true' : 'false', onclick: () => { ui.tlTable[key] = !tableOn; renderTimeline(); } }, tableOn ? '收起表格' : '改用表格看'),
+      tl.earlier > 0 ? h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'earlier', onclick: () => { ui.tlOffset[key] = offset + 60; renderTimeline(); } }, `看更早的（還有 ${tl.earlier} 筆）`) : null,
+      offset ? h('button', { type: 'button', class: 'btn small ghost', onclick: () => { ui.tlOffset[key] = 0; renderTimeline(); } }, '看最近的') : null);
+    wrap.append(sel, nav);
+    if (table) wrap.append(table);
+    // 版面寬度量得到之後才畫（座標就是螢幕像素，字才不會被縮小）
+    requestAnimationFrame(() => drawChart(plot, tip, sel, tl, p));
+    return wrap;
+  }
+  function drawChart(plot, tip, sel, tl, prof) {
+    const { points: P, metric } = tl, n = P.length, m = METRIC[metric];
+    plot.querySelector('svg')?.remove();
+    const W = Math.max(280, Math.round(plot.clientWidth || 600)), H = 200, L = 42, R = 14, T = 30, B = 26, pw = W - L - R, ph = H - T - B;
+    const slot = pw / Math.max(1, n), x = (i) => L + slot * (i + 0.5);
+    const vals = P.flatMap(q => [q.med, q.q1, q.q3]).filter(Number.isFinite), lines = thresholds(metric);
+    const band = m.dir === 'range' ? [m.goalLo ?? SPACE_GOAL[0], m.goalHi ?? SPACE_GOAL[1]] : null;
+    let lo = Math.min(...vals, ...lines, ...(band || [])), hi = Math.max(...vals, ...lines, ...(band || []));
+    if (!(hi > lo)) { lo -= 1; hi += 1; }
+    const span0 = hi - lo; lo -= span0 * 0.08; hi += span0 * 0.08;
+    const stepRaw = (hi - lo) / 4, mag = Math.pow(10, Math.floor(Math.log10(stepRaw))), step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s2 => s2 >= stepRaw) || stepRaw;
+    lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+    const y = (v) => T + (hi - v) / (hi - lo) * ph;
+    const svg = svgEl('svg', { class: 'tl-svg', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': `${m.name}的時間線：${n} 筆紀錄${n ? `，最近一次中位數 ${fmtValue(metric, P[n - 1].med)}` : ''}。數字也可以用「改用表格看」查看。` });
+    // 練習重點的期間（底色＋名稱）
+    for (const f of tl.focus) {
+      const x0 = x(f.i0) - slot / 2, x1 = x(f.i1) + slot / 2;
+      svg.append(svgEl('rect', { class: 'tl-focus' + (f.metric === metric ? ' same' : ''), x: x0, y: T, width: x1 - x0, height: ph }));
+      svg.append(svgEl('text', { class: 'tl-focus-label', x: x0 + 4, y: T + 12 }, `重點：${METRIC[f.metric]?.short || METRIC[f.metric]?.name || f.metric}${f.current ? '（目前）' : ''}`));
+    }
+    if (band) svg.append(svgEl('rect', { class: 'tl-band', x: L, y: y(band[1]), width: pw, height: Math.max(1, y(band[0]) - y(band[1])) }));
+    for (let v = lo; v <= hi + step * 1e-6; v += step) {
+      svg.append(svgEl('line', { class: 'tl-grid', x1: L, x2: W - R, y1: y(v), y2: y(v) }));
+      svg.append(svgEl('text', { class: 'tl-axis', x: L - 6, y: y(v) + 3.5, 'text-anchor': 'end' }, fmtNum(metric, +v.toFixed(6))));
+    }
+    for (const Lv of lines) {
+      svg.append(svgEl('line', { class: 'tl-ref', x1: L, x2: W - R, y1: y(Lv), y2: y(Lv) }));
+      svg.append(svgEl('text', { class: 'tl-ref-label', x: W - R, y: y(Lv) - 4, 'text-anchor': 'end' }, `門檻 ${fmtValue(metric, Lv)}`));
+    }
+    // 算法改版：斷線並標示
+    for (const i of tl.breaks) {
+      const bx = x(i) - slot / 2;
+      svg.append(svgEl('line', { class: 'tl-break', x1: bx, x2: bx, y1: T, y2: T + ph }));
+      svg.append(svgEl('text', { class: 'tl-focus-label', x: bx + 3, y: T + ph - 4 }, '算法改版'));
+    }
+    const segs = []; let cur = [];
+    P.forEach((q, i) => { if (tl.breaks.includes(i) && cur.length) { segs.push(cur); cur = []; } cur.push(i); });
+    if (cur.length) segs.push(cur);
+    for (const sg of segs) if (sg.length > 1) svg.append(svgEl('path', { class: 'tl-line', d: sg.map((i, k) => `${k ? 'L' : 'M'}${x(i).toFixed(1)} ${y(P[i].med).toFixed(1)}`).join('') }));
+    // 每筆：上下短線（第 25–75 百分位）＋點（中位數）
+    P.forEach((q, i) => {
+      if (Number.isFinite(q.q1) && Number.isFinite(q.q3) && q.q3 > q.q1) svg.append(svgEl('line', { class: 'tl-iqr', x1: x(i), x2: x(i), y1: y(q.q3), y2: y(q.q1) }));
+      const cls = 'tl-pt' + (q.hollow ? ' hollow' : '') + (q.baseline ? ' base' : '');
+      if (q.baseline) { const r = 6.5, cx = x(i), cy = y(q.med); svg.append(svgEl('path', { class: cls, d: `M${cx} ${cy - r}L${cx + r} ${cy}L${cx} ${cy + r}L${cx - r} ${cy}Z`, 'data-id': q.id })); }
+      else svg.append(svgEl('circle', { class: cls, cx: x(i), cy: y(q.med), r: 4.5, 'data-id': q.id }));
+    });
+    // 對照組：兩個點之間的括線＋結論
+    tl.pairs.forEach((pr, k) => {
+      const x0 = x(Math.min(pr.ia, pr.ib)), x1 = x(Math.max(pr.ia, pr.ib)), yy = T - 10 - (k % 2) * 0;
+      const g = svgEl('g', { class: 'tl-pair', tabindex: '0', role: 'button', 'aria-label': `對照組：${VERDICT_NAME[pr.verdict] || ''}，按 Enter 打開`, 'data-pair': pr.id });
+      g.append(svgEl('path', { class: 'tl-bracket', d: `M${x0} ${yy + 7}V${yy}H${x1}V${yy + 7}` }));
+      g.append(svgEl('text', { class: 'tl-pair-label', x: (x0 + x1) / 2, y: yy - 4, 'text-anchor': 'middle' }, VERDICT_NAME[pr.verdict] || '對照組'));
+      g.append(svgEl('rect', { class: 'tl-hit', x: x0 - 4, y: yy - 18, width: x1 - x0 + 8, height: 26 }));
+      g.addEventListener('click', () => openPair(pr.id));
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPair(pr.id); } });
+      svg.append(g);
+    });
+    // 日期刻度（放不下就隔幾個標一個）
+    const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(pw / 52))));
+    P.forEach((q, i) => { if (i % every === 0 || i === n - 1) svg.append(svgEl('text', { class: 'tl-axis', x: x(i), y: H - 8, 'text-anchor': 'middle' }, md(q.at))); });
+    // 互動：十字線找最近的一筆；每一點也可以用 Tab 走到
+    const cross = svgEl('line', { class: 'tl-cross', x1: 0, x2: 0, y1: T, y2: T + ph, opacity: 0 });
+    svg.append(cross);
+    const show = (i) => {
+      const q = P[i]; if (!q) return;
+      cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('opacity', 1);
+      tip.textContent = '';
+      tip.append(h('b', { text: fmtValue(metric, q.med) }), h('span', { text: ` 中位數・${fmtDate(q.at)}` }), h('br'), h('span', { text: q.label }), h('br'),
+        h('span', { class: 'fine', text: `第 25–75 百分位 ${fmtNum(metric, q.q1)}–${fmtNum(metric, q.q3)}；有效 ${q.n} 拍${q.nBad ? `，當時超標 ${q.nBad} 拍` : ''}${q.baseline ? '；基準' : ''}${q.hollow ? '；拍數少' : ''}` }));
+      tip.hidden = false;
+      const px = x(i) / W * plot.clientWidth;
+      tip.style.left = `${Math.max(4, Math.min(plot.clientWidth - tip.offsetWidth - 4, px - tip.offsetWidth / 2))}px`;
+      tip.style.top = `${Math.max(0, y(q.med) / H * plot.clientHeight - tip.offsetHeight - 12)}px`;
+    };
+    const hide = () => { cross.setAttribute('opacity', 0); tip.hidden = true; };
+    const nearest = (ev) => { const r = svg.getBoundingClientRect(); const fx = (ev.clientX - r.left) / r.width * W; return Math.max(0, Math.min(n - 1, Math.round((fx - L) / slot - 0.5))); };
+    const hit = svgEl('rect', { class: 'tl-hit', x: L, y: T, width: pw, height: ph });
+    hit.addEventListener('pointermove', (ev) => show(nearest(ev)));
+    hit.addEventListener('pointerleave', hide);
+    hit.addEventListener('click', (ev) => select(nearest(ev)));
+    svg.insertBefore(hit, svg.querySelector('.tl-pair') || cross);
+    P.forEach((q, i) => {
+      const g = svgEl('circle', { class: 'tl-key', cx: x(i), cy: y(q.med), r: 12, tabindex: '0', role: 'button', 'aria-label': `${fmtDate(q.at)}「${q.label}」：中位數 ${fmtValue(metric, q.med)}，有效 ${q.n} 拍。按 Enter 看這筆的摘要` });
+      g.addEventListener('focus', () => show(i)); g.addEventListener('blur', hide);
+      g.addEventListener('pointermove', () => show(i));
+      g.addEventListener('click', () => select(i));
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(i); } });
+      svg.append(g);
+    });
+    function select(i) {
+      const q = P[i]; if (!q) return;
+      sel.textContent = '';
+      const base = prof.focus?.baseline;
+      sel.append(h('p', {}, h('b', { text: q.label }), `（${fmtDate(q.at)}）：中位數 ${fmtValue(metric, q.med)}，有效 ${q.n} 拍。`),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn small', 'data-act': 'goto', onclick: () => { const row = document.querySelector(`.tnh-row[data-id="${q.id}"]`); if (row) { row.classList.add('hl'); row.scrollIntoView({ block: 'center' }); row.querySelector('button')?.focus(); setTimeout(() => row.classList.remove('hl'), 2000); } } }, '看這筆'),
+          base && base !== q.id ? h('button', { type: 'button', class: 'btn small', 'data-act': 'vsbase', onclick: async () => { const r = await openSessions(base, q.id, metric, tl.type); if (!r.ok) { sel.append(h('p', { class: 'err', role: 'alert', text: r.message })); } } }, '和基準比較') : null));
+    }
+    plot.prepend(svg);
+  }
+  function tlTable(tl, metric) {
+    const t = h('table', { class: 'tl-table' });
+    t.append(h('caption', { class: 'visually-hidden', text: `${METRIC[metric].name}的時間線（表格）` }),
+      h('thead', {}, h('tr', {}, ...['日期', '名稱', '中位數', '第 25–75 百分位', '有效拍數', '當時超標', '標記'].map(x => h('th', { scope: 'col', text: x })))));
+    const pairIds = new Set(tl.pairs.flatMap(p => [tl.points[p.ia]?.id, tl.points[p.ib]?.id]));
+    const tb = h('tbody');
+    tl.points.forEach((q, i) => tb.append(h('tr', {}, h('td', { class: 'mono', text: fmtDate(q.at) }), h('td', { text: q.label }), h('td', { class: 'mono', text: fmtValue(metric, q.med) }), h('td', { class: 'mono', text: `${fmtNum(metric, q.q1)}–${fmtNum(metric, q.q3)}` }), h('td', { text: String(q.n) }), h('td', { text: String(q.nBad) }),
+      h('td', { text: [q.baseline ? '基準' : '', pairIds.has(q.id) ? '對照組' : '', q.hollow ? '拍數少' : '', tl.breaks.includes(i) ? `算法改版（${q.algo}）` : '', q.demo ? '示範' : ''].filter(Boolean).join('、') }))));
+    t.append(tb);
+    return h('div', { class: 'table-wrap' }, t);
+  }
+
+  // ---------- 動作片段與保留影片的儲存空間 ----------
+  async function refreshMedia() {
+    const [v, c] = await Promise.all([media.videoList(), media.clipList()]);
+    ui.mediaStat = v.ok && c.ok ? { videos: v.list.length, vbytes: v.list.reduce((a, x) => a + (x.size || 0), 0), clips: c.list.length } : { off: true };
+    const el = $('#tnh-media'); if (el) el.textContent = mediaText();
+  }
+  const mediaText = () => { const m = ui.mediaStat; if (!m) return ''; if (m.off) return '這個瀏覽器不能存動作片段與影片（IndexedDB 不能用）；紀錄的數字照常保存，之後對照時只有數字。'; return `保留影片 ${m.videos}／${MEDIA_LIMITS.videos} 支${m.videos ? `（${kb(m.vbytes)}）` : ''}；動作片段 ${m.clips}／${MEDIA_LIMITS.clips} 筆。`; };
+  function sessionCompare(s) {
+    const p = store.activeProfile();
+    const others = store.sessionsOf(p.id).filter(x => x.id !== s.id && !store.isBad(x.id));
+    if (!others.length) return h('div', { class: 'tn-inline-edit' }, h('p', { class: 'help', text: '這位球員沒有其他紀錄可以比較。' }));
+    const combos = [];
+    for (const t of Object.keys(s.types || {})) for (const k of FOCUS_METRICS) if (focusable(k) && s.trend?.[t]?.[k]) combos.push({ metric: k, type: t });
+    const f = p.focus, def = combos.findIndex(o => f && o.metric === f.metric && o.type === f.type);
+    const so = h('select', { id: 'tnh-cmp-other', 'aria-label': '和哪一筆比較' }, ...others.map(x => h('option', { value: x.id, selected: x.id === f?.baseline }, `${fmtDate(x.at)}・${x.label}`)));
+    const sm = h('select', { id: 'tnh-cmp-metric', 'aria-label': '比較哪一項' }, ...combos.map((o, i) => h('option', { value: String(i), selected: i === Math.max(0, def) }, focusName(o.metric, o.type))));
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    return h('div', { class: 'tn-inline-edit' }, h('label', { class: 'field inline' }, h('span', { text: '和這筆比較' }), so), h('label', { class: 'field inline' }, h('span', { text: '比較哪一項' }), sm),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn small primary', id: 'tnh-cmp-go', disabled: !combos.length, onclick: async () => { const o = combos[+sm.value]; const r = await openSessions(s.id, so.value, o.metric, o.type); if (!r.ok) { err.textContent = r.message; err.hidden = false; } } }, '比較'),
+        h('button', { type: 'button', class: 'btn small ghost', onclick: () => { ui.edit = null; renderList(); } }, '取消')), err);
+  }
+  function videoKeeper(s) {
+    const err = h('p', { class: 'err', role: 'alert', hidden: true });
+    const input = h('input', { type: 'file', id: 'tnh-keep-file', accept: 'video/*', class: 'visually-hidden', onchange: async (e) => {
+      const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+      const full = store.getSession(s.id); if (!full.ok) return;
+      const { checkSameVideo } = await import('./tennis-compare.js');
+      const chk = await checkSameVideo(full.session.source, file);
+      if (!chk.same) { err.textContent = `這不像是原本那支影片（${chk.why.join('；')}），沒有存。`; err.hidden = false; return; }
+      const c = await getCompare();
+      const r = await c.keepVideo(s.id, file, full.session.source?.duration);
+      if (!r.ok) { err.textContent = r.message; err.hidden = false; return; }
+      ui.edit = null; ui.flash = `已把影片留在這台裝置上（${kb(file.size)}）。`; refreshMedia(); renderView();
+    } });
+    return h('div', { class: 'tn-inline-edit' },
+      h('p', { text: '把這筆紀錄原本的影片留在這台裝置上，之後打開它的對照組時可以直接看到影片畫面。影片只存在這台裝置的瀏覽器裡，清除瀏覽器資料就會消失；不會上傳。' }),
+      h('p', { class: 'fine', text: `最多 ${MEDIA_LIMITS.videos} 支，每支 200 MB、90 秒以內。請選原本分析的那支影片（會檢查大小與長度）。` }),
+      h('div', { class: 'actions' }, h('label', { class: 'btn small primary', for: 'tnh-keep-file' }, '選原本的影片'), input, h('button', { type: 'button', class: 'btn small ghost', onclick: () => { ui.edit = null; renderList(); } }, '取消')), err);
   }
 
   function renderList() {
@@ -319,15 +592,22 @@ function createTennisProgress(ctx0) {
       const acts = h('div', { class: 'actions' });
       if (!bad) {
         acts.append(h('button', { type: 'button', class: 'btn small', 'data-act': 'rename', disabled: ro(), 'aria-label': `改名：${s.label}`, onclick: () => { ui.edit = { kind: 'label', id: s.id }; renderList(); } }, '改名'),
-          h('button', { type: 'button', class: 'btn small', 'data-act': 'note', disabled: ro(), 'aria-label': `備註：${s.label}`, onclick: () => { ui.edit = { kind: 'note', id: s.id }; renderList(); } }, '加備註'));
+          h('button', { type: 'button', class: 'btn small', 'data-act': 'note', disabled: ro(), 'aria-label': `備註：${s.label}`, onclick: () => { ui.edit = { kind: 'note', id: s.id }; renderList(); } }, '加備註'),
+          h('button', { type: 'button', class: 'btn small', 'data-act': 'compare', 'aria-label': `和別筆比較：${s.label}`, onclick: () => { ui.edit = { kind: 'compare', id: s.id }; renderList(); } }, '和別筆比較'));
+        if (s.hasClip && !s.hasVideo && !s.demo) acts.append(h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'keep', disabled: ro(), 'aria-label': `保留影片：${s.label}`, onclick: () => { ui.edit = { kind: 'keep', id: s.id }; renderList(); } }, '保留影片…'));
+        if (s.hasVideo) acts.append(h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'drop-video', disabled: ro(), 'aria-label': `刪除保留的影片：${s.label}`, onclick: () => { ui.confirm = { kind: 'video', id: s.id }; renderList(); } }, '刪除保留的影片'));
       }
       acts.append(h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'delete', disabled: ro(), 'aria-label': `刪除：${s.label}`, onclick: () => { ui.confirm = { kind: 'session', id: s.id }; renderList(); } }, '刪除'));
       li.append(acts);
       if (ui.edit && ui.edit.id === s.id && (ui.edit.kind === 'label' || ui.edit.kind === 'note')) li.append(sessionEditor(s));
+      if (ui.edit && ui.edit.id === s.id && ui.edit.kind === 'compare') li.append(sessionCompare(s));
+      if (ui.edit && ui.edit.id === s.id && ui.edit.kind === 'keep') li.append(videoKeeper(s));
+      if (ui.confirm?.kind === 'video' && ui.confirm.id === s.id) li.append(confirmBox(`要刪除「${s.label}」保留在這台裝置上的影片嗎？紀錄與動作片段會留著，之後對照時只有骨架。`, '確定刪除影片', async () => { ui.confirm = null; const c = await getCompare(); const r = await c.dropVideo(s.id); ui.flash = r.ok ? '已刪除保留的影片。' : '影片沒有刪掉。'; refreshMedia(); renderView(); }, () => { ui.confirm = null; renderList(); }));
       if (ui.confirm?.kind === 'session' && ui.confirm.id === s.id) {
-        const extra = [baselines.has(s.id) ? '它是練習重點的基準，刪掉後基準會清空' : '', inPair.has(s.id) ? '它所在的對照組也會一併刪除' : ''].filter(Boolean).join('；');
+        const extra = [baselines.has(s.id) ? '它是練習重點的基準，刪掉後基準會清空' : '', inPair.has(s.id) ? '它所在的對照組也會一併刪除' : '', s.hasClip ? '它的動作片段也會刪除' : '', s.hasVideo ? '保留在這台裝置上的影片也會刪除' : ''].filter(Boolean).join('；');
         li.append(confirmBox(`要刪除「${s.label}」（${fmtDate(s.at)}）這筆紀錄嗎？${extra ? extra + '。' : ''}刪了不能復原。`, '確定刪除', () => {
           const r = store.deleteSession(s.id); ui.confirm = null;
+          if (r.ok) media.deleteFor(s.id).then(() => refreshMedia());
           if (ui.saved && ui.saved.id === s.id) { ui.saved = null; renderSaveBar(); }
           ui.flash = r.ok ? `已刪除「${s.label}」。` : MSG.quota; renderView(); renderHome();
         }, () => { ui.confirm = null; renderList(); }));
@@ -357,8 +637,12 @@ function createTennisProgress(ctx0) {
     const box = $('#tnh-data'); box.textContent = '';
     const s = st(), u = s.usage, p = store.activeProfile();
     $('#tnh-usage').textContent = `已用 ${kb(u.bytes)}／上限 2.5 MB；紀錄 ${u.sessions}／${LIMITS.sessions} 筆`;
-    const scope = h('select', { id: 'tnh-scope', 'aria-label': '匯出範圍' }, h('option', { value: 'one', selected: !!p }, '這位球員'), h('option', { value: 'all', selected: !p }, '全部球員'));
-    const demo = h('input', { type: 'checkbox', id: 'tnh-include-demo' });
+    box.append(h('p', { class: 'fine', id: 'tnh-media', text: mediaText() }));
+    refreshMedia();
+    // 畫面重畫時保留使用者選的匯出範圍（示範資料在背景建立時會重畫好幾次）
+    const scopeV = ui.exportScope || (p ? 'one' : 'all');
+    const scope = h('select', { id: 'tnh-scope', 'aria-label': '匯出範圍', onchange: (e) => { ui.exportScope = e.target.value; } }, h('option', { value: 'one', selected: scopeV === 'one' }, '這位球員'), h('option', { value: 'all', selected: scopeV === 'all' }, '全部球員'));
+    const demo = h('input', { type: 'checkbox', id: 'tnh-include-demo', checked: !!ui.includeDemo, onchange: (e) => { ui.includeDemo = e.target.checked; } });
     const out = h('div', { id: 'tnh-out' });
     const opts = () => ({ profileId: scope.value === 'one' && p ? p.id : null, includeDemo: demo.checked });
     box.append(
@@ -378,7 +662,7 @@ function createTennisProgress(ctx0) {
     const wipe = h('button', { type: 'button', class: 'btn small danger', id: 'tnh-wipe', disabled: true, onclick: () => { if (word.value.trim() !== '刪除') return; const r = store.deleteAll(); ui.saved = null; renderSaveBar(); ui.flash = r.ok ? '已刪除這台裝置上所有網球進度資料。' : MSG.readonly; renderView(); renderHome(); } }, '刪除這台裝置上所有網球進度資料');
     word.addEventListener('input', () => { wipe.disabled = ro() || word.value.trim() !== '刪除'; });
     box.append(h('details', { class: 'tnh-wipe' }, h('summary', { text: '刪除全部資料' }),
-      h('p', { class: 'help', text: '會刪掉所有球員、紀錄、練習重點與對照組，刪了不能復原。要繼續，請在下面輸入「刪除」兩個字。' }),
+      h('p', { class: 'help', text: '會刪掉所有球員、紀錄、練習重點、對照組、動作片段與保留在這台裝置上的影片，刪了不能復原。要繼續，請在下面輸入「刪除」兩個字。' }),
       h('div', { class: 'tn-save-row' }, word, wipe)));
   }
   async function onImportFile(ev) {
@@ -416,5 +700,6 @@ function createTennisProgress(ctx0) {
   }
 
   renderHome();
-  return { ctx, store, onResult, onEdit, onLeave, open, renderHome, renderView, setHooks, makeDemo, get ui() { return ui; } };
+  api = { ctx, store, media, onResult, onEdit, onLeave, open, renderHome, renderView, setHooks, makeDemo, saveNow, openPair, get ui() { return ui; } };
+  return api;
 }

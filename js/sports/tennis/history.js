@@ -148,7 +148,7 @@ export function validateSession(obj) {
   const strokes = obj.strokes.map(validStroke);
   if (strokes.some(s => s == null)) return { ok: false, errors: ['有一拍的資料不對'] };
   const src = isPlain(obj.source) ? obj.source : {};
-  const source = keep(src, { name: str(src.name, 200), size: fin(src.size) ? src.size : null, lastModified: fin(src.lastModified) ? src.lastModified : null, duration: fin(src.duration) ? src.duration : null, width: fin(src.width) ? src.width : null, height: fin(src.height) ? src.height : null, fps: fin(src.fps) ? src.fps : null, slow: fin(src.slow) ? src.slow : 1 });
+  const source = keep(src, { name: str(src.name, 200), head: typeof src.head === 'string' && /^[0-9a-f]{1,64}$/.test(src.head) ? src.head : null, size: fin(src.size) ? src.size : null, lastModified: fin(src.lastModified) ? src.lastModified : null, duration: fin(src.duration) ? src.duration : null, width: fin(src.width) ? src.width : null, height: fin(src.height) ? src.height : null, fps: fin(src.fps) ? src.fps : null, slow: fin(src.slow) ? src.slow : 1 });
   const q = isPlain(obj.quality) ? obj.quality : {};
   const quality = keep(q, { total: fin(q.total) ? q.total : null, detected: fin(q.detected) ? q.detected : null, filled: fin(q.filled) ? q.filled : null, model: str(q.model, 40), playerFrac: fin(q.playerFrac) ? q.playerFrac : null });
   const cam = pickKeys(obj.cam, k => TYPES.includes(k), c => (isPlain(c) && fin(c.angle) ? { angle: c.angle, toward: c.toward === true, right: c.right === true } : undefined));
@@ -243,7 +243,7 @@ export function sessionFromResult(res, meta) {
   return {
     v: PROGRESS_V, id: meta.id, profileId: meta.profileId, at: meta.at, updatedAt: meta.updatedAt || meta.at,
     label: cleanName(meta.label, LIMITS.label) || '未命名的影片', note: str(meta.note || '', LIMITS.note), demo: !!meta.demo, algo: res.algo || 'tn-1',
-    source: { name: str(meta.source?.name || '', 200), size: meta.source?.size ?? null, lastModified: meta.source?.lastModified ?? null, duration: meta.source?.duration ?? null, width: meta.source?.width ?? null, height: meta.source?.height ?? null, fps: r2(meta.source?.fps ?? res.quality?.sourceFps) ?? null, slow: meta.source?.slow ?? 1 },
+    source: { name: str(meta.source?.name || '', 200), head: typeof meta.source?.head === 'string' ? meta.source.head.slice(0, 64) : null, size: meta.source?.size ?? null, lastModified: meta.source?.lastModified ?? null, duration: meta.source?.duration ?? null, width: meta.source?.width ?? null, height: meta.source?.height ?? null, fps: r2(meta.source?.fps ?? res.quality?.sourceFps) ?? null, slow: meta.source?.slow ?? 1 },
     hand: res.hand, handAuto: !!res.handAuto, view: res.view || 'unknown', cam: camOf(res.strokes),
     quality: { total: res.quality?.total ?? null, detected: res.quality?.detected ?? null, filled: res.quality?.filled ?? null, model: str(res.quality?.model || '', 40), playerFrac: fr.length ? r3(median(fr)) : null },
     T: r2(res.T), edits: validEdits(meta.edits), strokes: all.slice(0, LIMITS.strokes), truncated: all.length > LIMITS.strokes, n: all.length, types,
@@ -399,4 +399,55 @@ export function applyImport(index, plan, choices = {}) {
   // 匯入的基準如果不在這台裝置上，清空
   for (const p of profiles) if (p.focus?.baseline && !sids.has(p.focus.baseline)) p.focus = { ...p.focus, baseline: null };
   return { ok: true, index: { ...index, profiles, sessions: summaries, pairs, activeProfile: index.activeProfile ?? profiles[0]?.id ?? null }, sessions, added: sessions.length };
+}
+
+// ---------- 時間線（規格 4.6.3；只讀索引） ----------
+const ISSUE_METRIC = (k) => (k === 'spaceTight' || k === 'spaceFar' ? 'space' : k);
+/** 這位球員有紀錄的拍型（依拍數多到少），以及預設的拍型（練習重點的拍型；沒有就選拍數最多的）。 */
+export function timelineTypes(index, profileId) {
+  const cnt = {};
+  for (const s of index.sessions) if (s.profileId === profileId) for (const [t, n] of Object.entries(s.types || {})) if (s.trend?.[t] && Object.keys(s.trend[t]).length) cnt[t] = (cnt[t] || 0) + n;
+  const types = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a] || TYPES.indexOf(a) - TYPES.indexOf(b));
+  const focus = index.profiles.find(p => p.id === profileId)?.focus;
+  return { types, counts: cnt, def: focus && types.includes(focus.type) ? focus.type : types[0] ?? null };
+}
+/** 這個拍型要畫哪些指標：main＝練習重點與曾經是主要問題的指標；other＝其餘有資料的指標。 */
+export function timelineMetrics(index, profileId, type) {
+  const ss = index.sessions.filter(s => s.profileId === profileId);
+  const has = METRICS.filter(m => ss.some(s => s.trend?.[type]?.[m.key])).map(m => m.key);
+  const focus = index.profiles.find(p => p.id === profileId)?.focus;
+  const want = new Set();
+  if (focus && focus.type === type) want.add(focus.metric);
+  for (const p of index.profiles.find(x => x.id === profileId)?.focusLog || []) if (p.type === type) want.add(p.metric);
+  for (const s of ss) if (s.main && (s.types?.[type] || 0) > 0) want.add(ISSUE_METRIC(s.main));
+  const main = has.filter(k => want.has(k));
+  return { main, other: has.filter(k => !want.has(k)) };
+}
+/**
+ * 一張時間線圖的資料。points：依時間先後（等距），只放這個拍型有這個指標的紀錄；
+ * 每點 { id, at, label, med, q1, q3, n, nBad, hollow（有效拍數少於 3）, algo, demo, baseline }。
+ * focus：練習重點的期間 [{ i0, i1, metric, type, current }]（點的索引，含）；pairs：[{ id, ia, ib, verdict }]；breaks：算法改版的位置（這一點和前一點的 algo 不同）。
+ * 紀錄超過 limit 筆時只取最近的 limit 筆（offset：再往前跳過幾筆，「看更早的」用）。
+ */
+export function timeline(index, profileId, type, metric, { limit = 60, offset = 0 } = {}) {
+  const prof = index.profiles.find(p => p.id === profileId);
+  const all = index.sessions.filter(s => s.profileId === profileId && s.trend?.[type]?.[metric]).sort((a, b) => String(a.at).localeCompare(String(b.at)) || a.id.localeCompare(b.id));
+  const end = Math.max(0, all.length - offset), start = Math.max(0, end - limit);
+  const baseIds = new Set(index.profiles.map(p => p.focus?.baseline).filter(Boolean));
+  const points = all.slice(start, end).map(s => {
+    const t = s.trend[type][metric];
+    return { id: s.id, at: s.at, label: s.label, med: t[0], q1: t[1], q3: t[2], n: t[3], nBad: t[4], hollow: !(t[3] >= 3), algo: s.algo, demo: s.demo, baseline: baseIds.has(s.id) && prof?.focus?.type === type && prof?.focus?.metric === metric };
+  });
+  const pos = new Map(points.map((p, i) => [p.id, i]));
+  const periods = [...(prof?.focusLog || []).map(f => ({ ...f, current: false })), ...(prof?.focus ? [{ metric: prof.focus.metric, type: prof.focus.type, from: prof.focus.setAt, to: null, current: true }] : [])];
+  const focus = [];
+  for (const f of periods) {
+    if (f.type !== type) continue;
+    const t0 = Date.parse(f.from), t1 = f.to ? Date.parse(f.to) : Infinity;
+    const inside = points.map((p, i) => [Date.parse(p.at), i]).filter(([t]) => t >= t0 - 1000 && t <= t1).map(([, i]) => i);
+    if (inside.length) focus.push({ i0: inside[0], i1: inside[inside.length - 1], metric: f.metric, type: f.type, current: f.current });
+  }
+  const pairs = index.pairs.filter(p => p.profileId === profileId && p.metric === metric && p.type === type && pos.has(p.a) && pos.has(p.b)).map(p => ({ id: p.id, ia: pos.get(p.a), ib: pos.get(p.b), verdict: p.verdict }));
+  const breaks = points.map((p, i) => (i && p.algo !== points[i - 1].algo ? i : -1)).filter(i => i > 0);
+  return { metric, type, points, focus, pairs, breaks, total: all.length, earlier: start, offset };
 }

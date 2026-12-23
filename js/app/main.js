@@ -23,12 +23,14 @@ const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other
 const views = { home: $('#view-home'), work: $('#view-work'), live: $('#view-live'), jumprec: $('#view-jumprec'), result: $('#view-result'), jump: $('#view-jump'), tennis: $('#view-tennis'), vbsetup: $('#view-vb-setup'), volleyball: $('#view-vb'), bmsetup: $('#view-bm-setup'), bmtag: $('#view-bm-tag'), bmanalysis: $('#view-bm-analysis'), bmreplay: $('#view-bm-replay') };
 views.bmauto = $('#view-bm-auto');   // 羽球自動分析影片
 views.tnhistory = $('#view-tn-history');   // 網球：我的進度
+views.tncompare = $('#view-tn-compare');   // 網球：前後對照
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false, jumpView: null };
 
 function show(name) {
   if (name !== 'live') liveView?.stop();   // 離開即時模式就關相機
   if (name !== 'jumprec') jumpRec?.close();
   for (const k in views) views[k].hidden = k !== name;
+  window.dispatchEvent(new CustomEvent('motionlab:view', { detail: name }));   // 例如前後對照畫面離開時要釋放影片與 3D 視窗
   $('#btn-home').hidden = name === 'home';
   window.scrollTo({ top: 0 });
 }
