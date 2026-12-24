@@ -20,6 +20,12 @@ const NOISE = [/GL Driver Message/i, /GPU stall/i, /WebGL: INVALID_/i, /Automati
 const GL_ARGS = ['--use-gl=angle', '--use-angle=swiftshader', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'];
 let failures = 0, passes = 0;
 const log = (...a) => console.log(...a);
+// 換運動：選擇器收合時按鈕看不到，先按「更換運動」（平台選擇器，docs/PLATFORM.md 3.3）
+async function pickSport(page, id) {
+  const b = page.locator(`[data-sport-btn="${id}"]`);
+  if (!(await b.isVisible())) await page.click('#sport-picker-toggle');
+  await b.click();
+}
 function check(name, ok, detail = '') {
   if (ok) passes++; else failures++;
   log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
@@ -494,11 +500,11 @@ async function run(W, H) {
 
   // ---------- 離開再回來、切運動 ----------
   await page.click('#btn-home');
-  await page.click('[data-sport-btn="volleyball"]');
+  await pickSport(page, 'volleyball');
   await page.waitForTimeout(200);
   check('切到其他運動：標題列按鈕恢復原來的字', await R(() => document.querySelector('#btn-home').textContent.trim() === '分析另一支影片'));
   check('切到其他運動：羽球的元素都隱藏', await R(() => [...document.querySelectorAll('[data-sport="badminton"]')].every(e => e.hidden) && !document.querySelector('label[for="file-input"]').hidden));
-  await page.click('[data-sport-btn="badminton"]');
+  await pickSport(page, 'badminton');
   await page.waitForSelector('#bm-saved-card:not([hidden])');
   check('切回羽球：比賽列表還在', await R(() => document.querySelectorAll('#bm-saved li').length) >= 2);
   await page.click('#btn-demo');

@@ -14,19 +14,10 @@ export const SESSION_KEY = (id) => `${PREFIX}s.${id}`;
 const BROKEN_PREFIX = PREFIX + 'broken.';
 export const DB_NAME = 'motionlab-tennis';
 
-export const isQuota = (e) => !!e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014 || /quota/i.test(e.message || ''));
+// isQuota、memoryStorage 收進平台共用的 shared/progress-store.js；這裡照舊匯出同樣的名字。
+import { isQuota, memoryStorage } from './shared/progress-store.js';
+export { isQuota, memoryStorage };
 
-/** 只在記憶體裡的 storage（瀏覽器不讓存的時候用；重新整理後就消失）。 */
-export function memoryStorage() {
-  const m = new Map();
-  return {
-    get length() { return m.size; },
-    key: (i) => [...m.keys()][i] ?? null,
-    getItem: (k) => (m.has(k) ? m.get(k) : null),
-    setItem: (k, v) => { m.set(String(k), String(v)); },
-    removeItem: (k) => { m.delete(k); },
-  };
-}
 function defaultStorage() {
   try { const s = globalThis.localStorage; s.getItem(INDEX_KEY); return s; } catch { return null; }
 }

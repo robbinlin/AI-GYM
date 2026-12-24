@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>動析 Motion Lab｜深蹲、網球與排球動作分析</title>
+<title>動析 Motion Lab｜手機拍攝的運動動作分析</title>
 <meta name="claude:search" content="用手機拍攝的深蹲影片，在瀏覽器內同時分析槓鈴速度（VBT）與人體姿勢：每一下的平均與峰值速度、速度流失、槓鈴路徑、膝髖角度、深度、診斷建議、3D 人形、負荷速度曲線與 1RM 推估。影片不離開裝置。">
-<meta name="description" content="手機拍攝、瀏覽器內分析：深蹲的槓鈴速度與姿勢，網球揮拍的 3D 動作與矯正對照。">
+<meta name="description" content="用手機拍一段運動影片，在瀏覽器裡分析動作與數據；影片只在這台裝置上運算，不會上傳。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
@@ -24,26 +24,24 @@
 <main>
   <!-- 首頁 -->
   <section id="view-home" class="view">
-    <div class="sport-switch" role="group" aria-label="選擇運動">
-      <button type="button" class="btn" data-sport-btn="lift" aria-pressed="true">重量訓練</button>
-      <button type="button" class="btn" data-sport-btn="tennis" aria-pressed="false">網球</button>
-      <button type="button" class="btn" data-sport-btn="volleyball" aria-pressed="false">排球</button>
-      <button type="button" class="btn" data-sport-btn="badminton" aria-pressed="false">羽球</button>
-    </div>
+    <!-- 運動選擇器：內容由 js/app/platform/picker.js 依登記表產生 -->
+    <div id="sport-picker" class="sport-picker"></div>
     <div class="hero">
-      <h1 data-sport="lift">用手機拍一段深蹲，<wbr>同時看<em>槓鈴速度</em>和<em>身體姿勢</em></h1>
-      <h1 data-sport="tennis" hidden>用手機拍一段網球，<wbr>看<em>自己的動作</em>和<em>矯正版</em>疊在一起</h1>
-      <h1 data-sport="volleyball" hidden>用固定機位拍一段排球，<wbr>看整個回合的<em>3D 重播</em>和<em>數據</em></h1>
-      <h1 data-sport="badminton" hidden>邊看比賽邊標記，<wbr>每一拍點三下，自動算出<em>戰術統計</em>和<em>3D 重播</em></h1>
-      <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。<span data-sport="tennis" hidden>進度紀錄也只存在這台裝置上。</span></p>
+      <!-- 主標題由平台依各運動的 manifest（home.title）產生，插在說明句前面 -->
+      <p class="lead">不需要感測器或專用鏡頭。影片只在這台裝置的瀏覽器裡運算，不會上傳。</p>
       <div class="actions">
-        <label class="btn primary" for="file-input" data-sport-hide="badminton">選擇或拍攝影片</label>
+        <label class="btn primary" for="file-input">選擇或拍攝影片</label>
         <input type="file" id="file-input" accept="video/*" class="visually-hidden">
+        <!-- sport:lift:begin -->
         <button type="button" class="btn" id="btn-live" data-sport="lift">即時深蹲回饋（開相機）</button>
         <button type="button" class="btn" id="btn-jump-rec" hidden>開相機錄垂直跳</button>
+        <!-- sport:lift:end -->
         <button type="button" class="btn" id="btn-demo">先看示範（模擬資料）</button>
+        <!-- sport:volleyball:begin -->
         <label class="btn ghost" for="vb-import" data-sport="volleyball" hidden>載入分析檔（JSON）</label>
         <input type="file" id="vb-import" accept=".json,application/json" class="visually-hidden">
+        <!-- sport:volleyball:end -->
+        <!-- sport:badminton:begin -->
         <label class="btn primary" for="bm-video-input" data-sport="badminton" hidden>選擇比賽影片</label>
         <input type="file" id="bm-video-input" accept="video/*" class="visually-hidden">
         <button type="button" class="btn" id="bm-btn-novideo" data-sport="badminton" hidden>不用影片，直接記錄</button>
@@ -51,6 +49,7 @@
         <input type="file" id="bm-auto-input" accept="video/*" class="visually-hidden">
         <label class="btn ghost" for="bm-import" data-sport="badminton" hidden>載入紀錄檔（JSON）</label>
         <input type="file" id="bm-import" accept=".json,application/json" class="visually-hidden">
+        <!-- sport:badminton:end -->
       </div>
       <p class="err" id="home-error" role="alert" hidden></p>
     </div>
@@ -71,6 +70,10 @@
       <p class="fine">模型檔只存在這台裝置的瀏覽器裡，不會上傳。</p>
     </div>
 
+    <!-- 新運動的首頁區塊：平台切換運動時清空，再交給該運動的 renderHome(host) -->
+    <div id="sport-home" class="sport-home"></div>
+
+    <!-- sport:tennis:begin -->
     <form class="card" id="tennis-settings" autocomplete="off" data-sport="tennis" hidden>
       <h2>這段影片的設定</h2>
       <div class="fields">
@@ -100,7 +103,9 @@
         </label>
       </div>
     </form>
+    <!-- sport:tennis:end -->
 
+    <!-- sport:volleyball:begin -->
     <form class="card" id="vb-settings" autocomplete="off" data-sport="volleyball" hidden>
       <h2>這段影片的設定</h2>
       <div class="fields">
@@ -124,7 +129,9 @@
         </label>
       </div>
     </form>
+    <!-- sport:volleyball:end -->
 
+    <!-- sport:lift:begin -->
     <form class="card" id="settings" autocomplete="off" data-sport="lift">
       <h2>這一組的設定</h2>
       <div class="fields">
@@ -171,12 +178,16 @@
         </label>
       </div>
     </form>
+    <!-- sport:lift:end -->
 
+    <!-- sport:tennis:begin -->
     <section class="card" id="tn-progress-card" data-sport="tennis" hidden>
       <div class="card-head"><h2>我的進度</h2><span class="sub" id="tn-progress-sub"></span></div>
       <div id="tn-progress-body"></div>
     </section>
+    <!-- sport:tennis:end -->
 
+    <!-- sport:tennis:begin -->
     <details class="card guide" data-sport="tennis" hidden>
       <summary><h2>怎麼拍，結果才準</h2></summary>
       <ol>
@@ -188,7 +199,9 @@
         <li><b>手機固定、長度 10–40 秒。</b>影片越長分析越久；一格大約 0.05–0.2 秒，依手機而定。</li>
       </ol>
     </details>
+    <!-- sport:tennis:end -->
 
+    <!-- sport:volleyball:begin -->
     <details class="card guide" data-sport="volleyball" hidden>
       <summary><h2>怎麼拍，結果才準</h2></summary>
       <ol>
@@ -199,13 +212,17 @@
         <li><b>光線充足、球網和場線清楚。</b>開始分析前要在畫面上點出球場的角和線。</li>
       </ol>
     </details>
+    <!-- sport:volleyball:end -->
 
+    <!-- sport:badminton:begin -->
     <section class="card" id="bm-saved-card" data-sport="badminton" hidden>
       <div class="card-head"><h2>這台裝置上的比賽</h2><span class="sub" id="bm-saved-sub"></span></div>
       <div id="bm-saved"></div>
       <p class="fine">紀錄只存在這台裝置的瀏覽器裡。換裝置或清除瀏覽器資料前，請先匯出 JSON。</p>
     </section>
+    <!-- sport:badminton:end -->
 
+    <!-- sport:badminton:begin -->
     <details class="card guide" data-sport="badminton" hidden>
       <summary><h2>怎麼標記最快</h2></summary>
       <ol>
@@ -216,7 +233,9 @@
         <li><b>用電腦更快。</b>鍵盤 H 擊球、字母選球種、數字選落點；標記畫面下方有完整的快捷鍵表。</li>
       </ol>
     </details>
+    <!-- sport:badminton:end -->
 
+    <!-- sport:badminton:begin -->
     <div class="card plain" data-sport="badminton" hidden>
       <h2>羽球標記能做什麼</h2>
       <ul class="feature-list">
@@ -227,7 +246,9 @@
       </ul>
       <p class="fine">影片只在這台裝置的瀏覽器裡播放，不會上傳。統計來自人工標記；3D 重播是依標記重建的示意，不是量測到的軌跡。</p>
     </div>
+    <!-- sport:badminton:end -->
 
+    <!-- sport:lift:begin -->
     <details class="card guide" data-sport="lift">
       <summary><h2>怎麼拍，結果才準</h2></summary>
       <ol>
@@ -238,7 +259,9 @@
         <li><b>背景單純、光線充足。</b>槓片後面如果有其他槓片或圓形物體，自動對位比較容易失敗，可以手動對位。</li>
       </ol>
     </details>
+    <!-- sport:lift:end -->
 
+    <!-- sport:tennis:begin -->
     <div class="card plain" data-sport="tennis" hidden>
       <h2>網球分析能做什麼</h2>
       <ul class="feature-list">
@@ -250,7 +273,9 @@
       </ul>
       <p class="fine">用單一鏡頭估計 3D，角度誤差約 5–10°，適合找方向，不能取代教練。矯正版是依規則從你自己的動作修改出來的示意，不是真人示範。判定的門檻是暫定值，尚未以實驗資料驗證。</p>
     </div>
+    <!-- sport:tennis:end -->
 
+    <!-- sport:volleyball:begin -->
     <div class="card plain" data-sport="volleyball" hidden>
       <h2>排球分析能做什麼</h2>
       <ul class="feature-list">
@@ -261,7 +286,9 @@
       </ul>
       <p class="fine">單一鏡頭推估 3D 有誤差，每個數字都附信心等級，信心低的不列入平均。自動辨識背號、戰術評分不在這一版的範圍內。</p>
     </div>
+    <!-- sport:volleyball:end -->
 
+    <!-- sport:lift:begin -->
     <div class="card plain" data-sport="lift">
       <h2>這個原型能做什麼</h2>
       <ul class="feature-list">
@@ -273,6 +300,7 @@
       </ul>
       <p class="fine">準確度尚未以實驗室設備驗證。合成影片測試的誤差與已知限制，列在結果頁最下方。</p>
     </div>
+    <!-- sport:lift:end -->
   </section>
 
   <!-- 對位與分析中 -->
@@ -282,6 +310,7 @@
       <p id="work-status" class="status" role="status" aria-live="polite">載入影片…</p>
       <div class="progress" id="work-progress" hidden><i></i></div>
       <div class="stage" id="work-stage"><canvas id="work-canvas"></canvas></div>
+      <!-- sport:lift:begin -->
       <div id="align-panel" hidden>
         <p id="align-help" class="help"></p>
         <div class="align-tools">
@@ -301,18 +330,22 @@
           <button type="button" class="btn" id="btn-poseonly">沒有槓鈴，只分析姿勢</button>
         </div>
       </div>
+      <!-- sport:lift:end -->
+      <!-- sport:tennis:begin -->
       <div id="tn-confirm" hidden>
         <p id="tn-confirm-help" class="help"></p>
         <div class="actions">
           <button type="button" class="btn primary" id="tn-btn-start">開始分析</button>
         </div>
       </div>
+      <!-- sport:tennis:end -->
       <div class="actions">
         <button type="button" class="btn ghost" id="btn-cancel">取消</button>
       </div>
     </div>
   </section>
 
+  <!-- sport:lift:begin -->
   <!-- 即時深蹲回饋 -->
   <section id="view-live" class="view" hidden>
     <div class="card">
@@ -350,7 +383,9 @@
       <ul class="live-log" data-live-log aria-label="每一下的評語"></ul>
     </div>
   </section>
+  <!-- sport:lift:end -->
 
+  <!-- sport:lift:begin -->
   <!-- 垂直跳：開相機錄影 -->
   <section id="view-jumprec" class="view" hidden>
     <div class="card">
@@ -382,8 +417,10 @@
       <p class="err" data-jr-error role="alert" hidden></p>
     </div>
   </section>
+  <!-- sport:lift:end -->
 
   <!-- 結果 -->
+  <!-- sport:lift:begin -->
   <!-- 垂直跳結果 -->
   <section id="view-jump" class="view" hidden>
     <div id="jp-notices"></div>
@@ -460,7 +497,9 @@
       </div>
     </details>
   </section>
+  <!-- sport:lift:end -->
 
+  <!-- sport:lift:begin -->
   <section id="view-result" class="view" hidden>
     <div id="result-notices"></div>
 
@@ -569,7 +608,9 @@
       </div>
     </details>
   </section>
+  <!-- sport:lift:end -->
 
+  <!-- sport:tennis:begin -->
   <!-- 網球結果 -->
   <section id="view-tennis" class="view" hidden>
     <div id="tn-notices"></div>
@@ -668,6 +709,8 @@
       <div class="prose" id="tn-method"></div>
     </details>
   </section>
+  <!-- sport:tennis:end -->
+  <!-- sport:tennis:begin -->
   <!-- 網球：我的進度 -->
   <section id="view-tn-history" class="view" hidden>
     <header class="tn-head">
@@ -697,6 +740,8 @@
       <div id="tnh-data"></div>
     </section>
   </section>
+  <!-- sport:tennis:end -->
+  <!-- sport:tennis:begin -->
   <!-- 網球：前後對照 -->
   <section id="view-tn-compare" class="view" hidden>
     <header class="tn-head">
@@ -711,6 +756,8 @@
     <div class="card tnc-controls" id="tnc-controls"></div>
     <div class="actions" id="tnc-actions"></div>
   </section>
+  <!-- sport:tennis:end -->
+  <!-- sport:volleyball:begin -->
   <!-- 排球：選片段、校正、分析 -->
   <section id="view-vb-setup" class="view" hidden>
     <ol class="vb-steps" aria-label="步驟">
@@ -756,7 +803,9 @@
       </div>
     </div>
   </section>
+  <!-- sport:volleyball:end -->
 
+  <!-- sport:volleyball:begin -->
   <!-- 排球結果 -->
   <section id="view-vb" class="view" hidden>
     <div id="vb-notices"></div>
@@ -841,7 +890,9 @@
       <div id="vb-info"></div>
     </details>
   </section>
+  <!-- sport:volleyball:end -->
 
+  <!-- sport:badminton:begin -->
   <!-- 羽球：比賽設定 -->
   <section id="view-bm-setup" class="view" hidden>
     <div class="bm-nav" data-bm-nav></div>
@@ -850,7 +901,9 @@
       <div id="bm-setup-host"></div>
     </div>
   </section>
+  <!-- sport:badminton:end -->
 
+  <!-- sport:badminton:begin -->
   <!-- 羽球：標記畫面 -->
   <section id="view-bm-tag" class="view" hidden>
     <div class="bm-nav" data-bm-nav></div>
@@ -907,14 +960,18 @@
       </div>
     </div>
   </section>
+  <!-- sport:badminton:end -->
 
+  <!-- sport:badminton:begin -->
   <!-- 羽球：分析 -->
   <section id="view-bm-analysis" class="view" hidden>
     <div class="bm-nav" data-bm-nav></div>
     <div id="bm-analysis-host" class="bm-analysis"></div>
     <aside class="card bm-drill" id="bm-drill" tabindex="-1" hidden aria-label="對應的回合"></aside>
   </section>
+  <!-- sport:badminton:end -->
 
+  <!-- sport:badminton:begin -->
   <!-- 羽球：自動分析影片（選片段 → 校正 → 比賽設定 → 分析 → 檢查） -->
   <section id="view-bm-auto" class="view" hidden>
     <ol class="vb-steps" id="bma-steps" aria-label="步驟">
@@ -1020,7 +1077,9 @@
       </div>
     </div>
   </section>
+  <!-- sport:badminton:end -->
 
+  <!-- sport:badminton:begin -->
   <!-- 羽球：回合重播 -->
   <section id="view-bm-replay" class="view" hidden>
     <header class="tn-head">
@@ -1070,6 +1129,7 @@
       <div class="fine bm-rp-notes" id="bm-rp-notes"></div>
     </div>
   </section>
+  <!-- sport:badminton:end -->
 </main>
 
 <footer class="foot">

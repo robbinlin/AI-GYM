@@ -28,7 +28,7 @@ async function dump(outDir, name, video, runs) {
     const errs = [];
     page.on('pageerror', e => errs.push('pageerror: ' + e.message));
     await page.goto(url);
-    await page.click('[data-sport-btn="tennis"]');
+    { const b = page.locator('[data-sport-btn="tennis"]'); if (!(await b.isVisible())) await page.click('#sport-picker-toggle'); await b.click(); }   // 選擇器收合時先按「更換運動」
     const t0 = Date.now();
     await page.setInputFiles('#file-input', video);
     await page.waitForSelector('#tn-confirm:not([hidden])', { timeout: 180000 });

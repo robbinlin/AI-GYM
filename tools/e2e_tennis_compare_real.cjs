@@ -44,7 +44,7 @@ fs.mkdirSync(OUT, { recursive: true });
   await page.goto(base + '?sport=tennis');
   await page.evaluate(() => { localStorage.clear(); indexedDB.deleteDatabase?.('motionlab-tennis'); });
   await page.goto(base + '?sport=tennis');
-  await page.click('[data-sport-btn="tennis"]').catch(() => {});
+  // 已經用 ?sport=tennis 進站；選擇器收合時按鈕看不到，不必再點（docs/PLATFORM.md 3.3）
   // 1. 影片 B
   let a = await analyze('#file-input', videoB);
   check('影片 B 分析完成', a.r === 'result', `${a.r} ${a.sec.toFixed(0)} 秒`);

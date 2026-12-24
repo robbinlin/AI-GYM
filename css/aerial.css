@@ -1,0 +1,3 @@
+/* 騰空動作的樣式（樁檔）。第一次切到這個運動時才載入。
+   每條規則都要以 [id^="view-aerial-"]、#sport-home[data-sport="aerial"]、#aerial- 或 .aerial- 開頭當範圍；顏色只用 css/app.css 的設計變數。
+   檢查：node tools/check_sport_css.mjs */

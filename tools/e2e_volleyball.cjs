@@ -18,6 +18,12 @@ const NOISE = [/GL Driver Message/i, /GPU stall/i, /XNNPACK/i, /WebGL: INVALID_/
 let failures = 0;
 const log = (...a) => console.log(...a);
 let coreWait = 0;
+// 換運動：選擇器收合時按鈕看不到，先按「更換運動」（平台選擇器，docs/PLATFORM.md 3.3）
+async function pickSport(page, id) {
+  const b = page.locator(`[data-sport-btn="${id}"]`);
+  if (!(await b.isVisible())) await page.click('#sport-picker-toggle');
+  await b.click();
+}
 function check(name, ok, detail = '') {
   if (!ok) failures++;
   log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  — ${detail}` : ''}`);
@@ -47,7 +53,7 @@ async function run(W, H) {
   await page.goto(`${URL0}?sport=volleyball`);
   await page.evaluate(() => localStorage.clear());
   await page.goto(`${URL0}?sport=volleyball`);
-  await page.waitForSelector('[data-sport-btn="volleyball"]');
+  await page.waitForSelector('[data-sport-btn="volleyball"]', { state: 'attached' });   // 選擇器收合時按鈕在 DOM 裡但看不到
   check('首頁：排球已選取', await R(() => document.querySelector('[data-sport-btn="volleyball"]').getAttribute('aria-pressed') === 'true' || document.querySelector('[data-sport-btn="volleyball"]').classList.contains('on')));
   check('首頁：排球設定表單可見', await page.isVisible('#vb-settings'));
   check('首頁：沒有水平捲動', (await overflow()) <= 0, `${await overflow()} px`);
@@ -554,11 +560,11 @@ async function run(W, H) {
   await page.waitForTimeout(400);
   const glBefore = await R(() => document.querySelectorAll('#vb-3d canvas').length);
   await page.click('#btn-home');
-  await page.click('[data-sport-btn="tennis"]');
+  await pickSport(page, 'tennis');
   await page.waitForTimeout(300);
   const left = await R(() => ({ viewer: window.__motionlab.state.volleyball.results.state.viewer, canvases: document.querySelectorAll('#vb-3d canvas').length, res: window.__motionlab.state.volleyball.results.state.res }));
   check('離開排球：釋放 3D 與結果', left.viewer === null && left.canvases === 0 && left.res === null, JSON.stringify({ glBefore, ...left, viewer: !!left.viewer, res: !!left.res }));
-  await page.click('[data-sport-btn="volleyball"]');
+  await pickSport(page, 'volleyball');
   await page.click('#btn-demo');
   await page.waitForFunction(() => window.__motionlab.state.volleyball?.results?.state?.res?.ok, null, { timeout: 60000 });
   await page.waitForTimeout(300);

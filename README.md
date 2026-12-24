@@ -166,7 +166,7 @@ node tools/serve.mjs 8765 .   # 開本機伺服器
 ## 測試
 
 ```sh
-npm test              # 單元測試（重量訓練、垂直跳、網球、排球、羽球；排球的部分含模擬比賽，全部跑完要幾分鐘）
+npm test              # 單元測試（tests/unit/ 底下所有 *.test.mjs：平台、重量訓練、垂直跳、網球、排球、羽球；排球的部分含模擬比賽，全部跑完要幾分鐘）
 npm run test:synth    # 合成影片真值測試（16 種拍攝條件，數分鐘），結果寫到 tests/synth_report.json
 npm run test:kin      # 只測切分與速度計算，對不同幀率、平滑視窗、雜訊做掃描
 node tools/e2e.cjs <影片> <輸出前綴> [auto|pose|manual:cx,cy,r,格] [寬] [高] ['{"loadKg":100}']
@@ -192,6 +192,13 @@ node tools/e2e_badminton_auto.cjs [輸出資料夾]
 node tools/e2e_badminton.cjs [輸出資料夾]
                       # 端對端：羽球標記（示範與分析頁、3D 重播、雙打與單打的比分與發球核對、修改與復原、
                       # 匯出再匯入、鍵盤；手機與桌機尺寸）。伺服器要開在 8772，或設環境變數 URL
+URL=http://localhost:8765/index.html node tools/e2e_platform.cjs [輸出資料夾]
+                      # 端對端：平台外殼（運動選擇器、?sport= 深連結、規劃中的運動不顯示也不載入、點選標記、回放元件）；
+                      # NOMODEL=1 搭配 build_dist.sh 的輸出，再檢查「姿勢模型」卡片只在用到姿勢的運動出現
+URL=http://localhost:8765/index.html node tools/e2e_posepass.cjs [輸出資料夾]
+                      # 端對端：平台共用的 runPosePass（幀率、慢動作換算、取樣上限、解析度、壞檔的訊息；需要 ffmpeg）
+node tools/check_sport_css.mjs
+                      # 各運動的樣式檔有沒有守範圍規則（docs/PLATFORM.md 4.3）
 node tests/vb_report.mjs
                       # 排球的驗收報告：10 個種子 × 兩種機位的模擬比賽，加上實拍片段的偵測結果（數分鐘）
 sh tools/make_format_clips.sh <資料夾> && node tools/e2e_formats.cjs <資料夾>/cases.json [網址]
@@ -260,7 +267,11 @@ js/app/               瀏覽器端
   player.js           影片回放與疊圖
   viewer3d.js         three.js 3D 人形
   store.js            本機儲存（設定、歷史紀錄）
-  main.js             介面流程
+  main.js             進入點（只有平台外殼）
+  platform/           平台：運動登記表（registry.js）、首頁的運動選擇器（picker.js）、外殼（shell.js：畫面切換、載入、?sport=）
+  shared/             平台共用的介面模組（整支影片跑姿勢、影片＋骨架回放、點選標記、相機迴圈、紀錄庫、存檔分享…）
+  lift-main.js        重量訓練與垂直跳的流程（設定、對位、分析、結果、負荷速度、即時、錄影）
+  tennis-sport.js、volleyball-sport.js、badminton-sport.js   把三個球類模組接到平台的介面
   jump-view.js        垂直跳的結果頁（逐格回放、手動修正離地與落地格）
   jump-record.js      開相機錄垂直跳：要求最高幀率、錄成檔、回報實際幀率
   tennis-analyze.js   網球影片的逐格偵測（跟著球員裁切）
@@ -282,7 +293,7 @@ docs/                 產品文件
 vendor/               第三方元件（見 vendor/README.md）
 ```
 
-網球、排球和羽球是獨立的運動模組（`js/sports/tennis/`、`js/sports/volleyball/`、`js/sports/badminton/`）。深蹲的規則目前還寫在 `js/core/` 裡，之後加臥推、硬舉時，會先把它整理成同樣的模組形式。
+每個運動有一個登記檔 `js/sports/<id>/manifest.js`，由 `js/app/platform/registry.js` 收齊；規劃中的運動也先登記（`status: 'planned'`，不顯示、不載入）。網球、排球和羽球是獨立的運動模組（`js/sports/tennis/`、`js/sports/volleyball/`、`js/sports/badminton/`）；深蹲的規則目前還寫在 `js/core/` 裡。怎麼加一個運動見 [`docs/PLATFORM.md`](docs/PLATFORM.md)（第 10、13 節）。
 
 ## 文件
 

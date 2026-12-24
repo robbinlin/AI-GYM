@@ -9,7 +9,8 @@ const { chromium } = require('playwright');
   page.on('pageerror', e => errs.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error' && !/XNNPACK|GL version|gl_context|OpenGL error checking/.test(m.text())) errs.push('console: ' + m.text()); });
   await page.goto(process.env.URL || 'http://localhost:8791/index.html');
-  await page.click('[data-sport-btn="tennis"]');
+  // 選擇器收合時按鈕看不到：先按「更換運動」（平台選擇器，docs/PLATFORM.md 3.3）
+  { const b = page.locator('[data-sport-btn="tennis"]'); if (!(await b.isVisible())) await page.click('#sport-picker-toggle'); await b.click(); }
   for (const [k, v] of Object.entries(JSON.parse(settingsJson))) await page.selectOption(`#tennis-settings [name="${k}"]`, String(v));
   await page.screenshot({ path: out + '_home.png', fullPage: true });
   const t0 = Date.now();
