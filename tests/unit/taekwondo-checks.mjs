@@ -93,6 +93,19 @@ export function handChecks(scoreTimeline) {
   const ad = scoreTimeline(createMatch({ events: [S(1, 'chung', 'trunk'), A(1, 'chung', 3), A(1, 'chung', -1), A(1, 'hong', -2)] }));
   eq('adjust', ad.entries.map(e => e.scoreAfter.chung + ':' + e.scoreAfter.hong), ['2:0', '5:0', '4:0', '4:0']);
   eq('adjust 減成負數回報', ad.issues.map(x => x.code), ['negative']);
+  // 黃金回合：先得分門檻設高（10 分），只靠對方 2 次減分結束（第 2 次減分那一筆就結束，不是第 3 次）
+  const gk = createMatch({ format: 'cumulative', rules: { golden: { sec: 60, winPoints: 10, loseGamjeom: 2 } }, rounds: gr, events: [...base, G(4, 'chung'), G(4, 'chung'), G(4, 'chung')] });
+  const tgk = scoreTimeline(gk);
+  eq('黃金回合：第 2 次減分就輸', [tgk.entries[3].matchOverAfter, tgk.entries[4].ignored], [{ winner: 'hong', method: 'GDP' }, true]);
+  // 平分比較：記成打頭的正拳不算「踢中頭部」（青：正拳（頭）1＋軀幹 2；紅：軀幹 2＋正拳 1）→ 頭部 0-0、軀幹 1-1、正拳 1-1、減分 0-0 → 等判定
+  const ph = scoreTimeline(tie([{ ...S(1, 'chung', 'punch'), target: 'head' }, S(1, 'chung', 'trunk'), S(1, 'hong', 'trunk'), S(1, 'hong', 'punch')]));
+  eq('正拳打頭不算踢中頭部', [ph.rounds[0].winner, ph.rounds[0].needsDecision], [null, true]);
+  // 回合結束後才輸入的比分修正仍然計分（影像重播後的修正）；一般得分不計
+  const late = scoreTimeline(createMatch({ rounds: [{ no: 1, tStart: 0, tEnd: 100, pauses: [], decision: null }], events: [S(1, 'chung', 'trunk', 50), { ...A(1, 'hong', 3), t: 120 }, S(1, 'hong', 'head', 130)] }));
+  eq('回合結束後的修正計分', [late.rounds[0].score, late.entries[1].ignored, late.entries[2].ignored], [{ chung: 2, hong: 3 }, false, true]);
+  // 累計制：最後一回合以外的判定不適用
+  const cd = scoreTimeline(createMatch({ format: 'cumulative', rounds: [{ ...ended(1), decision: { winner: 'hong', method: 'PTG' } }], events: [S(1, 'chung', 'trunk')] }));
+  eq('累計制第 1 回合的判定不適用', [cd.rounds[0].winner, cd.result], [null, null]);
   // match.ended
   const en = scoreTimeline(createMatch({ events: [S(1, 'hong', 'trunk', 5), S(1, 'chung', 'head', 30)], ended: { round: 1, t: 20, winner: 'chung', method: 'RSC' } }));
   eq('提前結束', [en.result, en.entries[1].ignored], [{ winner: 'chung', method: 'RSC' }, true]);
@@ -206,7 +219,7 @@ export function propertyChecks(scoreTimeline, nMatches = 300, seed0 = 1) {
       if (!tl.result && (wins.chung >= need || wins.hong >= need)) bad('有一方贏夠回合卻沒有比賽結果');
     }
     // 11. 有判定的回合，勝方一定等於判定
-    for (const rd of tl.rounds) { const rm = m.rounds.find(x => x.no === rd.no); if (rm?.decision && rd.over && rd.winner && rd.winner !== rm.decision.winner) bad(`第 ${rd.no} 回合沒有照判定`); }
+    for (const rd of tl.rounds) { const rm = m.rounds.find(x => x.no === rd.no); if (rm?.decision && rd.over && rd.winner && !(cum && !rd.golden && rd.no !== rules.rounds) && rd.winner !== rm.decision.winner) bad(`第 ${rd.no} 回合沒有照判定`); }   // 累計制的正規回合（最後一回合以外）判定不適用
     // 5. 青紅對調
     const sw = scoreTimeline(swapMatch(m));
     if (stable(swapObj(JSON.parse(JSON.stringify(tl)))) !== stable(sw)) bad('青紅對調後輸出沒有跟著對調');

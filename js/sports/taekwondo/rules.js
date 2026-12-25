@@ -111,7 +111,8 @@ export function scoreTimeline(match) {
       const e = events[i];
       const p = pointsOf(e, rules);
       const before = cp(score);
-      const ign = !!result || !!over || afterEnded(e) || (isNum(rm.tEnd) && isNum(e.t) && e.t > rm.tEnd + 1e-6);
+      // 回合結束（tEnd）之後才輸入的事件不計分；比分修正例外（影像重播後的修正通常在回合結束後才輸入）
+      const ign = !!result || !!over || afterEnded(e) || (e.kind !== 'adjust' && isNum(rm.tEnd) && isNum(e.t) && e.t > rm.tEnd + 1e-6);
       let roundOverAfter = null, matchOverAfter = null, issue = p.issue;
       if (!ign) {
         if (p.to && p.pts) {
@@ -165,7 +166,9 @@ export function scoreTimeline(match) {
         winner = score.chung > score.hong ? 'chung' : 'hong'; method = 'PTG';
       }
     }
-    if (rm.decision && SIDES_OK(rm.decision.winner) && !decidedBefore) {
+    // 累計制的正規回合（最後一回合以外）沒有回合勝負，判定不適用
+    const decisionApplies = rm.decision && SIDES_OK(rm.decision.winner) && !decidedBefore && !(cum && !golden && no !== R);
+    if (decisionApplies) {
       if (over && over.winner !== rm.decision.winner) {   // 判定改了立刻結束的勝方：回合數、比賽結果、那一筆的標示都跟著改
         const x = entries[overIdx];
         x.roundOverAfter = { winner: rm.decision.winner, method: rm.decision.method || 'SUP' };
@@ -178,6 +181,7 @@ export function scoreTimeline(match) {
       winner = rm.decision.winner; method = rm.decision.method || 'SUP'; needsDecision = false;
     }
     const roundDone = !!over || timeUp;
+    void decisionApplies;
     if (!decidedBefore && winner && !over) {
       if (!cum && !golden) { roundsWon[winner]++; if (roundsWon[winner] >= need) result = { winner, method }; }
       else if (golden || no === R || method === 'PTG') result = { winner, method };

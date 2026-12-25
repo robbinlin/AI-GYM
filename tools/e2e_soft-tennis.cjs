@@ -1,6 +1,7 @@
 // 端對端：軟式網球的比賽標記（docs/racket-variants/SPEC.md 6.4）。
 // 用法：node tools/e2e_soft-tennis.cjs [輸出資料夾]   （先啟動 node tools/serve.mjs <port> .，並設定 URL=http://localhost:<port>/index.html）
-//       VIEWPORTS="400x860,1280x900"（預設兩種都跑）
+//       VIEWPORTS="400x860,1280x900"
+//       VIDEO=<影片檔>：可選；有給才跑「影片模式」那幾項（每種螢幕多幾項），沒給時總數少幾項、不算失敗（預設兩種都跑）
 // 報分、發球者、發球區、接發者的預期值是手算的（和 tests/unit/soft-tennis-checks.mjs 的手算表相同）。
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -155,6 +156,24 @@ async function run(W, H) {
   }
   check(`${tag} 決勝局（局數 3-3 開始）前 8 分：畫面和手算相同（四人各 2 分循環）`, !bad.length, bad.slice(0, 3).join(' | '));
   check(`${tag} 決勝局標示`, /決勝局/.test(await text('#soft-tennis-scorebar') || ''));
+  await page.click('#btn-home');
+
+  // ---------- 一次按鍵＝一步復原；開局安排；手動指定發球者（review round 1） ----------
+  await newMatch({ title: '手動指定' });
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('u'); await page.keyboard.press('i');
+  await page.click('#soft-tennis-undo');
+  let ms = (await S()).match;
+  check(`${tag} 一次按鍵＝一步復原，不留空的分`, ms.rallies.length === 1 && ms.rallies.every(r => r.winner));
+  await page.click('#soft-tennis-undo');
+  await page.click('#soft-tennis-gamearr > summary');
+  await page.click('#soft-tennis-gamearr [data-value="Opp"]');
+  check(`${tag} 開局安排：這一局對方先發`, (await text('[data-sb="0"]')) === '發球：對方 1　右區' && (await text('[data-sb="1"]')) === '接發：我方 A', await text('[data-sb="0"]'));
+  await page.click('#soft-tennis-override > summary');
+  await page.click('#soft-tennis-override [data-value="2"]');
+  check(`${tag} 手動指定：對方 2 發球`, (await text('[data-sb="0"]')) === '發球：對方 2　右區' && (await S()).match.rallies[0].override?.server === '2', await text('[data-sb="0"]'));
+  await page.click('#soft-tennis-win-Opp');
+  check(`${tag} 手動指定之後接著推（同一組兩分同一人發）`, (await text('[data-sb="0"]')) === '發球：對方 2　左區', await text('[data-sb="0"]'));
   await page.click('#btn-home');
 
   // ---------- 逐拍：一個 6 拍的回合（第 6 拍用鍵盤完成）＋三條一致性提示 ----------

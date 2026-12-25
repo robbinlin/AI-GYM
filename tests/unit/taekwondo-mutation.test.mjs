@@ -23,6 +23,9 @@ const MUTANTS = [
   ['平分比較順序顛倒', [['for (const c of list || []) {', 'for (const c of [...(list || [])].reverse()) {']]],
   ['adjust 不檢查負數', [['if (score[p.to] < 0) {', 'if (false) {']]],
   ['分差與減分上限同時成立時以 PTG 為準', [["if (gjOver) over = { winner: other(gjOver), method: 'PUN', criteria: null };\n          else if (rules.gap != null && Math.abs(diff) >= rules.gap)", "if (rules.gap != null && Math.abs(diff) >= rules.gap) over = { winner: diff > 0 ? 'chung' : 'hong', method: 'PTG', criteria: null };\n          else if (gjOver)"]]],
+  ['黃金回合減分用 > 而不是 ≥', [["const gjOver = ['chung', 'hong'].find(s => gj[s] >= rules.golden.loseGamjeom);", "const gjOver = ['chung', 'hong'].find(s => gj[s] > rules.golden.loseGamjeom);"]]],
+  ['踢中頭部次數也算正拳', [["headCount: () => tally(x => (x.e.kind === 'score' && x.e.technique !== PUNCH && x.e.target === 'head'", "headCount: () => tally(x => (x.e.kind === 'score' && x.e.target === 'head'"]]],
+  ['回合結束後的修正不計分', [["(e.kind !== 'adjust' && isNum(rm.tEnd)", "(isNum(rm.tEnd)"]]],
 ];
 
 test('跆拳道：故意改壞 rules.js 的每一處，檢查都會抓到', async () => {

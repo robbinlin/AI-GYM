@@ -6,6 +6,7 @@ import * as V from '../sports/pickleball/vocab.js';
 import { computeStats } from '../sports/pickleball/stats.js';
 import { ralliesCsv, shotsCsv, summaryText, matchJson } from '../sports/pickleball/export.js';
 import { makeDemoMatch } from '../sports/pickleball/demo.js';
+import { createUndo, UNDO_LIMIT } from '../sports/pickleball/kit.js';
 
 const TEAM = { Us: '我方', Opp: '對方' };
 const pname = (m, t, p) => (t === 'Us' ? m.meta.us : m.meta.opp).players.find(x => x.id === p)?.name || p;
@@ -18,7 +19,7 @@ export const PLUG = {
     addRally: M.addRally, removeRally: M.removeRally, updateRally: M.updateRally, addShot: M.addShot, removeShot: M.removeShot, updateShot: M.updateShot,
     updateMeta: M.updateMeta, setGame: M.setGame,
     scoreTimeline: R.scoreTimeline, matchState: R.matchState, gameScores: R.gameScores, timelineIssues: R.timelineIssues,
-    deriveMatch: D.deriveMatch, computeStats, ralliesCsv, shotsCsv, summaryText, makeDemoMatch,
+    deriveMatch: D.deriveMatch, computeStats, ralliesCsv, shotsCsv, summaryText, makeDemoMatch, createUndo, UNDO_LIMIT,
   },
   V: { DISCIPLINES: V.DISCIPLINES, isDoubles: V.isDoubles, playersOf: V.playersOf, shotTypesAt: V.shotTypesAt, END_TYPES: V.END_TYPES, ERROR_REASONS: V.ERROR_REASONS, keyPlayers: V.keyPlayers },
   shotExtras: [{ key: 'contact', label: '擊球方式', options: V.CONTACTS }],
@@ -51,6 +52,27 @@ export const PLUG = {
   },
   listCall: (e) => (e.scoreKnown ? e.callBefore : '—'),
   rallyNotes: (d) => d.notes.map(n => n.msg),
+  /** 手動指定這一分的發球方、發球者、第幾發球員（rally.override）。 */
+  overrideControls({ match, rally, entry, choiceRow, set }) {
+    const disc = match.meta.discipline, sc = R.scoringOf(match);
+    const o = rally?.override || {};
+    const team = o.serveTeam || entry.serveTeam || 'Us';
+    const merged = (patch) => set({ serveTeam: o.serveTeam ?? null, server: o.server ?? null, serverNo: o.serverNo ?? null, ...patch });
+    const out = [choiceRow({ label: '發球方', options: ['Us', 'Opp'].map(t => ({ value: t, label: tname(match, t) })), value: o.serveTeam ?? null, allowClear: true, onPick: (v) => merged({ serveTeam: v, server: v ? o.server && V.playersOf(v, disc).includes(o.server) ? o.server : null : null }) })];
+    if (V.isDoubles(disc)) out.push(choiceRow({ label: '發球者', options: V.playersOf(team, disc).map(p => ({ value: p, label: pname(match, team, p) })), value: o.server ?? null, allowClear: true, onPick: (v) => merged({ serveTeam: team, server: v }) }));
+    if (V.isDoubles(disc) && sc.mode === 'sideout') out.push(choiceRow({ label: '第幾發球員', options: [{ value: 1, label: '第 1 發球員' }, { value: 2, label: '第 2 發球員' }], value: o.serverNo ?? null, allowClear: true, onPick: (v) => merged({ serverNo: v }) }));
+    return out;
+  },
+  /** 這一局的開局安排（games[n]）：誰先發、各隊開局站右半區的人。 */
+  gameControls({ match, game, arrangement, entry, choiceRow, set }) {
+    const disc = match.meta.discipline;
+    const g = arrangement || {};
+    const out = [choiceRow({ label: '這一局先發球', options: ['Us', 'Opp'].map(t => ({ value: t, label: tname(match, t) })), value: g.serveTeam ?? null, onPick: (v) => set({ serveTeam: v }) })];
+    if (V.isDoubles(disc)) for (const t of ['Us', 'Opp']) out.push(choiceRow({ label: `${tname(match, t)}開局站右半區`, options: V.playersOf(t, disc).map(p => ({ value: p, label: pname(match, t, p) })), value: g.startRight?.[t] ?? null,
+      onPick: (v) => set({ startRight: { ...(g.startRight || {}), [t]: v } }) }));
+    void game; void entry;
+    return out;
+  },
   setup: { render: renderSetup },
   analysis: renderAnalysis,
 };
@@ -118,8 +140,8 @@ function renderAnalysis(body, st, m, H) {
   const o = st.overview;
   body.append(H.section('總覽',
     H.table(['局', tname(m, 'Us'), tname(m, 'Opp')], o.games.map(g => [`第 ${g.game} 局${g.done ? '' : '（未完）'}`, String(g.us), String(g.opp)])),
-    H.text('計分的回合', String(o.rallies)), H.text('換發球權', `${o.sideOuts} 次`),
-    H.text('拍數（平均／最長）', `${fmt(o.shots.avg)}／${o.shots.max ?? '—'}`), H.text('回合時長（平均／最長，秒）', `${fmt(o.duration.avg)}／${fmt(o.duration.max)}`),
+    H.count('計分的回合', o.ids), H.count('換發球權（次）', o.sideOutIds),
+    H.text('拍數（平均）', fmt(o.shots.avg)), H.count(`最長的回合（${o.shots.max ?? '—'} 拍）`, o.longestIds), H.text('回合時長（平均／最長，秒）', `${fmt(o.duration.avg)}／${fmt(o.duration.max)}`),
     H.bar(st.lengths.map(b => ({ label: b.bin, value: b.n })), { yLabel: '回合數' })));
   const servers = Object.entries(st.serve.perServer).map(([k, r]) => { const [t, p] = k.split('_'); return [`${TEAM[t]} ${p ? pname(m, t, p) : ''}`, H.ratio('', r)]; });
   body.append(H.section('發球輪',
@@ -138,7 +160,7 @@ function renderAnalysis(body, st, m, H) {
   body.append(H.section('網前',
     H.ratio('丁克回合（連續 ≥ 4 拍丁克）的我方勝率', st.net.dinkRallies.win),
     H.count('丁克失誤（我方）', st.net.dinkErrors.Us), H.count('丁克失誤（對方）', st.net.dinkErrors.Opp),
-    H.table(['快打', '次數', '直接得分', '失誤'], ['Us', 'Opp'].map(t => [TEAM[t], H.num(st.net.speedups[t].count, st.net.speedups[t].rallies, `${TEAM[t]}快打`), H.num(st.net.speedups[t].winners.length, st.net.speedups[t].winners, `${TEAM[t]}快打得分`), H.num(st.net.speedups[t].errors.length, st.net.speedups[t].errors, `${TEAM[t]}快打失誤`)]))));
+    H.table(['快打', '拍數（點了列出回合）', '直接得分（回合）', '失誤（回合）'], ['Us', 'Opp'].map(t => [TEAM[t], H.num(st.net.speedups[t].count, st.net.speedups[t].rallies, `${TEAM[t]}快打`), H.num(st.net.speedups[t].winners.length, st.net.speedups[t].winners, `${TEAM[t]}快打得分`), H.num(st.net.speedups[t].errors.length, st.net.speedups[t].errors, `${TEAM[t]}快打失誤`)]))));
   const distRows = (dist) => Object.entries(dist).sort((a, b) => (a[0] === '沒到' ? 1 : b[0] === '沒到' ? -1 : a[0] - b[0])).map(([k, ids]) => [k === '沒到' ? '沒有到網前' : `第 ${k} 拍`, H.num(ids.length, ids, `到網前：${k}`)]);
   body.append(H.section('到網前（我方）',
     h('p', { class: 'fine' }, '「到網前」＝這一回合第一次有我方球員在第 1 排（非截擊區線附近）擊球的拍序；起點沒填的拍不算。'),

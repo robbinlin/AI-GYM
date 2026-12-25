@@ -27,8 +27,8 @@ const STORE_MSG = {
 export function createTagApp(ctx, P) {
   const C = P.core, V = P.V, id = P.id;
   const c = (s) => `${id}-${s}`;            // 類別與元素 id 的前綴
-  const state = { editingOld: false, view: 'home', match: null, cur: null, shot: null, demo: false, videoUrl: null, videoName: null, filter: { game: null, serve: null }, listIds: null, saveMsg: '' };
-  const undo = createUndoStack(100);
+  const state = { panels: {}, editingOld: false, view: 'home', match: null, cur: null, shot: null, demo: false, videoUrl: null, videoName: null, filter: { game: null, serve: null }, listIds: null, saveMsg: '' };
+  const undo = C.createUndo(C.UNDO_LIMIT);
   const store = createStore({
     prefix: `motionlab.${id}.matches.`,
     validate: (rec) => { const r = C.validateMatch(rec.match); return r.ok ? { ok: true, record: { ...rec, match: r.match } } : { ok: false, errors: r.errors }; },
@@ -100,7 +100,13 @@ export function createTagApp(ctx, P) {
     const text = await f.text();
     const r = C.parseMatchJson(text);
     if (!r.ok) { ctx.homeError(`這個檔案不能載入：${r.errors.slice(0, 3).join('；')}`); return; }
-    loadMatch(r.match, false);
+    let m = r.match;
+    // 裝置上已經有同一場（同一個 id）：問要取代還是另存一份，不默默蓋掉比較新的紀錄
+    if (store.list().some(x => x.id === m.id) && !confirm('這台裝置上已經有這場比賽（同一個紀錄）。\n按「確定」用檔案取代裝置上的版本；按「取消」另存成一份新的。')) {
+      const v = C.validateMatch({ ...m, id: `${m.id.slice(0, 24)}-c${Date.now().toString(36)}` });
+      if (v.ok) m = v.match;
+    }
+    loadMatch(m, false);
     persist();
   }
   function loadMatch(m, demo) {
@@ -221,12 +227,13 @@ export function createTagApp(ctx, P) {
     if (state.cur != null) return tl[state.cur];
     return C.matchState(state.match);
   }
-  function ensureRally(extra = {}) {
-    if (state.cur != null) return state.cur;
-    const m = C.addRally(state.match, { tStart: now(), ...extra });
-    commit(m, { render: false });
+  /** 改目前的回合；下一分還沒建立時，建立與修改合成同一步（復原一次就回到原狀，不會留下空的回合）。 */
+  function changeRally(patch, opts) {
+    if (state.cur != null) { commit(C.updateRally(state.match, state.cur, patch), opts); return state.cur; }
+    const m = C.addRally(state.match, { tStart: now(), ...patch });
     state.cur = m.rallies.length - 1;
     state.editingOld = false;
+    commit(m, opts);
     return state.cur;
   }
   // 標記畫面分三塊：上（比分列）、影片（只在換影片時重建，播放不中斷）、下（輸入與列表）
@@ -279,7 +286,7 @@ export function createTagApp(ctx, P) {
     const title = state.cur != null ? `${cur.id}（正在修改；第 ${e.game} 局）` : `下一分（第 ${e.game} 局）`;
     box.append(h('div', { class: c('ed-head') }, h('b', { id: c('ed-title') }, title),
       state.cur != null ? h('button', { type: 'button', class: 'btn small', id: c('ed-new'), onclick: () => { state.cur = null; state.shot = null; render(); } }, '回到下一分') : null,
-      h('button', { type: 'button', class: 'btn small', id: c('mark-start'), onclick: () => { const i = ensureRally(); commit(C.updateRally(state.match, i, { tStart: now() })); } }, `回合開始${cur?.tStart != null ? `（${clock(cur.tStart)}）` : ''}`)));
+      h('button', { type: 'button', class: 'btn small', id: c('mark-start'), onclick: () => changeRally({ tStart: now() }) }, `回合開始${cur?.tStart != null ? `（${clock(cur.tStart)}）` : ''}`)));
     if (e.afterMatch) box.append(h('p', { class: 'fine' }, '比賽已經結束。後面記的回合不會計分。'));
     // 逐拍
     if (shotMode) {
@@ -300,7 +307,8 @@ export function createTagApp(ctx, P) {
     box.append(h('div', { class: c('end') },
       h('div', { class: c('end-row') }, winBtn('Us', 'U'), winBtn('Opp', 'I'),
         h('button', { type: 'button', class: `btn small ${c('let')}`, id: c('let'), onclick: () => endRally('let') }, '重打（不計分）')),
-      ...(P.rallyExtras ? P.rallyExtras({ match: m, rally: cur, entry: e, h, choiceRow: cr, set: (patch) => { const i = ensureRally(); commit(C.updateRally(state.match, i, patch)); } }) : []),
+      ...(P.rallyExtras ? P.rallyExtras({ match: m, rally: cur, entry: e, h, choiceRow: cr, set: (patch) => changeRally(patch) }) : []),
+      overrideBlock(e, cur), gameBlock(e),
       cur && cur.winner ? h('div', { class: c('end-detail') },
         cr({ label: '結局', options: V.END_TYPES.map(x => ({ value: x, label: x })), value: sug.endType.v, src: sug.endType.src, allowClear: true, onPick: (x) => commit(C.updateRally(state.match, state.cur, { endType: x })) }),
         h('label', { class: 'field' }, h('span', {}, '失分原因'), h('select', { id: c('reason'), onchange: (ev) => commit(C.updateRally(state.match, state.cur, { errorReason: ev.target.value || null })) },
@@ -309,6 +317,23 @@ export function createTagApp(ctx, P) {
         h('label', { class: 'field' }, h('span', {}, '備註'), h('input', { type: 'text', id: c('note'), maxlength: 500, value: cur.note || '', onchange: (ev) => commit(C.updateRally(state.match, state.cur, { note: ev.target.value })) }))) : null,
       d && P.rallyNotes ? notesBlock(P.rallyNotes(d)) : null));
     return box;
+  }
+  /** 「發球資訊不對？手動指定」：這一分的發球方／發球者（運動外掛給選項），之後從這裡接續推。 */
+  function overrideBlock(e, cur) {
+    if (!P.overrideControls) return null;
+    const o = cur?.override || null;
+    const set = (ov) => changeRally({ override: ov && Object.values(ov).some(v => v != null) ? ov : null });
+    return h('details', { class: c('override'), id: c('override'), open: o || state.panels.override ? true : null, ontoggle: (ev) => { state.panels.override = ev.target.open; } }, h('summary', {}, o ? '發球資訊：已手動指定' : '發球資訊不對？手動指定'),
+      h('p', { class: 'fine' }, '指定這一分實際的發球資訊；之後的分從這裡接著推。精華剪輯時只會顯示你指定的發球者。'),
+      ...P.overrideControls({ match: state.match, rally: cur, entry: e, h, choiceRow: cr, set }),
+      o ? h('button', { type: 'button', class: 'btn small ghost', id: c('override-clear'), onclick: () => set(null) }, '取消手動指定') : null);
+  }
+  /** 「第 N 局的開局安排」：誰先發、站位、發球順序（運動外掛給選項）；改了會從這一局開始重算。 */
+  function gameBlock(e) {
+    if (!P.gameControls || e.afterMatch) return null;
+    const g = (state.match.games || []).find(x => x.no === e.game) || null;
+    return h('details', { class: c('gamearr'), id: c('gamearr'), open: state.panels.gamearr ? true : null, ontoggle: (ev) => { state.panels.gamearr = ev.target.open; } }, h('summary', {}, `第 ${e.game} 局的開局安排${g ? '（已設定）' : '（沿用上一局）'}`),
+      ...P.gameControls({ match: state.match, game: e.game, arrangement: g, entry: e, h, choiceRow: cr, set: (patch) => commit(C.setGame(state.match, e.game, patch)) }));
   }
   function notesBlock(notes) { return notes.length ? h('ul', { class: c('notes'), id: c('notes') }, notes.map(n => h('li', {}, n))) : null; }
   function shotEditor(cur, ds, k, dbl) {
@@ -341,17 +366,16 @@ export function createTagApp(ctx, P) {
       h('div', { class: c('special') }, ['OUT', 'NET'].map(x => h('button', { type: 'button', class: `btn small ${s.endZone === x ? 'on' : ''}`, 'data-end': x, 'aria-pressed': s.endZone === x ? 'true' : 'false', onclick: () => set({ endZone: s.endZone === x ? null : x }) }, x === 'OUT' ? '出界（O）' : '掛網（N）'))));
   }
   function addShotNow() {
-    const i = ensureRally();
-    const r = state.match.rallies[i];
-    commit(C.addShot(state.match, i, { t: now() }), { render: false });
-    state.shot = r.shots.length;
+    if (state.cur == null) { changeRally({ shots: [{ t: now() }] }, { render: false }); state.shot = 0; render(); return; }
+    const k = state.match.rallies[state.cur].shots.length;
+    commit(C.addShot(state.match, state.cur, { t: now() }), { render: false });
+    state.shot = k;
     render();
   }
   function endRally(w) {
-    const i = ensureRally();
     const patch = w === 'let' ? { kind: 'let', winner: null } : { kind: 'point', winner: w };
-    if (!state.editingOld || state.match.rallies[i].tEnd == null) patch.tEnd = now();
-    commit(C.updateRally(state.match, i, patch), { render: false });
+    if (!state.editingOld || state.cur == null || state.match.rallies[state.cur].tEnd == null) patch.tEnd = now();
+    changeRally(patch, { render: false });
     // 新回合：結束後回到下一分；修改舊回合時留在原地
     if (!state.editingOld) { state.cur = null; state.shot = null; }
     render();
@@ -366,7 +390,7 @@ export function createTagApp(ctx, P) {
         return h('li', { class: `${c('rally')} ${state.cur === d.index ? c('cur') : ''}`, 'data-rally': r.id },
           h('button', { type: 'button', class: c('rally-main'), onclick: () => { state.cur = d.index; state.shot = null; state.editingOld = true; if (Number.isFinite(r.tStart)) seek(r.tStart); render(); } },
             h('b', {}, r.id), h('span', { class: c('r-call') }, r.kind === 'let' ? '重打' : P.listCall(e)),
-            h('span', {}, d.winner.v ? `${teamName(m, d.winner.v)}得分` : r.kind === 'let' ? '' : '未完成'),
+            h('span', {}, r.kind === 'let' ? '' : r.winner ? `${teamName(m, r.winner)}得分` : d.winner.v ? `未完成（建議：${teamName(m, d.winner.v)}得分）` : '未完成'),
             h('span', { class: 'sub' }, `${d.total ?? 0} 拍${Number.isFinite(r.tStart) ? `　${clock(r.tStart)}` : ''}`)),
           h('div', { class: c('rally-btns') },
             h('button', { type: 'button', class: 'btn small ghost', 'data-act': 'insert', onclick: () => { commit(C.addRally(state.match, {}, d.index), { render: false }); state.cur = d.index; state.editingOld = true; render(); } }, '前面插入'),
@@ -418,7 +442,7 @@ export function createTagApp(ctx, P) {
       h('div', { class: `transport wrap ${c('filters')}` },
         sel('局', 'f-game', [[null, '全部'], ...games.map(g => [String(g), `第 ${g} 局`])], state.filter.game == null ? null : String(state.filter.game), (x) => { state.filter.game = x == null ? null : Number(x); renderAnalysis(); }),
         sel('發球', 'f-serve', [[null, '全部'], ['Us', '我方發球'], ['Opp', '我方接發']], state.filter.serve, (x) => { state.filter.serve = x; renderAnalysis(); })),
-      h('p', { class: 'fine' }, '所有數字都來自人工標記；括號裡是分子／分母，點數字可以看是哪些回合。分母小於 5 標「樣本少」。'),
+      h('p', { class: 'fine' }, '所有數字都來自人工標記；括號裡是分子／分母。有底線的數字點了可以看是哪些回合（落點格與快打是「拍數」，清單列的是那些拍所在的回合）。分母小於 5 標「樣本少」。'),
       body, listBox,
       h('div', { class: c('exports') }, h('h3', {}, '匯出'),
         h('div', { class: 'transport wrap' },
@@ -471,7 +495,7 @@ export function createTagApp(ctx, P) {
       const x = zs[z];
       const a = x.n / max;
       g.append(h('button', { type: 'button', class: c('heat-cell'), style: { background: `color-mix(in srgb, var(--cyan) ${Math.round(8 + a * 50)}%, var(--bg))` }, 'data-zone': String(z), disabled: x.ids.length ? null : true, onclick: () => drill(x.ids, `${label} 區域 ${z}`) },
-        h('b', {}, String(x.n)), h('small', {}, `得分 ${x.won}`)));
+        h('b', {}, `${x.n} 拍`), h('small', {}, `得分 ${x.won}`)));
     }
     return h('div', { class: c('heat-wrap') }, h('div', { class: 'fine' }, `${label}（${target === 'Opp' ? '上方是對方半場；1–3 靠網' : '我方半場；1–3 靠網'}）`), g);
   }
@@ -513,17 +537,6 @@ export function choiceRow(o, c) {
   return wrap;
 }
 
-/** 復原堆疊（和 js/sports/<id>/kit.js 的 createUndo 相同的行為）。 */
-function createUndoStack(limit) {
-  let past = [], future = [];
-  return {
-    push(prev) { past.push(prev); if (past.length > limit) past.shift(); future = []; },
-    undo(cur) { if (!past.length) return null; future.push(cur); return past.pop(); },
-    redo(cur) { if (!future.length) return null; past.push(cur); return future.pop(); },
-    get canUndo() { return past.length > 0; }, get canRedo() { return future.length > 0; },
-    clear() { past = []; future = []; },
-  };
-}
 /** 沒有影片時的碼表（秒）。 */
 function createStopwatch() {
   let acc = 0, t0 = null;

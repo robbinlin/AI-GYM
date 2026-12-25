@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import manifest from '../../js/sports/taekwondo/manifest.js';
 import { validateManifest, getSport } from '../../js/app/platform/registry.js';
 import { scoreTimeline, pointsOf, clockOf, timelineIssues } from '../../js/sports/taekwondo/rules.js';
-import { createMatch, validateMatch, parseMatchJson, addEvent, updateEvent, removeEvent, updateRound, sortEvents, VERSION } from '../../js/sports/taekwondo/model.js';
+import { createMatch, validateMatch, parseMatchJson, addEvent, updateEvent, removeEvent, updateRound, sortEvents, VERSION, createUndo, UNDO_LIMIT, latestTime, latestEventTime } from '../../js/sports/taekwondo/model.js';
 import { deriveEvents, phaseOf } from '../../js/sports/taekwondo/derive.js';
 import { computeStats } from '../../js/sports/taekwondo/stats.js';
 import { EVENT_FIELDS, EVENT_EXTRA_FIELDS, ROUND_FIELDS, eventsCsv, roundsCsv, matchJson, summaryText } from '../../js/sports/taekwondo/export.js';
@@ -101,6 +101,22 @@ test('修改：新增、改、刪事件都回傳新物件；事件依回合與�
   m = updateRound(m, 1, { tEnd: 50 });
   assert.equal(m.rounds.find(r => r.no === 1).tEnd, 50);
   assert.deepEqual(sortEvents([{ round: 2, t: null }, { round: 1, t: 5 }]).map(e => e.round), [1, 2]);
+});
+
+test('復原堆疊（介面用的 createUndo）至少 30 步；碼表接續的時間；回合數只能是奇數（每回合獨立計分）', () => {
+  assert.ok(UNDO_LIMIT >= 30);
+  const u = createUndo(UNDO_LIMIT);
+  for (let k = 0; k < 40; k++) u.push(k);
+  let cur = 40;
+  for (let k = 0; k < 35; k++) cur = u.undo(cur);
+  assert.equal(cur, 5);
+  const m = createMatch({ rounds: [{ no: 1, tStart: 3, tEnd: null, pauses: [[5, 7]], decision: null }], events: [S(1, 'chung', 'trunk', 4.1), S(1, 'hong', 'head', 9.5)] });
+  assert.equal(latestTime(m), 9.5);
+  assert.equal(latestEventTime(m, 1), 9.5);
+  assert.equal(latestEventTime(m, 2), -Infinity);
+  assert.equal(validateMatch({ ...JSON.parse(JSON.stringify(m)), meta: { ...m.meta, rules: { ...m.meta.rules, rounds: 2 } } }).ok, false);
+  assert.equal(validateMatch({ ...JSON.parse(JSON.stringify(m)), meta: { ...m.meta, rules: { ...m.meta.rules, rounds: 5 } } }).ok, true);
+  assert.equal(createMatch({ format: 'cumulative', rules: { rounds: 2 } }).meta.rules.rounds, 2);
 });
 
 test('匯出：CSV 表頭逐字相符、BOM、跳脫、公式開頭加單引號', () => {

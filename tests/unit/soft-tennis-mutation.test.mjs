@@ -23,6 +23,7 @@ const MUTANTS = [
   ['最後一局判定差一局', 'games.Us === need - 1 && games.Opp === need - 1;', 'games.Us === need - 2 && games.Opp === need - 2;'],
   ['一般局換邊在偶數局', "if (sc.endChange === 'odd' && game % 2 === 1) endChangeAfter = true;", "if (sc.endChange === 'odd' && game % 2 === 0) endChangeAfter = true;"],
   ['局與局之間不交替發球', "X = g.serveTeam === 'Us' || g.serveTeam === 'Opp' ? g.serveTeam : prevX ? other(prevX) : 'Us';", "X = g.serveTeam === 'Us' || g.serveTeam === 'Opp' ? g.serveTeam : prevX ? prevX : 'Us';"],
+  ['賽末點＝局點', 'const matchPointFor = gamePointFor && games[gamePointFor] + 1 >= need ? gamePointFor : null;', 'const matchPointFor = gamePointFor;'],
 ];
 
 test('軟式網球：故意改壞 rules.js 的每一處，檢查都會抓到', async () => {

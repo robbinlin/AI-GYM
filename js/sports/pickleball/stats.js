@@ -34,20 +34,23 @@ export function computeStats(match, filter = {}) {
   // 總覽
   const totals = ds.map(d => d.total).filter(Number.isFinite), durs = ds.map(d => d.duration).filter(Number.isFinite);
   const overview = {
-    games: gameScores(match), rallies: ds.length, sideOuts: ds.filter(d => d.tl.sideOutAfter).length,
+    games: gameScores(match), rallies: ds.length, sideOuts: ds.filter(d => d.tl.sideOutAfter).length, ids: ids(ds), sideOutIds: ids(ds.filter(d => d.tl.sideOutAfter)),
+    longestIds: ids(ds.filter(d => Number.isFinite(d.total) && d.total === max(totals))),
     shots: { avg: avg(totals), max: max(totals), n: totals.length }, duration: { avg: avg(durs), max: max(durs), n: durs.length },
     won: ds.filter(won).length, lost: ds.filter(d => !won(d)).length,
     pointsScored: { Us: ds.filter(d => d.tl.pointScored === 1 && match.rallies[d.index].winner === 'Us').length, Opp: ds.filter(d => d.tl.pointScored === 1 && match.rallies[d.index].winner === 'Opp').length },
   };
 
   // 發球輪：連續由同一隊發球的回合（同一局內）＝一個發球輪
+  // 發球輪從「沒有發球篩選」的回合建，再依篩選挑發球輪（否則只看我方發球時，一局的幾個發球輪會被併成一個）
   const turns = { Us: [], Opp: [] };
   let cur = null;
-  for (const d of ds) {
+  for (const d of countedRallies(match, { game: filter.game })) {
     if (!cur || cur.team !== d.tl.serveTeam || cur.game !== d.tl.game) { cur = { team: d.tl.serveTeam, game: d.tl.game, points: 0, ids: [] }; turns[cur.team].push(cur); }
     if (d.tl.pointScored === 1 && match.rallies[d.index].winner === cur.team) cur.points++;
     cur.ids.push(d.id);
   }
+  if (filter.serve) turns[filter.serve === 'Us' ? 'Opp' : 'Us'] = [];
   const servers = {};
   for (const d of ds) {
     const code = d.tl.server ? `${d.tl.serveTeam}_${d.tl.server}` : d.tl.serveTeam;
@@ -108,7 +111,8 @@ export function computeStats(match, filter = {}) {
     violations[reason] = {};
     for (const d of ds.filter(x => x.errorReason.v === reason)) {
       const loser = match.rallies[d.index].winner === 'Us' ? 'Opp' : 'Us';
-      const who = d.keyPlayer.v && d.keyPlayer.v !== 'AB配合' ? `Us_${d.keyPlayer.v}` : (d.lastShot?.team === loser && d.lastShot.player ? `${loser}_${d.lastShot.player}` : loser);
+      // 責任人只記我方的失分；對方違規時用對方最後擊球的人
+      const who = loser === 'Us' && d.keyPlayer.v && d.keyPlayer.v !== 'AB配合' ? `Us_${d.keyPlayer.v}` : (d.lastShot?.team === loser && d.lastShot.player ? `${loser}_${d.lastShot.player}` : loser);
       (violations[reason][who] ||= []).push(d.id);
     }
   }

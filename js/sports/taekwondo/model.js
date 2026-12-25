@@ -81,6 +81,8 @@ function checkRules(r, errors) {
   if (r.format != null && !['bo3', 'cumulative'].includes(r.format)) errors.push(`賽制只能是 bo3 或 cumulative：${r.format}`);
   const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
   if (r.rounds != null) { if (int(r.rounds, 1, 5)) out.rounds = r.rounds; else errors.push(`回合數不正確：${r.rounds}`); }
+  // 每回合獨立計分要分得出勝負：回合數只能是奇數（2 或 4 回合會出現第 1 回合就決定比賽，或 2-2 沒有勝方）
+  if (out.format === 'bo3' && out.rounds % 2 === 0) errors.push(`每回合獨立計分的回合數要是奇數（1、3、5）：${out.rounds}`);
   if (r.roundSec != null) { if (ROUND_SEC.includes(r.roundSec) || int(r.roundSec, 10, 600)) out.roundSec = r.roundSec; else errors.push(`每回合秒數不正確：${r.roundSec}`); }
   if (r.restSec != null) { if (int(r.restSec, 0, 600)) out.restSec = r.restSec; else errors.push(`休息秒數不正確：${r.restSec}`); }
   if (r.gap !== undefined) { if (r.gap === null || int(r.gap, 1, 200)) out.gap = r.gap; else errors.push(`分差勝不正確：${r.gap}`); }
@@ -185,3 +187,26 @@ export function parseMatchJson(text) {
   return validateMatch(obj);
 }
 export const matchJson = (m) => JSON.stringify(m, null, 2);
+
+/** 介面用的復原步數（規格：至少 30 步）。 */
+export const UNDO_LIMIT = 100;
+/** 復原／重做（每一步存整份 match）。介面（taekwondo-tag.js）用的就是這一個。 */
+export function createUndo(limit = UNDO_LIMIT) {
+  let past = [], future = [];
+  return {
+    push(prev) { past.push(prev); if (past.length > limit) past.shift(); future = []; },
+    undo(cur) { if (!past.length) return null; future.push(cur); return past.pop(); },
+    redo(cur) { if (!future.length) return null; past.push(cur); return future.pop(); },
+    get canUndo() { return past.length > 0; }, get canRedo() { return future.length > 0; }, get depth() { return past.length; },
+    clear() { past = []; future = []; },
+  };
+}
+/** 這場比賽已知最晚的時間（事件、回合開始與結束、暫停）：沒有影片時，重新打開比賽後碼表從這裡接著走。 */
+export function latestTime(m) {
+  let t = 0;
+  for (const e of m.events) if (isNum(e.t)) t = Math.max(t, e.t);
+  for (const r of m.rounds) { for (const v of [r.tStart, r.tEnd]) if (isNum(v)) t = Math.max(t, v); for (const p of r.pauses) for (const v of p) if (isNum(v)) t = Math.max(t, v); }
+  return t;
+}
+/** 某一回合計分事件的最晚時間（回合結束不能早於它）。 */
+export const latestEventTime = (m, no) => Math.max(-Infinity, ...m.events.filter(e => e.round === no && isNum(e.t)).map(e => e.t));

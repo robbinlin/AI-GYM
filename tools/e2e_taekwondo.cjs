@@ -1,6 +1,7 @@
 // 端對端：跆拳道的比賽標記（docs/taekwondo/SPEC.md 10.3 的 A 部分）。
 // 用法：node tools/e2e_taekwondo.cjs [輸出資料夾]   （先啟動 node tools/serve.mjs <port> .，並設定 URL=http://localhost:<port>/index.html）
-//       VIEWPORTS="400x860,1280x900"；VIDEO=<短影片>（可選：工具當場產生、不進版本庫）
+//       VIEWPORTS="400x860,1280x900"
+//       VIDEO=<影片檔>：可選；有給才跑「影片模式」那幾項（每種螢幕多幾項），沒給時總數少幾項、不算失敗；VIDEO=<短影片>（可選：工具當場產生、不進版本庫）
 // 比分的預期值是手算的（分值 1／2／4／3／5、減分給對方 1 分、12 分差、5 次減分）。
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -169,6 +170,35 @@ async function run(W, H) {
     if (/不能載入/.test(err) && !(await R(() => document.querySelector('#view-home').hidden))) rej++;
   }
   check(`${tag} 10 種竄改過的檔案都被拒絕並留在首頁`, rej === bads.length, `${rej}/${bads.length}`);
+
+  // ---------- 碼表模式中途重新整理：碼表接著走，回合結束不會丟掉之前的分；回合結束後的修正；取消回合結束（review round 1） ----------
+  await newMatch({ title: '重新整理' });
+  await page.click('#taekwondo-sw-toggle');
+  await page.waitForTimeout(700);
+  await page.click('#taekwondo-round-start');
+  await page.waitForTimeout(700);
+  await q('chung', 'head'); await q('chung', 'head');
+  const rid = (await S()).match.id;
+  await page.goto(URL0 + '?sport=taekwondo');
+  await page.waitForSelector(`#taekwondo-saved [data-id="${rid}"]`);
+  await page.click(`#taekwondo-saved [data-id="${rid}"] [data-act="open"]`);
+  await page.waitForSelector('#taekwondo-scorebar');
+  check(`${tag} 重新打開：碼表從已記的時間接著走（不是 0）`, (await text('#taekwondo-sw-time')) !== '0:00.0', await text('#taekwondo-sw-time'));
+  await page.click('#taekwondo-sw-toggle');
+  await page.waitForTimeout(300);
+  await q('hong', 'trunk');
+  await page.click('#taekwondo-round-end');
+  check(`${tag} 重新整理後繼續、回合結束：比分不變（6-2、青方勝）`, (await score()) === '6-2' && /青方勝（時間到比分領先）/.test(await text('#taekwondo-round-over') || ''), `${await score()} ${await text('#taekwondo-round-over')}`);
+  const ord = (await S()).match.events.map(e => e.by).join(',');
+  check(`${tag} 事件順序沒有被打亂`, ord === 'chung,chung,hong', ord);
+  await page.click('#taekwondo-other > summary');
+  await page.fill('#taekwondo-o-delta', '1');
+  await page.selectOption('#taekwondo-o-side', 'hong');
+  await page.click('#taekwondo-o-adjust');
+  check(`${tag} 回合結束後輸入的比分修正仍計分`, (await score()) === '6-3', await score());
+  await page.click('#taekwondo-round-reopen');
+  check(`${tag} 取消回合結束：回合重新開放`, !!(await page.$('#taekwondo-round-end')) && !(await page.$('#taekwondo-round-over')));
+  await page.click('#btn-home');
   // 平分全部相同 → 要求判定
   await newMatch({ title: '判定' });
   await page.click('#taekwondo-round-start'); await q('chung', 'trunk'); await q('hong', 'trunk'); await page.click('#taekwondo-round-end');

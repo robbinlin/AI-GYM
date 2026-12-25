@@ -33,9 +33,10 @@ export function computeStats(match, filter = {}) {
   // 發球局保住／被破（一般局；整局同一隊發）
   const tl = deriveMatch(match).map(d => d.tl);
   const held = { Us: 0, Opp: 0 }, broken = { Us: 0, Opp: 0 };
-  for (const e of tl) if (e.gameOver && !e.isFinalGame) { const winner = e.pointsAfter.us > e.pointsAfter.opp ? 'Us' : 'Opp'; if (winner === e.serveTeam) held[e.serveTeam]++; else broken[e.serveTeam]++; }
+  for (const e of tl) if (e.gameOver && !e.isFinalGame && (filter.game == null || e.game === filter.game) && (!filter.serve || e.serveTeam === filter.serve)) { const winner = e.pointsAfter.us > e.pointsAfter.opp ? 'Us' : 'Opp'; if (winner === e.serveTeam) held[e.serveTeam]++; else broken[e.serveTeam]++; }
   const overview = {
     games: gameScores(match), points: ds.length, won: ds.filter(won).length, lost: ds.filter(d => !won(d)).length, held, broken,
+    ids: ids(ds), wonIds: ids(ds.filter(won)), lostIds: ids(ds.filter(d => !won(d))), longestIds: ids(ds.filter(d => Number.isFinite(d.total) && d.total === max(totals))),
     shots: { avg: avg(totals), max: max(totals), n: totals.length }, duration: { avg: avg(durs), max: max(durs), n: durs.length },
   };
   // 發球（我方發球的分）

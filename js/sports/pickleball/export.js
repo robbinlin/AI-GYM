@@ -8,7 +8,8 @@ import { computeStats } from './stats.js';
 import { parseMatchJson as parse } from './model.js';
 
 export const RALLY_FIELDS = ['Game_No', 'Call', 'Rally_ID', 'Serve_Team', 'Server', 'Server_No', 'Serve_Court', 'Receiver', 'Total_Shots', 'Duration_Sec', 'Winner', 'Point_Scored', 'Side_Out', 'End_Type', 'Error_Reason', 'Key_Player'];
-export const RALLY_EXTRA_FIELDS = ['Score_After', 'Game_Point', 'Third_Shot', 'Kitchen_Arrival_Us', 'Kitchen_Arrival_Opp', 'Start_Time', 'End_Time', 'Note'];
+// 最後兩欄是這一分之前的比分（純數字）：試算表會把 Call、Score_After 這種「4-2」當成日期，要計算時用這兩欄。
+export const RALLY_EXTRA_FIELDS = ['Score_After', 'Game_Point', 'Third_Shot', 'Kitchen_Arrival_Us', 'Kitchen_Arrival_Opp', 'Start_Time', 'End_Time', 'Note', 'Score_Us_Before', 'Score_Opp_Before'];
 export const SHOT_FIELDS = ['Rally_ID', 'Shot_No', 'Hitter', 'Start_Zone', 'End_Zone', 'Shot_Type', 'Contact', 'Hand', 'Direction', 'Initiative', 'Time_Sec'];
 const COURT = { right: '右', left: '左' };
 
@@ -16,13 +17,16 @@ export function rallyRows(match) {
   return deriveMatch(match).map(d => {
     const r = match.rallies[d.index], e = d.tl;
     const code = (team, p) => (team && p ? `${team}_${p}` : '');
+    // 得分方只寫使用者按下的（程式的建議不算）；結局、原因、責任人在得分方確定後才寫建議值
+    const ok = r.kind !== 'let' && !!r.winner;
     return {
       Game_No: String(e.game), Call: r.kind === 'let' ? '重打' : str(e.callBefore), Rally_ID: r.id, Serve_Team: str(e.serveTeam), Server: code(e.serveTeam, e.server),
       Server_No: str(e.serverNo), Serve_Court: COURT[e.serveCourt] || '', Receiver: code(e.receiverTeam, e.receiver), Total_Shots: str(d.total), Duration_Sec: sec(d.duration),
-      Winner: str(d.winner.v), Point_Scored: str(e.pointScored), Side_Out: e.complete && r.kind !== 'let' ? (e.sideOutAfter ? '1' : '0') : '',
-      End_Type: str(d.endType.v), Error_Reason: str(d.errorReason.v), Key_Player: str(d.keyPlayer.v),
+      Winner: str(r.kind === 'let' ? null : r.winner), Point_Scored: str(e.pointScored), Side_Out: e.complete && r.kind !== 'let' ? (e.sideOutAfter ? '1' : '0') : '',
+      End_Type: str(ok ? d.endType.v : r.endType), Error_Reason: str(ok ? d.errorReason.v : r.errorReason), Key_Player: str(ok ? d.keyPlayer.v : r.keyPlayer),
       Score_After: scoreAfterStr(e), Game_Point: str(e.gamePointFor), Third_Shot: str(d.thirdShot),
       Kitchen_Arrival_Us: str(d.kitchen.Us), Kitchen_Arrival_Opp: str(d.kitchen.Opp), Start_Time: sec(r.tStart), End_Time: sec(r.tEnd), Note: safeText(r.note),
+      Score_Us_Before: e.scoreKnown ? String(e.scoreBefore.us) : '', Score_Opp_Before: e.scoreKnown ? String(e.scoreBefore.opp) : '',
     };
   });
 }

@@ -1,6 +1,7 @@
 // 端對端：匹克球的比賽標記（docs/racket-variants/SPEC.md 6.4）。
 // 用法：node tools/e2e_pickleball.cjs [輸出資料夾]   （先啟動 node tools/serve.mjs <port> .，並設定 URL=http://localhost:<port>/index.html）
-//       VIEWPORTS="400x860,1280x900"（預設兩種都跑）
+//       VIEWPORTS="400x860,1280x900"
+//       VIDEO=<影片檔>：可選；有給才跑「影片模式」那幾項（每種螢幕多幾項），沒給時總數少幾項、不算失敗（預設兩種都跑）
 // 報分、發球者、發球區、接發者的預期值是手算的（和 tests/unit/pickleball-checks.mjs 的手算表相同）。
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -150,6 +151,26 @@ async function run(W, H) {
     await page.click(RALLY.seq[i] === 'U' ? '#pickleball-win-Us' : '#pickleball-win-Opp');
   }
   check(`${tag} 每球得分制 8 回合：畫面和手算相同`, !bad.length, bad.slice(0, 3).join(' | '));
+  await page.click('#btn-home');
+
+  // ---------- 一次按鍵＝一步復原；開局安排；手動指定發球者（review round 1） ----------
+  await newMatch({ title: '手動指定' });
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('u'); await page.keyboard.press('i');
+  await page.click('#pickleball-undo');
+  let ms = (await S()).match;
+  check(`${tag} 一次按鍵＝一步復原，不留空的回合`, ms.rallies.length === 1 && ms.rallies.every(r => r.winner));
+  await page.click('#pickleball-undo');
+  await page.click('#pickleball-gamearr > summary');
+  await page.click('#pickleball-gamearr [data-value="Opp"]');
+  await page.click('#pickleball-gamearr [data-value="2"]');
+  check(`${tag} 開局安排：對方先發、對方 2 站右區`, (await text('[data-sb="0"]')) === '發球：對方 2（第 2 發球員）　右區' && (await S()).match.games[0].serveTeam === 'Opp', await text('[data-sb="0"]'));
+  await page.click('#pickleball-override > summary');
+  await page.click('#pickleball-override [data-value="Us"]');
+  await page.click('#pickleball-override [data-value="B"]');
+  check(`${tag} 手動指定：我方 B 發球（局開始，站右區）`, (await text('[data-sb="0"]')) === '發球：我方 B（第 2 發球員）　右區' && (await text('[data-sb="1"]')) === '接發：對方 2' && (await S()).match.rallies[0].override?.server === 'B', `${await text('[data-sb="0"]')} / ${await text('[data-sb="1"]')}`);
+  await page.click('#pickleball-win-Us');
+  check(`${tag} 手動指定之後接著推`, (await text('[data-sb="0"]')) === '發球：我方 B（第 2 發球員）　左區', await text('[data-sb="0"]'));
   await page.click('#btn-home');
 
   // ---------- 逐拍：一個 6 拍的回合（第 6 拍用鍵盤完成）＋三條一致性提示 ----------

@@ -82,6 +82,9 @@ export function scoreTimeline(match) {
     else { server = sc.mode === 'rally' ? parityServer(serveTeam) : playersOf(serveTeam, disc)[0]; serverNo = null; }
   };
   initServer();
+  // 這一個發球輪還沒打過任何一分（局開始、換發球權之後）：發球方得分制雙打這時的發球者一定站右區
+  let turnFresh = !ss || (score.Us === 0 && score.Opp === 0);
+  let firstTurn = turnFresh;   // 這一局的第一個發球輪（只有第 2 發球員）
   if (ss && !edited) {
     if (ss.server && playersOf(serveTeam, disc).includes(ss.server)) {
       // 使用者指定的發球者和站位推得的不同時，以使用者為準並回推站位（每球得分制與單打；發球方得分制雙打的發球者可以站任一邊）
@@ -101,16 +104,19 @@ export function scoreTimeline(match) {
       SR = { ...start.startRight };
       serveTeam = start.serveTeam;
       initServer();
+      turnFresh = true; firstTurn = true;
       pendingNewGame = false;
     }
     const afterMatch = matchOver;
     const o = r.override && (r.override.serveTeam || r.override.server || r.override.serverNo) ? r.override : null;
     if (o) {
       if (o.serveTeam === 'Us' || o.serveTeam === 'Opp') {
-        if (o.serveTeam !== serveTeam) { serveTeam = o.serveTeam; if (!edited) { if (sc.mode === 'sideout' && dbl) { server = rightOf(serveTeam); serverNo = 1; } else initServer(); } }
+        if (o.serveTeam !== serveTeam) { serveTeam = o.serveTeam; turnFresh = true; if (!edited) { if (sc.mode === 'sideout' && dbl) { server = rightOf(serveTeam); serverNo = firstTurn && score.Us === 0 && score.Opp === 0 && sc.firstTurnSingleServer ? 2 : 1; } else initServer(); } }
       }
       if (o.server && playersOf(serveTeam, disc).includes(o.server)) {
         if (!edited && sc.mode === 'rally' && dbl && parityServer(serveTeam) !== o.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);
+        // 發球方得分制雙打：發球輪的第一分（局開始、換發球權）發球者一定站右區 → 和推得的站位不同時回推站位；發球輪中途的發球者可以站任一邊
+        if (!edited && sc.mode === 'sideout' && dbl && turnFresh && rightOf(serveTeam) !== o.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);
         server = o.server;
       }
       if (sc.mode === 'sideout' && dbl && (o.serverNo === 1 || o.serverNo === 2)) serverNo = o.serverNo;
@@ -144,17 +150,17 @@ export function scoreTimeline(match) {
     let pointScored = null, sideOutAfter = false, gameOver = false, endChangeAfter = false;
     if (counted && !edited) {
       if (sc.mode === 'sideout') {
-        if (w === serveTeam) { score[w]++; pointScored = 1; }
+        if (w === serveTeam) { score[w]++; pointScored = 1; turnFresh = false; }
         else {
           pointScored = 0;
-          if (dbl && serverNo === 1) { server = partnerOf(serveTeam, server, disc); serverNo = 2; }
-          else { serveTeam = other(serveTeam); sideOutAfter = true; if (dbl) { server = rightOf(serveTeam); serverNo = 1; } else server = playersOf(serveTeam, disc)[0]; }
+          if (dbl && serverNo === 1) { server = partnerOf(serveTeam, server, disc); serverNo = 2; turnFresh = false; }
+          else { serveTeam = other(serveTeam); sideOutAfter = true; turnFresh = true; firstTurn = false; if (dbl) { server = rightOf(serveTeam); serverNo = 1; } else server = playersOf(serveTeam, disc)[0]; }
         }
       } else {
         const frozen = sc.rallyFreezeAt != null && score[w] >= sc.rallyFreezeAt && w !== serveTeam;
         if (!frozen) { score[w]++; pointScored = 1; } else pointScored = 0;
-        if (w === serveTeam) { if (sc.rallyPlayersSwap) swaps[w]++; }
-        else { serveTeam = w; sideOutAfter = true; }
+        if (w === serveTeam) { if (sc.rallyPlayersSwap) swaps[w]++; turnFresh = false; }
+        else { serveTeam = w; sideOutAfter = true; turnFresh = true; firstTurn = false; }
         server = parityServer(serveTeam);
       }
       const gw = gameWinner(score, sc.points);

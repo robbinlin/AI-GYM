@@ -10,7 +10,8 @@ import { deriveMatch, consistencyNotes, kitchenArrival, isDinkRally } from '../.
 import { computeStats } from '../../js/sports/pickleball/stats.js';
 import { RALLY_FIELDS, RALLY_EXTRA_FIELDS, SHOT_FIELDS, ralliesCsv, shotsCsv, rallyRows, matchJson, summaryText } from '../../js/sports/pickleball/export.js';
 import { makeDemoMatch, DEMO_SEED } from '../../js/sports/pickleball/demo.js';
-import { createUndo, safeText } from '../../js/sports/pickleball/kit.js';
+import { createUndo, safeText, UNDO_LIMIT } from '../../js/sports/pickleball/kit.js';
+import { PLUG } from '../../js/app/pickleball-plug.js';
 import { handChecks, propertyChecks } from './pickleball-checks.mjs';
 
 const W = (s) => [...s].map(c => ({ winner: c === 'U' ? 'Us' : 'Opp' }));
@@ -153,20 +154,33 @@ test('統計：手寫小比賽逐項核對分子分母', () => {
   assert.deepEqual(st.lengths.map(b => b.n), [3, 1, 0, 0]);
   const s2 = computeStats(m, { serve: 'Us' });
   assert.equal(s2.overview.rallies, 2);
+  // 篩選「我方發球」時，發球輪仍照整場的切法（不會把一局的幾個發球輪併成一個）
+  const demo = makeDemoMatch();
+  const all = computeStats(demo), us = computeStats(demo, { serve: 'Us' });
+  assert.deepEqual(us.serve.perTurn.Us, all.serve.perTurn.Us);
+  assert.equal(us.serve.perTurn.Opp.turns, 0);
+  // 違規：對方進廚房截擊、我方得分 → 記在對方最後擊球的人，不記在我方的責任人
+  const vm = createMatch({ discipline: 'XD', rallies: [{ winner: 'Us', errorReason: '非截擊區違規（進廚房截擊）', keyPlayer: 'A', shots: [{}, { player: '2', contact: '截擊（不落地）' }] }] });
+  assert.deepEqual(Object.keys(computeStats(vm).violations['非截擊區違規（進廚房截擊）']), ['Opp_2']);
   assert.equal(computeStats(m, { game: 2 }).overview.rallies, 0);
 });
 
 test('匯出：CSV 表頭逐字相符、BOM、跳脫、公式開頭加單引號', () => {
   assert.deepEqual(RALLY_FIELDS, ['Game_No', 'Call', 'Rally_ID', 'Serve_Team', 'Server', 'Server_No', 'Serve_Court', 'Receiver', 'Total_Shots', 'Duration_Sec', 'Winner', 'Point_Scored', 'Side_Out', 'End_Type', 'Error_Reason', 'Key_Player']);
-  assert.deepEqual(RALLY_EXTRA_FIELDS, ['Score_After', 'Game_Point', 'Third_Shot', 'Kitchen_Arrival_Us', 'Kitchen_Arrival_Opp', 'Start_Time', 'End_Time', 'Note']);
+  assert.deepEqual(RALLY_EXTRA_FIELDS, ['Score_After', 'Game_Point', 'Third_Shot', 'Kitchen_Arrival_Us', 'Kitchen_Arrival_Opp', 'Start_Time', 'End_Time', 'Note', 'Score_Us_Before', 'Score_Opp_Before']);
   assert.deepEqual(SHOT_FIELDS, ['Rally_ID', 'Shot_No', 'Hitter', 'Start_Zone', 'End_Zone', 'Shot_Type', 'Contact', 'Hand', 'Direction', 'Initiative', 'Time_Sec']);
   const m = createMatch({ discipline: 'XD', rallies: [{ winner: 'Us', note: '=HYPERLINK("x"),好球', tStart: 1.234, tEnd: 5.6, shots: [{ t: 1.5, type: '高深發球', startZone: 8, hand: 'FH' }, { t: 2.5, endZone: 'NET' }] }, { winner: 'Opp' }] });
   const csv = ralliesCsv(m);
   assert.ok(csv.startsWith('\uFEFFGame_No,Call,Rally_ID,'));
   const lines = csv.split('\r\n');
   assert.equal(lines.length, 4);
-  assert.equal(lines[1], `1,0-0-2,R001,Us,Us_A,2,右,Opp_1,2,4.1,Us,1,0,非受迫失誤,回發球失誤,,1-0,,,,,1.23,5.6,"'=HYPERLINK(""x""),好球"`);
-  assert.equal(lines[2], '1,1-0-2,R002,Us,Us_A,2,左,Opp_2,,,Opp,0,1,,,,1-0,,,,,,,');
+  assert.equal(lines[1], `1,0-0-2,R001,Us,Us_A,2,右,Opp_1,2,4.1,Us,1,0,非受迫失誤,回發球失誤,,1-0,,,,,1.23,5.6,"'=HYPERLINK(""x""),好球",0,0`);
+  assert.equal(lines[2], '1,1-0-2,R002,Us,Us_A,2,左,Opp_2,,,Opp,0,1,,,,1-0,,,,,,,,1,0');
+  // 沒按得分方的回合：Winner 與建議的結局、原因都不寫（只有程式的建議，不是使用者確認的）
+  const un = ralliesCsv(createMatch({ discipline: 'XD', rallies: [{ shots: [{ type: '高深發球' }, { endZone: 'OUT' }] }] })).split('\r\n')[1].split(',');
+  assert.deepEqual([un[10], un[13], un[14]], ['', '', '']);
+  // 只有備註是自由輸入的文字欄，其他文字欄都在 validateMatch 的白名單裡；新增自由文字欄時要記得用 safeText
+  assert.deepEqual([...RALLY_FIELDS, ...RALLY_EXTRA_FIELDS].filter(f => /Note/.test(f)), ['Note']);
   const sc = shotsCsv(m).split('\r\n');
   assert.equal(sc[1], 'R001,1,Us_A,8,,高深發球,,FH,,相持,1.5');
   assert.equal(sc[2], 'R001,2,Opp_1,,掛網,,,,,,2.5');
@@ -225,8 +239,11 @@ test('修改：新增、刪除、改回合與擊球都回傳新的物件，id �
   assert.deepEqual(s.rallies[0].shots.map(x => x.player), ['A', '1']);
 });
 
-test('復原堆疊：至少 30 步，重做在新動作後清空', () => {
-  const u = createUndo();
+test('復原堆疊：介面用的就是這一個（kit.createUndo、UNDO_LIMIT），至少 30 步，重做在新動作後清空', () => {
+  assert.equal(PLUG.core.createUndo, createUndo);
+  assert.equal(PLUG.core.UNDO_LIMIT, UNDO_LIMIT);
+  assert.ok(UNDO_LIMIT >= 30);
+  const u = PLUG.core.createUndo(PLUG.core.UNDO_LIMIT);
   for (let k = 0; k < 40; k++) u.push(k);
   assert.equal(u.depth, 40);
   let cur = 40;

@@ -100,6 +100,14 @@ export function handChecks(scoreTimeline) {
   // 雙打每局第一分一定是 0-0-2
   const dg = scoreTimeline(createMatch({ discipline: 'XD', bestOf: 3, rallies: W('UUUUUUUUUUU' + 'UU') }));
   if (dg[11]?.callBefore !== '0-0-2' || dg[11]?.serveTeam !== 'Opp') errs.push(`雙打第 2 局應該從 0-0-2 開始，由對方發球，得到 ${dg[11]?.callBefore} ${dg[11]?.serveTeam}`);
+  // 手動指定（規格 4.5 第 10 點）：發球輪的第一分指定的發球者一定站右區 → 回推站位；指定第幾發球員
+  const ov = (rallies, disc = 'XD', scoring) => scoreTimeline(createMatch({ discipline: disc, scoring, rallies })).map(e => [e.callBefore, code(e.serveTeam, e.server), e.serverNo, e.serveCourt === 'right' ? 'R' : 'L', code(e.receiverTeam, e.receiver)].join(' '));
+  const eqs = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) errs.push(`${name}：預期 ${JSON.stringify(want)}，得到 ${JSON.stringify(got)}`); };
+  eqs('局開始指定 B 發球', ov([{ winner: 'Us', override: { serveTeam: 'Us', server: 'B' } }, { winner: 'Us' }, { winner: 'Opp' }]), ['0-0-2 UB 2 R O1', '1-0-2 UB 2 L O2', '2-0-2 UB 2 R O1']);
+  eqs('換發球權時指定對方 2 發球', ov([{ winner: 'Us' }, { winner: 'Us', override: { serveTeam: 'Opp', server: '2' } }, { winner: 'Opp' }, { winner: 'Us' }]), ['0-0-2 UA 2 R O1', '0-1-1 O2 1 R UB', '0-1-2 O1 2 L UA', '1-1-2 O1 2 R UB']);
+  eqs('局開始指定對方先發（仍是第 2 發球員）', ov([{ winner: 'Opp', override: { serveTeam: 'Opp', server: '2' } }, { winner: 'Us' }]), ['0-0-2 O2 2 R UA', '1-0-2 O2 2 L UB']);
+  eqs('指定第 1 發球員', ov([{ winner: 'Us' }, { winner: 'Opp', override: { serverNo: 1 } }, { winner: 'Us' }]), ['0-0-2 UA 2 R O1', '1-0-1 UA 1 L O2', '1-0-2 UB 2 R O1']);
+  eqs('每球得分制指定發球者並回推站位', ov([{ winner: 'Us', override: { serveTeam: 'Us', server: 'B' } }, { winner: 'Us' }], 'MD', { mode: 'rally' }).map(x => x.replace(/ +/g, ' ')), ['0-0 UB R O1', '1-0 UA L O2']);
   return errs;
 }
 
@@ -219,6 +227,8 @@ export function propertyChecks(scoreTimeline, nMatches = 300, seed0 = 1) {
         // 接發隊的位置在對方的發球輪中不變
         if (dbl && next.serveTeam === e.serveTeam && JSON.stringify(next.positions[e.receiverTeam]) !== JSON.stringify(e.positions[e.receiverTeam])) bad(m, `第 ${i + 2} 回合：接發隊在對方的發球輪中換了位置`);
       }
+      // 賽末點＝局點而且那一方再贏一局就贏得比賽
+      if (e.matchPointFor !== (e.gamePointFor && (e.gamePointFor === 'Us' ? e.gamesBefore.us : e.gamesBefore.opp) + 1 >= need ? e.gamePointFor : null)) bad(`第 ${i + 1} 回合：賽末點判斷不正確`);
       // 局點：他贏這一分就得局
       if (e.gamePointFor) {
         if (r.winner === e.gamePointFor && !e.gameOver) bad(m, `第 ${i + 1} 回合：局點方贏了卻沒有結束這一局`);

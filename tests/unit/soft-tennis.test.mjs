@@ -106,12 +106,14 @@ test('統計：手寫小比賽逐項核對分子分母', () => {
 
 test('匯出：CSV 表頭逐字相符、跳脫與公式開頭', () => {
   assert.deepEqual(RALLY_FIELDS, ['Game_No', 'Game_Score', 'Games_Score', 'Rally_ID', 'Serve_Team', 'Server', 'Serve_Court', 'Serve_No', 'Receiver', 'Total_Shots', 'Duration_Sec', 'Winner', 'End_Type', 'Error_Reason', 'Key_Player']);
-  assert.deepEqual(RALLY_EXTRA_FIELDS, ['Final_Game', 'Game_Point', 'Match_Point', 'Formation_Us', 'Formation_Opp', 'Start_Time', 'End_Time', 'Note']);
+  assert.deepEqual(RALLY_EXTRA_FIELDS, ['Final_Game', 'Game_Point', 'Match_Point', 'Formation_Us', 'Formation_Opp', 'Start_Time', 'End_Time', 'Note', 'Points_Us_Before', 'Points_Opp_Before', 'Games_Us_Before', 'Games_Opp_Before']);
   assert.deepEqual(SHOT_FIELDS, ['Rally_ID', 'Shot_No', 'Hitter', 'Role', 'Start_Zone', 'End_Zone', 'Shot_Type', 'Hand', 'Direction', 'Initiative', 'Time_Sec']);
   const m = createMatch({ discipline: 'MD', rallies: [{ winner: 'Us', serveNo: 1, note: '+1,"好"', shots: [{ t: 2, type: '上手平擊', startZone: 8 }] }] });
   const lines = ralliesCsv(m).split('\r\n');
   assert.ok(lines[0].startsWith('\uFEFFGame_No,Game_Score,'));
-  assert.equal(lines[1], `1,0-0,0-0,R001,Us,Us_A,右,1,Opp_1,1,,Us,,,,0,,,,,,,"'+1,""好"""`);
+  assert.equal(lines[1], `1,0-0,0-0,R001,Us,Us_A,右,1,Opp_1,1,,Us,,,,0,,,,,,,"'+1,""好""",0,0,0,0`);
+  const un = ralliesCsv(createMatch({ discipline: 'MD', rallies: [{ shots: [{}, { endZone: 'NET' }] }] })).split('\r\n')[1].split(',');
+  assert.deepEqual([un[11], un[12], un[13]], ['', '', '']);
   assert.equal(shotsCsv(m).split('\r\n')[1], 'R001,1,Us_A,後衛,8,,上手平擊,,,相持,2');
 });
 

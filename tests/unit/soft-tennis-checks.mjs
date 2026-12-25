@@ -145,6 +145,8 @@ export function propertyChecks(scoreTimeline, nMatches = 300, seed0 = 1) {
         }
         if (dbl && sc.partnerServeEvery === 'game' && n > 0 && gameServers.at(-1) !== gameServers[0]) bad(`第 ${i + 1} 分：一局由同一人發完`);
       }
+      // 賽末點＝局點而且那一方再贏一局就贏得比賽
+      if (e.matchPointFor !== (e.gamePointFor && (e.gamePointFor === 'Us' ? e.gamesBefore.us : e.gamesBefore.opp) + 1 >= need ? e.gamePointFor : null)) bad(`第 ${i + 1} 分：賽末點判斷不正確`);
       // 9. 局點
       if (e.gamePointFor) { if (r.winner === e.gamePointFor && !e.gameOver) bad(`第 ${i + 1} 分：局點方贏了卻沒有結束一局`); }
       else if (e.gameOver) bad(`第 ${i + 1} 分：沒有局點卻結束了一局`);

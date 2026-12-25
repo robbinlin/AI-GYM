@@ -306,8 +306,10 @@ export const str = (v) => (v == null ? '' : String(v));
 export const safeText = (v) => { const s = str(v); return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s; };
 
 // ---------- 復原堆疊 ----------
-/** 復原／重做（每一步存整份 match；limit 預設 100 步）。 */
-export function createUndo(limit = 100) {
+/** 介面用的復原步數（規格：至少 30 步）。 */
+export const UNDO_LIMIT = 100;
+/** 復原／重做（每一步存整份 match；limit 預設 UNDO_LIMIT）。介面（<id>-tagui.js）用的就是這一個。 */
+export function createUndo(limit = UNDO_LIMIT) {
   let past = [], future = [];
   return {
     push(prev) { past.push(prev); if (past.length > limit) past.shift(); future = []; },

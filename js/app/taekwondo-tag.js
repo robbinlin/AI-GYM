@@ -38,22 +38,26 @@ export function createTkdApp(ctx) {
   function roundSummary(m) { const tl = scoreTimeline(m); return tl.rounds.filter(r => r.over || r.played).map(r => `${r.score.chung}-${r.score.hong}`).join('、'); }
 
   // ---------- 存檔與復原 ----------
-  let past = [], future = [];
+  const undoStack = M.createUndo(M.UNDO_LIMIT);
   function persist() {
     if (!state.match || state.demo) { state.saveMsg = state.demo ? '模擬資料不會存到裝置上。' : ''; return; }
     const r = store.save({ id: state.match.id, at: state.match.updatedAt, v: 1, match: state.match });
     state.saveMsg = r.ok ? (store.persistent ? '' : STORE_MSG.blocked) : (STORE_MSG[r.reason] || STORE_MSG.blocked);
   }
-  function commit(next) { if (!next || next === state.match) return; past.push(state.match); if (past.length > 100) past.shift(); future = []; state.match = next; persist(); render(); }
-  function undo() { if (!past.length) return; future.push(state.match); state.match = past.pop(); persist(); render(); }
-  function redo() { if (!future.length) return; past.push(state.match); state.match = future.pop(); persist(); render(); }
+  function commit(next) { if (!next || next === state.match) return; undoStack.push(state.match); state.match = next; persist(); render(); }
+  function undo() { const p = undoStack.undo(state.match); if (p) { state.match = p; persist(); render(); } }
+  function redo() { const p = undoStack.redo(state.match); if (p) { state.match = p; persist(); render(); } }
 
   // ---------- 首頁 ----------
   function renderHome(host) {
     host.textContent = '';
     state.view = 'home';
     const list = store.list();
-    const jin = h('input', { type: 'file', accept: 'application/json,.json', id: c('json-input'), class: 'visually-hidden', onchange: async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; ctx.homeError(''); const r = M.parseMatchJson(await f.text()); if (!r.ok) { ctx.homeError(`這個檔案不能載入：${r.errors.slice(0, 3).join('；')}`); return; } open(r.match, false); persist(); } });
+    const jin = h('input', { type: 'file', accept: 'application/json,.json', id: c('json-input'), class: 'visually-hidden', onchange: async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; ctx.homeError(''); const r = M.parseMatchJson(await f.text()); if (!r.ok) { ctx.homeError(`這個檔案不能載入：${r.errors.slice(0, 3).join('；')}`); return; }
+      let m = r.match;
+      // 裝置上已經有同一場：問要取代還是另存一份，不默默蓋掉比較新的紀錄
+      if (store.list().some(x => x.id === m.id) && !confirm('這台裝置上已經有這場比賽（同一個紀錄）。\n按「確定」用檔案取代裝置上的版本；按「取消」另存成一份新的。')) { const v = M.validateMatch({ ...m, id: `${m.id.slice(0, 24)}-c${Date.now().toString(36)}` }); if (v.ok) m = v.match; }
+      open(m, false); persist(); } });
     host.append(h('div', { class: c('home') },
       h('div', { class: c('home-actions') }, h('button', { type: 'button', class: 'btn', id: c('btn-novideo'), onclick: () => { ctx.homeError(''); openSetup(null); } }, '不用影片，現場記錄'), h('label', { class: 'btn', for: c('json-input') }, '載入紀錄檔（JSON）'), jin),
       h('p', { class: 'fine' }, '照著記分板（或裁判的判決）一筆一筆按：誰、什麼技術、打到哪裡。程式依你選的賽制算每回合比分、回合勝負與比賽勝負。'),
@@ -71,8 +75,10 @@ export function createTkdApp(ctx) {
   function open(m, demo) {
     revokeVideo();
     state.match = m; state.demo = demo; state.editId = null; state.drill = null; state.filter = { round: null, side: null };
-    past = []; future = [];
+    undoStack.clear();
     state.round = currentRound(m);
+    // 沒有影片時碼表從這場比賽已知最晚的時間接著走（重新整理、離開再回來都不會從 0 開始，回合結束也不會早於已記的事件）
+    sw.acc = M.latestTime(m); sw.t0 = null;
     show('tag'); render();
   }
   /** 下一筆事件預設記在哪一回合：最後一個開始了而且還沒結束的回合；都結束了就是下一個（比賽結束時停在最後一回合）。 */
@@ -147,7 +153,7 @@ export function createTkdApp(ctx) {
           commit(chk.match); show('tag'); render();
         } else {
           const nm = M.createMatch({ ...metaPatch, rules: r, format, video: state.videoName ? { name: state.videoName, duration: null } : null });
-          state.match = nm; state.demo = false; state.round = 1; past = []; future = []; persist(); show('tag'); render();
+          state.match = nm; state.demo = false; state.round = 1; undoStack.clear(); sw.acc = 0; sw.t0 = null; persist(); show('tag'); render();
         }
       } catch (e) { err.textContent = `設定有問題：${e.message}`; err.hidden = false; }
     }
@@ -248,7 +254,8 @@ export function createTkdApp(ctx) {
         !started ? h('button', { type: 'button', class: 'btn', id: c('round-start'), disabled: tl.result ? true : null, onclick: () => commit(M.updateRound(state.match, state.round, { tStart: now() ?? 0 })) }, '回合開始') : null,
         started && !endedR && !paused ? h('button', { type: 'button', class: 'btn', id: c('round-pause'), onclick: () => commit(M.updateRound(state.match, state.round, { pauses: [...rm.pauses, [now() ?? rm.tStart, null]] })) }, '暫停（裁判喊停）') : null,
         paused ? h('button', { type: 'button', class: 'btn', id: c('round-resume'), onclick: () => { const ps = rm.pauses.map(p => [...p]); ps.at(-1)[1] = Math.max(ps.at(-1)[0], now() ?? ps.at(-1)[0]); commit(M.updateRound(state.match, state.round, { pauses: ps })); } }, '繼續') : null,
-        started && !endedR ? h('button', { type: 'button', class: 'btn', id: c('round-end'), onclick: () => commit(M.updateRound(state.match, state.round, { tEnd: Math.max(rm.tStart, now() ?? rm.tStart), pauses: rm.pauses.map(p => [p[0], p[1] ?? Math.max(p[0], now() ?? p[0])]) })) }, '回合結束') : null,
+        started && !endedR ? h('button', { type: 'button', class: 'btn', id: c('round-end'), onclick: () => { const tEnd = Math.max(rm.tStart, now() ?? rm.tStart, M.latestEventTime(state.match, state.round)); commit(M.updateRound(state.match, state.round, { tEnd, pauses: rm.pauses.map(p => [p[0], p[1] ?? Math.max(p[0], tEnd)]) })); } }, '回合結束') : null,
+        endedR && !tl.result ? h('button', { type: 'button', class: 'btn small ghost', id: c('round-reopen'), onclick: () => commit(M.updateRound(state.match, state.round, { tEnd: null })) }, '取消回合結束') : null,
         canNext ? h('button', { type: 'button', class: 'btn primary', id: c('round-next'), onclick: () => { state.round = next; render(); } }, `進到第 ${next} 回合${next > m.meta.rules.rounds ? '（黃金回合）' : ''}`) : null,
         h('label', { class: 'field inline' }, h('span', {}, '記到'), h('select', { id: c('round-sel'), onchange: (e) => { state.round = +e.target.value; render(); } },
           Array.from({ length: m.meta.rules.rounds + (m.meta.rules.format === 'cumulative' && m.meta.rules.golden ? 1 : 0) }, (_, i) => i + 1).map(n => h('option', { value: String(n), selected: n === state.round ? true : null }, `第 ${n} 回合${n > m.meta.rules.rounds ? '（黃金）' : ''}`)))),
@@ -294,8 +301,8 @@ export function createTkdApp(ctx) {
   }
   function toolbar() {
     return h('div', { class: c('toolbar') },
-      h('button', { type: 'button', class: 'btn small', id: c('undo'), disabled: past.length ? null : true, onclick: undo }, '復原'),
-      h('button', { type: 'button', class: 'btn small', id: c('redo'), disabled: future.length ? null : true, onclick: redo }, '重做'),
+      h('button', { type: 'button', class: 'btn small', id: c('undo'), disabled: undoStack.canUndo ? null : true, onclick: undo }, '復原'),
+      h('button', { type: 'button', class: 'btn small', id: c('redo'), disabled: undoStack.canRedo ? null : true, onclick: redo }, '重做'),
       h('button', { type: 'button', class: 'btn small', id: c('to-analysis'), onclick: () => { state.drill = null; show('analysis'); renderAnalysis(); } }, '分析頁'),
       h('button', { type: 'button', class: 'btn small', id: c('to-setup'), onclick: () => openSetup(null, state.match) }, '設定'),
       h('button', { type: 'button', class: 'btn small', id: c('export-json'), onclick: () => exportText(`${fileBase(state.match)}.json`, M.matchJson(state.match), 'application/json') }, '匯出 JSON'));
@@ -371,7 +378,7 @@ export function createTkdApp(ctx) {
     const drillBox = h('div', { class: c('drill'), id: c('drill') });
     const drill = (ids, label) => { state.drill = { ids, label }; drawDrill(drillBox, m); };
     const num = (value, ids, label) => (ids && ids.length ? h('button', { type: 'button', class: c('num'), 'data-ids': ids.join(','), onclick: () => drill(ids, label) }, String(value)) : h('span', { class: c('num0') }, String(value)));
-    const ratioEl = (label, r) => h('div', { class: c('stat') }, h('span', {}, label), h('span', { class: c('stat-v') }, pct(r), '（', num(r?.n ?? 0, r?.ids, label), '/', String(r?.d ?? 0), '）', r?.small && r?.d ? h('small', {}, '樣本少') : null));
+    const ratioEl = (label, r) => h('div', { class: c('stat') }, h('span', {}, label), h('span', { class: c('stat-v') }, pct(r), '（', num(r?.n ?? 0, r?.ids, `${label}（分子）`), '/', r?.all?.length ? num(r.d, r.all, `${label}（分母）`) : String(r?.d ?? 0), '）', r?.small && r?.d ? h('small', {}, '樣本少') : null));
     const sec = (title, ...kids) => h('section', { class: `card ${c('sec')}`, 'data-sec': title }, h('h3', {}, title), ...kids);
     const table = (head, rows) => h('div', { class: c('tablewrap') }, h('table', { class: c('table') }, h('thead', {}, h('tr', {}, head.map(x => h('th', {}, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(x => h('td', {}, x)))))));
     const sides = V.SIDES.filter(s => !state.filter.side || state.filter.side === s);
@@ -403,7 +410,7 @@ export function createTkdApp(ctx) {
       h('div', { class: 'transport wrap' },
         h('label', { class: 'field inline' }, h('span', {}, '回合'), h('select', { id: c('f-round'), onchange: (e) => { state.filter.round = e.target.value ? +e.target.value : null; renderAnalysis(); } }, h('option', { value: '' }, '全部'), rounds.map(r => h('option', { value: String(r.no), selected: state.filter.round === r.no ? true : null }, `第 ${r.no} 回合`)))),
         h('label', { class: 'field inline' }, h('span', {}, '一方'), h('select', { id: c('f-side'), onchange: (e) => { state.filter.side = e.target.value || null; renderAnalysis(); } }, h('option', { value: '' }, '雙方'), V.SIDES.map(s => h('option', { value: s, selected: state.filter.side === s ? true : null }, V.SIDE_NAME[s]))))),
-      h('p', { class: 'fine' }, '所有數字都來自人工標記；點數字可以看是哪些事件。分母小於 5 標「樣本少」。'),
+      h('p', { class: 'fine' }, '所有數字都來自人工標記；有底線的數字點了可以看是哪些事件（分數類的數字列出的是得到那些分的事件）。分母小於 5 標「樣本少」。'),
       body, drillBox,
       h('div', { class: c('exports') }, h('h3', {}, '匯出'), h('div', { class: 'transport wrap' },
         h('button', { type: 'button', class: 'btn small', id: c('csv-events'), onclick: () => exportText(`${fileBase(m)}-事件.csv`, eventsCsv(m), 'text/csv') }, '事件表 CSV'),

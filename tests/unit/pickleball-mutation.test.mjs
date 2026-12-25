@@ -15,7 +15,7 @@ const VOCAB = pathToFileURL(path.join(here, '../../js/sports/pickleball/vocab.js
 const MUTANTS = [
   ['局開始 serverNo = 1', 'serverNo = sc.firstTurnSingleServer ? 2 : 1;', 'serverNo = sc.firstTurnSingleServer ? 1 : 1;'],
   ['第 2 發球員輸了不換發球權', 'if (dbl && serverNo === 1) { server = partnerOf', 'if (dbl && serverNo >= 1) { server = partnerOf'],
-  ['換發球權後由左區的人發', "sideOutAfter = true; if (dbl) { server = rightOf(serveTeam); serverNo = 1; }", "sideOutAfter = true; if (dbl) { server = playerAt(serveTeam, 'left'); serverNo = 1; }"],
+  ['換發球權後由左區的人發', "sideOutAfter = true; turnFresh = true; firstTurn = false; if (dbl) { server = rightOf(serveTeam); serverNo = 1; }", "sideOutAfter = true; turnFresh = true; firstTurn = false; if (dbl) { server = playerAt(serveTeam, 'left'); serverNo = 1; }"],
   ['接發方也互換（位置看總分）', "const even = sc.mode === 'sideout' ? score[team] % 2 === 0", "const even = sc.mode === 'sideout' ? (score.Us + score.Opp) % 2 === 0"],
   ['接發方得分', 'pointScored = 0;\n          if (dbl && serverNo === 1)', 'pointScored = 0; score[w]++;\n          if (dbl && serverNo === 1)'],
   ['位置奇偶反了', "const even = sc.mode === 'sideout' ? score[team] % 2 === 0", "const even = sc.mode === 'sideout' ? score[team] % 2 === 1"],
@@ -23,6 +23,10 @@ const MUTANTS = [
   ['決勝局換邊分數差一分', 'if (mb < sc.endChangeAt && ma >= sc.endChangeAt)', 'if (mb < sc.endChangeAt + 1 && ma >= sc.endChangeAt + 1)'],
   ['局點領先 1 分就結束', "if (score[t] >= points && score[t] - score[other(t)] >= 2) return t;", "if (score[t] >= points && score[t] - score[other(t)] >= 1) return t;"],
   ['單打發球區看接發方分數', "(score[team] % 2 === 0 ? 'right' : 'left'));\n  const playerAt", "(score[other(team)] % 2 === 0 ? 'right' : 'left'));\n  const playerAt"],
+  ['手動指定第幾發球員被忽略', 'if (sc.mode === \'sideout\' && dbl && (o.serverNo === 1 || o.serverNo === 2)) serverNo = o.serverNo;', 'if (false) serverNo = o.serverNo;'],
+  ['每球得分制手動指定不回推站位', 'if (!edited && sc.mode === \'rally\' && dbl && parityServer(serveTeam) !== o.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);', ''],
+  ['發球輪第一分手動指定不回推站位', 'if (!edited && sc.mode === \'sideout\' && dbl && turnFresh && rightOf(serveTeam) !== o.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);', ''],
+  ['賽末點＝局點', 'const matchPointFor = gamePointFor && games[gamePointFor] + 1 >= need ? gamePointFor : null;', 'const matchPointFor = gamePointFor;'],
 ];
 
 test('匹克球：故意改壞 rules.js 的每一處，檢查都會抓到', async () => {

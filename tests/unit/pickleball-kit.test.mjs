@@ -19,3 +19,9 @@ test('標記介面 tagui.js：匹克球與軟式網球兩份逐字相同', () =>
 test('樣式：兩份只差前綴', () => {
   assert.equal(body(read('css/soft-tennis.css')), body(read('css/pickleball.css')).replace(/pickleball/g, 'soft-tennis'));
 });
+
+test('介面的復原用的是有單元測試的 createUndo（不是另外寫一份）', () => {
+  assert.match(read('js/app/pickleball-tagui.js'), /C\.createUndo\(C\.UNDO_LIMIT\)/);
+  assert.doesNotMatch(read('js/app/pickleball-tagui.js'), /past\.push|function createUndoStack/);
+  assert.match(read('js/app/taekwondo-tag.js'), /M\.createUndo\(M\.UNDO_LIMIT\)/);
+});
