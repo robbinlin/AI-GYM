@@ -94,11 +94,12 @@ test('table-tennis 統計：手寫小比賽逐項核對分子與分母', () => {
   assert.equal(st.unphased, 1);
   assert.equal(st.phases.Us['發搶段'].rate.small, true);
   // 發球與接發球
-  assert.deepEqual(nd(st.serve.win.Us), [2, 4]);
+  assert.deepEqual(nd(st.serve.win.Us), [2, 3]);   // R007 是判罰，不算發球輪
   assert.deepEqual(st.serve.win.Us.ids, ['R001', 'R002']);
   assert.deepEqual(nd(st.serve.win.Opp), [1, 2]);
   assert.deepEqual(nd(st.serve.byServeNo[1]), [1, 2]);   // R001（第 1 球）勝、R006（第 1 球）負
-  assert.deepEqual(nd(st.serve.byServeNo[2]), [1, 2]);   // R002 勝、R007（判罰，第 2 球）負
+  assert.deepEqual(nd(st.serve.byServeNo[2]), [1, 1]);   // R002 勝（R007 判罰不算）
+  assert.deepEqual(Object.keys(st.serve.byServeNo), ['1', '2']);
   assert.deepEqual(nd(st.serve.direct), [2, 3]);
   assert.deepEqual(nd(st.serve.faults), [0, 3]);
   assert.deepEqual(nd(st.serve.third), [1, 1]);
@@ -134,11 +135,33 @@ test('table-tennis 統計：手寫小比賽逐項核對分子與分母', () => {
   assert.equal(computeStats(smallMatch(), { player: 'Us_A' }).overview.rallies, 6);
 });
 
+test('table-tennis 統計：救回對方局點、連續得失分每局分開算、21 分制每一輪 5 球都有', () => {
+  // 第 1 局：對方 10-0 局點，我方連得 3 分（救回 3 個局點）後對方得分 11-3；第 2 局：我方連得 2 分
+  let m = model.createMatch({ discipline: 'MS', id: 'tt-test-0002', now: '2026-01-01T00:00:00.000Z' });
+  const seq = 'O'.repeat(10) + 'UUU' + 'O' + 'UU';
+  for (const c of seq) m = model.addRally(m, { winner: c === 'U' ? 'Us' : 'Opp' }, '2026-01-01T00:00:00.000Z');
+  const st = computeStats(m);
+  assert.deepEqual([st.keyPoint.gamePointOppSaved.n, st.keyPoint.gamePointOppSaved.d], [3, 4]);
+  assert.deepEqual(st.streaks, { win: 3, loss: 10 });
+  // 第 1 局交替得分到 10 平，我方再連得 2 分（12-10）；第 2 局我方先連得 2 分。每局分開算 → 最長連得 2（不分局會是 4）
+  let m2 = model.createMatch({ discipline: 'MS', id: 'tt-test-0003', now: '2026-01-01T00:00:00.000Z' });
+  for (const c of 'UO'.repeat(10) + 'UU' + 'UU') m2 = model.addRally(m2, { winner: c === 'U' ? 'Us' : 'Opp' }, '2026-01-01T00:00:00.000Z');
+  assert.equal(scoreTimelineGames(m2), '12-10 2-0');
+  assert.deepEqual(computeStats(m2).streaks, { win: 2, loss: 1 });
+  // 21 分制：每人連發 5 球，這一輪第 1–5 球都有
+  let m3 = model.createMatch({ discipline: 'MS', points: 21, id: 'tt-test-0004', now: '2026-01-01T00:00:00.000Z' });
+  for (let i = 0; i < 10; i++) m3 = model.addRally(m3, { winner: 'Us' }, '2026-01-01T00:00:00.000Z');
+  const s3 = computeStats(m3);
+  assert.deepEqual(Object.keys(s3.serve.byServeNo), ['1', '2', '3', '4', '5']);
+  assert.ok([1, 2, 3, 4, 5].every(k => s3.serve.byServeNo[k].d === 1));
+});
+const scoreTimelineGames = (m) => rules.gameScores(m).map(g => `${g.us}-${g.opp}`).join(' ');
+
 test('table-tennis 統計：雙打的組合勝率與關鍵分、局點', () => {
   const m = demoMatch({ seed: 11, discipline: 'XD' });
   const st = computeStats(m);
   const sumCombos = Object.values(st.doubles.combos).reduce((s, r) => s + r.d, 0);
-  assert.equal(sumCombos, st.overview.rallies);
+  assert.equal(sumCombos, st.overview.rallies - m.rallies.filter(r => r.kind === 'penalty').length);   // 判罰沒有發球
   const tl = rules.scoreTimeline(m);
   const gpUs = tl.filter(e => e.counts && e.gamePointFor === 'Us').length;
   assert.equal(st.keyPoint.gamePointUs.d, gpUs);
@@ -169,6 +192,32 @@ test('table-tennis 匯出：兩張表的表頭逐字相符、BOM、引號跳脫�
   assert.equal(ex.csvSafe('-3.5'), '-3.5');
   assert.equal(ex.csvSafe('@x'), "'@x");
   assert.equal(ex.csvSafe('+x'), "'+x");
+  assert.equal(ex.csvSafe('\n=1+1'), "'\n=1+1");   // 前面有換行或空白也要擋
+  assert.equal(ex.csvSafe('  @x'), "'  @x");
+  assert.equal(ex.csvSafe('-1e5'), '-1e5');
+});
+
+test('table-tennis 改設定（rebaseMatch）：雙打改單打、七戰改三戰，結果一定通過 validateMatch；握拍與風格保留', () => {
+  let m = model.createMatch({ discipline: 'MD', scoring: { bestOf: 7 }, firstServer: { team: 'Us', player: 'A' }, firstReceiver: { team: 'Opp', player: '1' }, usPlayers: [{ name: '甲', grip: 'penhold', style: '快攻' }, { name: '乙' }] });
+  for (let i = 0; i < 11; i++) m = model.addRally(m, { winner: 'Us' });
+  m = model.setGameFirst(m, 2, { team: 'Opp', player: '2' });
+  m = model.setGameFirst(m, 6, { team: 'Us', player: 'B' });
+  m = model.addRally(m, { winner: 'Opp', shots: [{ endZone: 3 }, { endZone: 'OUT', team: 'Opp', player: '2', fixed: true }] });
+  m = model.updateRally(m, 11, { override: { server: { team: 'Opp', player: '2' }, receiver: { team: 'Us', player: 'B' } } });
+  const base = model.createMatch({ discipline: 'MS', scoring: { bestOf: 3 }, usPlayers: [{ name: '甲' }], id: m.id, now: m.createdAt });
+  const out = model.rebaseMatch(m, base);
+  const v = model.validateMatch(JSON.parse(JSON.stringify(out)));
+  assert.equal(v.ok, true, v.errors.join('；'));
+  assert.equal(out.rallies.length, 12);
+  assert.deepEqual(out.games.map(g => g.no), [1]);           // 第 2 局的 Opp_2、第 6 局（超過三戰）都丟掉
+  assert.equal(out.rallies[11].override, null);
+  assert.equal(out.rallies[11].shots[1].fixed, undefined);
+  assert.deepEqual([out.meta.us.players[0].grip, out.meta.us.players[0].style], ['penhold', '快攻']);
+  // 只改標題：開局安排與回合都保留
+  const same = model.rebaseMatch(m, model.createMatch({ discipline: 'MD', scoring: { bestOf: 7 }, title: '新標題', firstServer: { team: 'Us', player: 'A' }, firstReceiver: { team: 'Opp', player: '1' }, id: m.id, now: m.createdAt }));
+  assert.deepEqual(same.games.map(g => `${g.no}${g.firstServer.team}${g.firstServer.player}`), ['1UsA', '2Opp2', '6UsB']);
+  assert.deepEqual(same.rallies[11].override.server, { team: 'Opp', player: '2' });
+  assert.equal(model.validateMatch(JSON.parse(JSON.stringify(same))).ok, true);
 });
 
 test('table-tennis 匯入：JSON 匯出再匯入完全相同；名稱的標籤只是文字', () => {

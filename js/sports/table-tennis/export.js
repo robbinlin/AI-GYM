@@ -17,7 +17,8 @@ export const SHOT_FIELDS = ['Rally_ID', 'Shot_No', 'Hitter', 'Hand', 'Shot_Type'
 const sec = (v) => (Number.isFinite(v) ? String(Math.round(v * 100) / 100) : '');
 const str = (v) => (v == null ? '' : String(v));
 /** 公式開頭字元加單引號（純數字不加）。 */
-export const csvSafe = (v) => { const s = String(v ?? ''); return /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s) ? `'${s}` : s; };
+/** 公式開頭字元（=、+、-、@、Tab、CR，前面有空白或換行也算）加單引號；純數字（含負數、指數）不加。 */
+export const csvSafe = (v) => { const s = String(v ?? ''); return /^[=+\-@\t\r]/.test(s.trimStart()) && !/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(s) ? `'${s}` : s; };
 /** CSV 的一格。 */
 export function csvCell(v) {
   const s = csvSafe(v);

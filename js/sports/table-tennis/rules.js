@@ -152,7 +152,13 @@ export function scoreTimeline(match) {
       else if (validPerson(ov.receiver, disc) && ov.receiver.team !== server.team) receiver = person(ov.receiver);
       else receiver = receiver && receiver.team !== server.team ? receiver : { team: other(server.team), player: playersOf(other(server.team), disc)[0] };
       base.overridden = true;
-      if (gs) { gs.server = server; gs.receiver = receiver; }
+      if (gs) {
+        gs.server = server; gs.receiver = receiver;
+        // 這一局真正的先發隊伍也跟著改（和影片中途開始一樣由總分推）：否則下一局的先發方會錯（第 1 輪審查第 4 項）
+        const n0 = pts.us + pts.opp;
+        if (!expediteOn) gs.firstTeam = turnIndex(n0, sc) % 2 === 0 ? server.team : other(server.team);
+        if (n0 === 0) gs.firstReceiver = person(receiver);
+      }
     }
 
     if (edited) {

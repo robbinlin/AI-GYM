@@ -45,8 +45,10 @@ export function createSport(ctx) {
 
   // ---------- 存檔 ----------
   let timer = 0;
-  function autosave(m) { clearTimeout(timer); timer = setTimeout(() => saveNow(m), 300); }
+  // 延遲存檔一律存「目前的」比賽；馬上存檔時取消還沒存的延遲存檔（否則舊的版本會在 300 ms 後蓋掉新的，例如剛改完設定）
+  function autosave() { clearTimeout(timer); timer = setTimeout(() => saveNow(state.match), 300); }
   function saveNow(m) {
+    clearTimeout(timer);
     if (!m) return;
     const r = saveMatch(getStore(), m);
     state.lastSave = r;
@@ -141,7 +143,7 @@ export function createSport(ctx) {
             h('button', { type: 'button', class: 'btn', id: 'table-tennis-tag-novideo', onclick: () => { ctx.homeError(''); ctx.resetAll(); openSetup({}); } }, '不用影片，直接記錄'),
             h('button', { type: 'button', class: 'btn', id: 'table-tennis-load-json', onclick: () => fileJson.click() }, '載入紀錄檔（JSON）'))),
         autoCard,
-        h('div', { class: 'table-tennis-entry' }, h('h3', { text: '分析揮拍（單人練習影片）' }),
+        !stroke.enabled() ? null : h('div', { class: 'table-tennis-entry', id: 'table-tennis-stroke-entry' }, h('h3', { text: '分析揮拍（單人練習影片）：開發中' }),
           h('p', { class: 'fine', text: '一個人的正手、反手攻球與拉球。鏡頭固定在持拍側前方約 45°、胸口高度，全身入鏡，每秒 60 格以上。只看身體與手腕（姿勢模型沒有球拍），數值是描述性的，沒有好壞判斷。' }),
           stroke.homeButtons()),
         h('p', { class: 'fine', text: '「先看示範」是一場模擬的比賽（不是真實資料），可以直接看分析頁的樣子。' })),

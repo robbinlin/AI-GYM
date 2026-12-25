@@ -90,7 +90,8 @@ export function computeStats(match, filter = {}) {
   const unphased = scored.length - phased.length;
 
   // ---------- 發球 ----------
-  const serveRallies = (team) => scored.filter(d => d.tl.serveTeam === team);
+  // 判罰一分沒有發球，不算進發球輪／接發輪的統計（第 1 輪審查第 13 項）
+  const serveRallies = (team) => scored.filter(d => d.tl.serveTeam === team && match.rallies[d.index].kind !== 'penalty');
   const serve = { win: {}, byServer: {}, byServeNo: {}, types: [], direct: null, faults: null, third: null, thirdWin: null };
   for (const t of TEAMS) { const c = R(); for (const d of serveRallies(t)) hit(c, W(d) === t, d.id); serve.win[t] = fin(c); }
   for (const t of TEAMS) for (const p of playersOf(t, disc)) {
@@ -98,7 +99,9 @@ export function computeStats(match, filter = {}) {
     for (const d of serveRallies(t)) if (pcode(d.tl.server) === code) hit(c, W(d) === t, d.id);
     serve.byServer[code] = fin(c);
   }
-  for (const no of [1, 2]) { const c = R(); for (const d of serveRallies('Us')) if (d.tl.serveNo === no) hit(c, usWon(d), d.id); serve.byServeNo[no] = fin(c); }
+  // 這一輪的第幾球：1 到 serveEvery（21 分制每人 5 球；第 1 輪審查第 12 項）
+  const serveEvery = match.meta.scoring?.serveEvery ?? 2;
+  for (let no = 1; no <= serveEvery; no++) { const c = R(); for (const d of serveRallies('Us')) if (d.tl.serveNo === no) hit(c, usWon(d), d.id); serve.byServeNo[no] = fin(c); }
   // 發球旋轉 × 長短 × 落點欄（我方發球）
   const typeMap = new Map();
   const usServe = serveRallies('Us').filter(d => d.shots.length);
@@ -231,6 +234,7 @@ export function computeStats(match, filter = {}) {
     const combos = {};
     for (const s of ['A', 'B']) for (const r of ['1', '2']) { combos[`Us_${s}→Opp_${r}`] = R(); combos[`Opp_${r}→Us_${s}`] = R(); }
     for (const d of scored) {
+      if (match.rallies[d.index].kind === 'penalty') continue;
       const k = `${pcode(d.tl.server)}→${pcode(d.tl.receiver)}`;
       if (combos[k]) hit(combos[k], usWon(d), d.id);
     }

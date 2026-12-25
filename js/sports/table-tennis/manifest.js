@@ -6,13 +6,14 @@ export default {
   order: 30,
   status: 'beta',
   home: {
-    title: ['桌球：', { em: '比賽標記' }, '自動推比分與發球輪轉，', { em: '揮拍分析' }, '看手腕速度與穩定度'],
+    title: ['桌球', { em: '比賽標記' }, '：比分、發球輪轉、雙打擊球順序自動推導'],
     lead: '旋轉、落點與技術是標記者的判讀，不是自動判定。',
     file: null,
     demo: true,
     backLabel: '回桌球首頁',
   },
-  uses: { pose: true, personDetector: false, points: true, audio: true, viewer3d: false, camera: false, history: true, share: false },
+  // 揮拍分析（姿勢）與自動找回合（聲音）沒有通過上線門檻，首頁不出現（見 docs/table-tennis/TEST_REPORT.md），所以 pose、audio 是 false
+  uses: { pose: false, personDetector: false, points: false, audio: false, viewer3d: false, camera: false, history: true, share: false },
   css: 'css/table-tennis.css',
   load: () => import('../../app/table-tennis-main.js'),
 };

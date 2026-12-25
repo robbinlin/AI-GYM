@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rng } from '../../js/sports/shared/rng.js';
-import { handSequences, deriveChecks, propertySuite, CheckError } from './table-tennis-checks.mjs';
+import { handSequences, deriveChecks, propertySuite, reviewSequences, CheckError } from './table-tennis-checks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = join(here, '../../js/sports/table-tennis');
@@ -49,6 +49,12 @@ const MUTATIONS = [
   { name: '幾局幾勝用 floor', file: 'vocab.js', from: 'export const gamesToWin = (bestOf) => Math.ceil(bestOf / 2);', to: 'export const gamesToWin = (bestOf) => Math.floor(bestOf / 2) + (bestOf === 1 ? 1 : 0);' },
   { name: '決勝局每次到分數都換接發（沒有只做一次）', file: 'rules.js', from: 'if (gs.deciding && !gs.switched && Math.max(pts.us, pts.opp) >= sc.decidingSwitchAt) {', to: 'if (gs.deciding && Math.max(pts.us, pts.opp) >= sc.decidingSwitchAt) {' },
   { name: '雙打回合內的擊球順序把兩位搭檔對調', file: 'derive.js', from: '? [tl.server, tl.receiver, partner(tl.server, discipline), partner(tl.receiver, discipline)]', to: '? [tl.server, tl.receiver, partner(tl.receiver, discipline), partner(tl.server, discipline)]' },
+  // 第 1 輪審查（findings 4、8）補的：
+  { name: '第 1 球 override 不改這一局的先發隊伍（修正前的行為）', file: 'rules.js', from: 'if (!expediteOn) gs.firstTeam = turnIndex(n0, sc) % 2 === 0 ? server.team : other(server.team);', to: '' },
+  { name: '中途開始時不管第幾輪都當成先發隊伍', file: 'rules.js', from: 'const firstTeam = turnIndex(n, sc) % 2 === 0 ? server.team : other(server.team);', to: 'const firstTeam = server.team;' },
+  { name: '賽末點多算一局', file: 'rules.js', from: 'if (games[k] + 1 >= toWin) e.matchPointFor', to: 'if (games[k] + 2 >= toWin) e.matchPointFor' },
+  { name: '關鍵分用 > 而不是 ≥', file: 'rules.js', from: 'isKeyPoint: Math.max(pts.us, pts.opp) >= sc.keyPointFrom,', to: 'isKeyPoint: Math.max(pts.us, pts.opp) > sc.keyPointFrom,' },
+  { name: '新的一局關掉輪換發球法', file: 'rules.js', from: '          gs = initGame(prev);', to: '          gs = initGame(prev); expediteOn = false;' },
   { name: '平分後仍每 serveEvery 球換發', file: 'rules.js', from: 'return n < D ? Math.floor(n / sc.serveEvery) : D / sc.serveEvery + (n - D);', to: 'return Math.floor(n / sc.serveEvery);' },
 ];
 
@@ -72,6 +78,7 @@ async function loadMutant(mut) {
 function runChecks(M) {
   try {
     handSequences(M);
+    reviewSequences(M);
     deriveChecks(M);
     propertySuite(M, 60, 5000);
     return null;

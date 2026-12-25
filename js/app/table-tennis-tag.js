@@ -1,6 +1,7 @@
 // 桌球：標記畫面（規格 3.2）。比分列（全部自動）、影片（可沒有）、回合控制、逐拍輸入、結束回合、回合列表、鍵盤、復原／重做、自動存檔。
 // 進行中的回合直接放進比賽紀錄（得分方空白＝還沒記完），所以重新整理也不會丟；比分與發球每次由規則引擎重算。DOM 一律用 h()。
 import { h, fmtTime } from './shared/dom.js';
+import { loadVideo, estimateFps } from './frames.js';
 import { renderTable } from './table-tennis-table.js';
 import {
   isDoubles, playersOf, shotTypeOptions, STROKE_HAND_NAME, DIRECTIONS, INITIATIVES, END_TYPES, ERROR_REASONS, DISTS, KIND_NAME, TEAM_NAME, other, gamesToWin,
@@ -16,6 +17,8 @@ const put = (el, ...kids) => { el.append(...kids.flat(Infinity).filter(x => x !=
 
 const UNDO_MAX = 100;
 const editableTarget = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName || '') || e.target?.isContentEditable;
+/** 焦點在按鈕、連結、摘要上時，Enter 與空白鍵是「按下它」，快捷鍵不搶（第 1 輪審查第 2 項）。 */
+const activatable = (e) => !!e.target?.closest?.('button, a[href], summary, [role="button"]');
 
 /**
  * 建立標記畫面。o：{ ctx, onChange(match)（每次修改後，給自動存檔）, onAnalysis(match), onSettings(match), onExport(match) }
@@ -34,12 +37,28 @@ export function createTagView(o) {
   const clock = h('span', { class: 'table-tennis-clock mono', text: '0:00.00' });
   const rateSel = h('select', { 'aria-label': '播放速度' }, [0.25, 0.5, 1, 1.5, 2].map(r => h('option', { value: String(r), selected: r === 1 ? true : null }, `${r}×`)));
   const btnPlay = h('button', { type: 'button', class: 'btn small', id: 'table-tennis-play' }, '播放');
+  // 逐格：量到影片的幀率就一次一格，量不到就一次 1/30 秒，按鈕照實寫（第 1 輪審查第 10 項）
+  const btnPrev = h('button', { type: 'button', class: 'btn small', id: 'table-tennis-prev', onclick: () => stepFrame(-1) }, '◀ 1/30 秒');
+  const btnNext = h('button', { type: 'button', class: 'btn small', id: 'table-tennis-next-frame', onclick: () => stepFrame(1) }, '1/30 秒 ▶');
+  function frameLabels() {
+    const fd = st.frameDur;
+    const txt = fd ? `1 格（1/${Math.round(1 / fd)} 秒）` : '1/30 秒';
+    btnPrev.textContent = `◀ ${txt}`; btnNext.textContent = `${txt} ▶`;
+    btnPrev.setAttribute('aria-label', fd ? '上一格' : '後退 1/30 秒'); btnNext.setAttribute('aria-label', fd ? '下一格' : '前進 1/30 秒');
+  }
+  async function measureFrames(url) {
+    let v = null;
+    try {
+      v = await loadVideo(url);
+      const f = await estimateFps(v, { sampleSec: 0.5 });
+      if (st.url === url && f && f >= 5 && f <= 1000) { st.frameDur = 1 / f; frameLabels(); }
+    } catch { /* 量不到就維持 1/30 秒 */ } finally { if (v) { v.removeAttribute('src'); try { v.load(); } catch { /* 沒關係 */ } } }
+  }
   put(videoWrap, h('div', { class: 'table-tennis-stage' }, video),
     h('div', { class: 'table-tennis-seekwrap' }, seek, marks),
     h('div', { class: 'table-tennis-transport' }, btnPlay,
       h('button', { type: 'button', class: 'btn small', onclick: () => stepTime(-3) }, '−3 秒'),
-      h('button', { type: 'button', class: 'btn small', 'aria-label': '上一格', onclick: () => stepFrame(-1) }, '◀ 1 格'),
-      h('button', { type: 'button', class: 'btn small', 'aria-label': '下一格', onclick: () => stepFrame(1) }, '1 格 ▶'),
+      btnPrev, btnNext,
       rateSel, clock));
   const controls = h('div', { class: 'table-tennis-controls card' });
   const shotPanel = h('div', { class: 'table-tennis-shotpanel card', hidden: true });
@@ -50,15 +69,14 @@ export function createTagView(o) {
   const keys = h('details', { class: 'table-tennis-keys card' }, h('summary', { text: '鍵盤快捷鍵（桌機）' }),
     h('div', { class: 'table-tennis-keygrid' }, [
       ['空白鍵', '播放／暫停'], ['H', '擊球（記時間）'], ['F／B', '正手／反手'], ['1–9', '落點'], ['N', '下網'], ['O', '出界'],
-      ['Enter', '下一拍／確認'], ['← →', '前後一格'], ['Shift+←', '後退 3 秒'], ['Ctrl+Z', '復原'], ['Ctrl+Shift+Z', '重做'],
+      ['Enter', '下一拍／確認'], ['← →', '前後一格（量不到幀率時 1/30 秒）'], ['Shift+←', '後退 3 秒'], ['Ctrl+Z', '復原'], ['Ctrl+Shift+Z', '重做'],
     ].map(([k, v]) => [h('kbd', { text: k }), h('span', { text: v })])));
   put(el, head, score, h('div', { class: 'table-tennis-taggrid', id: 'table-tennis-taggrid' }, h('div', { class: 'table-tennis-left' }, videoWrap), h('div', { class: 'table-tennis-right' }, controls, shotPanel, endPanel, status)), issues, list, keys);
 
   // ---------- 影片 ----------
-  const fps = () => 30;
   const vt = () => (st.url && Number.isFinite(video.currentTime) ? Math.round(video.currentTime * 1000) / 1000 : null);
   function stepTime(d) { if (!st.url) return; video.pause(); video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + d)); }
-  function stepFrame(n) { stepTime(n / fps()); }
+  function stepFrame(n) { stepTime(n * (st.frameDur || 1 / 30)); }
   function togglePlay() { if (!st.url) return; if (video.paused) video.play().catch(() => {}); else video.pause(); }
   btnPlay.addEventListener('click', togglePlay);
   rateSel.addEventListener('change', () => { video.playbackRate = Number(rateSel.value); });
@@ -107,7 +125,8 @@ export function createTagView(o) {
     commit(addRally(st.match, { tStart: vt() }), '回合開始。');
   }
   function hitShot() {
-    if (!inProgress()) { startRally(); }
+    // 比賽結束（或其他原因）沒能開始新回合時就停下，不可以把擊球加到已經記完的最後一回合（第 1 輪審查第 1 項）
+    if (!inProgress()) { startRally(); if (!inProgress()) return; }
     if (!shotMode()) return;
     const ri = st.match.rallies.length - 1;
     const r = st.match.rallies[ri];
@@ -174,6 +193,18 @@ export function createTagView(o) {
     else commit(updateRally(st.match, st.match.rallies.length - 1, { expediteStart: true, override: { server: { team, player }, receiver: recv } }), '從這一球起輪換發球：每球換發。');
   }
 
+  /** 輪換發球法的開始：預設選規則推出的下一位發球者；說明兩種情況（第 1 輪審查第 11 項）。 */
+  function expediteBox(cs, servers) {
+    const sel = h('select', { id: 'table-tennis-expedite', 'aria-label': '輪換發球法開始時的發球者' },
+      servers.map(p => h('option', { value: `${p.team}_${p.player}`, selected: cs.server && cs.server.team === p.team && cs.server.player === p.player ? true : null }, nameOf(p))));
+    const n = cs.scoreBefore.us + cs.scoreBefore.opp;
+    return h('div', { class: 'table-tennis-expbox' },
+      h('label', { class: 'field inline' }, h('span', { text: '輪換發球法，這一球的發球者：' }), sel),
+      h('button', { type: 'button', class: 'btn small', id: 'table-tennis-expedite-go', onclick: () => expediteFrom(sel.value) }, '從這一球起輪換發球'),
+      h('p', { class: 'fine', text: '預設是照比分推的下一位發球者（比賽中斷時球不在比賽中的情況）。如果中斷時球還在比賽中，通常由原本的發球者重發，請改選他。輪換發球法一般不在這一局雙方合計 18 分以後才開始，請依你用的規則書確認。' }),
+      n >= 18 ? h('p', { class: 'notice', text: `這一局已經 ${cs.scoreBefore.us}–${cs.scoreBefore.opp}（合計 ${n} 分），通常不會在這時才開始輪換發球法。` }) : null);
+  }
+
   // ---------- 畫面 ----------
   function render() {
     const m = st.match;
@@ -232,8 +263,7 @@ export function createTagView(o) {
         h('button', { type: 'button', class: 'btn small', id: 'table-tennis-let', disabled: done ? true : null, onclick: letRally }, '重發（擦網等）'),
         h('button', { type: 'button', class: 'btn small', id: 'table-tennis-pen-us', disabled: done ? true : null, onclick: () => penalty('Us') }, '判罰一分給我方'),
         h('button', { type: 'button', class: 'btn small', id: 'table-tennis-pen-opp', disabled: done ? true : null, onclick: () => penalty('Opp') }, '判罰一分給對方'),
-        sc.expedite && !cs.expedite && !done ? h('label', { class: 'field inline' }, h('span', { text: '從這一球起輪換發球，發球者：' }),
-          h('select', { id: 'table-tennis-expedite', onchange: (e) => { if (e.target.value) expediteFrom(e.target.value); } }, h('option', { value: '' }, '選擇…'), servers.map(p => h('option', { value: `${p.team}_${p.player}` }, nameOf(p))))) : null),
+        sc.expedite && !cs.expedite && !done ? expediteBox(cs, servers) : null),
       // 雙打第 2 局以後：局開始時選這一局的先發球員（隊伍由規則決定；先接發者由規則推）
       !done && !prog && !edited && isDoubles(disc) && cs.game > 1 && cs.scoreBefore.us + cs.scoreBefore.opp === 0 && !m.rallies.some(r => r.game === cs.game && r.kind !== 'let')
         ? h('label', { class: 'field inline' }, h('span', { text: `第 ${cs.game} 局先發球員：` }),
@@ -405,12 +435,13 @@ export function createTagView(o) {
     const k = e.key;
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if ((k === 'Enter' || k === ' ') && activatable(e)) return;
     if (st.ending) {
       if (k === 'ArrowLeft') { e.preventDefault(); st.endPick?.('Us'); return; }
       if (k === 'ArrowRight') { e.preventDefault(); st.endPick?.('Opp'); return; }
       if (k === 'Enter') { e.preventDefault(); st.endConfirm?.(); return; }
     }
-    if (k === ' ') { e.preventDefault(); togglePlay(); return; }
+    if (k === ' ') { if (!st.url) return; e.preventDefault(); togglePlay(); return; }
     if (k === 'ArrowLeft') { e.preventDefault(); if (e.shiftKey) stepTime(-3); else stepFrame(-1); return; }
     if (k === 'ArrowRight') { e.preventDefault(); stepFrame(1); return; }
     if (k === 'h' || k === 'H') { e.preventDefault(); hitShot(); return; }
@@ -433,7 +464,7 @@ export function createTagView(o) {
       st.url = url;
       videoWrap.hidden = !url;
       el.querySelector('#table-tennis-taggrid')?.classList.toggle('table-tennis-novideo', !url);
-      if (url && video.src !== url) { video.src = url; video.playbackRate = Number(rateSel.value); }
+      if (url && video.src !== url) { video.src = url; video.playbackRate = Number(rateSel.value); st.frameDur = null; frameLabels(); measureFrames(url); }
       render();
     },
     close() { video.pause(); },

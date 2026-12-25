@@ -102,6 +102,47 @@ export function handSequences(M) {
   }
 }
 
+// ---------- 第 1 輪審查補的序列（override、中途開始的奇數輪、輪換發球法跨局、賽末點、關鍵分邊界） ----------
+export function reviewSequences(M) {
+  const { rules, model } = M;
+  // 8. 第 1 球手動改成對方發（設定寫我方先發是錯的）：第 1 局照對方先發推，第 2 局由我方先發
+  {
+    const m = model.createMatch({ discipline: 'MS' });
+    m.rallies = Array.from({ length: 13 }, () => model.newRally({ winner: 'Us' }));
+    m.rallies[0].override = { server: { team: 'Opp', player: '1' }, receiver: null };
+    const tl = rules.scoreTimeline(model.syncMatch(m));
+    eq(tl.map(e => e.serveTeam[0]).join(''), 'OOUUOOUUOOU' + 'UU', '第 1 球 override 對方發：第 1 局與第 2 局的發球方');
+    eq([tl[11].game, tl[11].scoreBefore.us + tl[11].scoreBefore.opp], [2, 0], '第 12 球是第 2 局第 1 球');
+  }
+  // 9. 影片從第 3 局 9-10 開始、第一球對方發（總分 19＝第 9 輪＝奇數輪 → 這一局的先發是我方）；對方得分結束這一局 → 第 4 局對方先發
+  {
+    const m = matchFrom(M, { discipline: 'MS', startScore: { game: 3, games: { us: 1, opp: 1 }, points: { us: 9, opp: 10 } }, firstServer: { team: 'Opp', player: '1' } }, 'OO');
+    const tl = rules.scoreTimeline(m);
+    eq([tl[0].serveNo, tl[0].serveTeam, tl[0].gameOver, tl[1].game, tl[1].serveTeam], [2, 'Opp', true, 4, 'Opp'], '中途開始在奇數輪：下一局的先發方');
+  }
+  // 10. 輪換發球法一旦開始，整場都是：第 1 局第 1 球起，第 2 局也是每球換發、serveNo 都是 1
+  {
+    const m = matchFrom(M, { discipline: 'MS', scoring: { expedite: true, bestOf: 3 } }, 'U'.repeat(11) + 'UOUO');
+    m.rallies[0].expediteStart = true;
+    m.rallies[0].override = { server: { team: 'Us', player: 'A' }, receiver: null };
+    const tl = rules.scoreTimeline(m);
+    eq(tl.map(e => e.serveTeam[0]).join(''), 'UOUOUOUOUOU' + 'OUOU', '輪換發球法跨局：每球換發');
+    eq(tl.slice(11).map(e => `${e.serveNo}${e.expedite ? 'x' : ''}`).join(' '), '1x 1x 1x 1x', '第 2 局仍是輪換發球法');
+  }
+  // 11. 賽末點：一局制 10-0 是局點也是賽末點；三局兩勝的第 1 局 10-0 只是局點
+  {
+    const one = rules.scoreTimeline(matchFrom(M, { discipline: 'MS', scoring: { bestOf: 1 } }, 'U'.repeat(11)));
+    eq([one[10].gamePointFor, one[10].matchPointFor, one[9].gamePointFor], ['Us', 'Us', null], '一局制的賽末點');
+    const three = rules.scoreTimeline(matchFrom(M, { discipline: 'MS', scoring: { bestOf: 3 } }, 'U'.repeat(11) + 'O'.repeat(11) + 'U'.repeat(11)));
+    eq([three[10].matchPointFor, three[21].gamePointFor, three[21].matchPointFor, three[32].matchPointFor], [null, 'Opp', null, 'Us'], '三局兩勝的賽末點');
+  }
+  // 12. 關鍵分門檻是「≥」：9 分（11 分制預設）那一球起算
+  {
+    const tl = rules.scoreTimeline(matchFrom(M, { discipline: 'MS' }, 'U'.repeat(10)));
+    eq(tl.map(e => e.isKeyPoint ? 'K' : '-').join(''), '---------K', '關鍵分從 9 分起');
+  }
+}
+
 // ---------- 雙打的回合內擊球順序、三段法 ----------
 export function deriveChecks(M) {
   const { rules, derive, model } = M;

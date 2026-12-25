@@ -64,8 +64,8 @@ async function run(W, H, vids) {
   await page.goto(URL0 + '?sport=table-tennis');
   await R(() => localStorage.clear());
   await page.goto(URL0 + '?sport=table-tennis');
-  check(`${tag} 自動找回合沒有通過上線門檻：首頁不出現`, !(await page.$('#table-tennis-auto-entry')));
-  await page.goto(URL0 + '?sport=table-tennis&tt-auto=1');
+  check(`${tag} 自動找回合與揮拍分析沒有通過上線門檻：首頁不出現`, !(await page.$('#table-tennis-auto-entry')) && !(await page.$('#table-tennis-stroke-entry')) && !(await R(() => document.body.textContent.includes('盲測'))));
+  await page.goto(URL0 + '?sport=table-tennis&tt-auto=1&tt-stroke=1');
   await page.waitForSelector('#table-tennis-tag-novideo', { timeout: 15000 });
   check(`${tag} 首頁：四個入口都在、沒有溢出`, await visible('#table-tennis-tag-video') && await visible('#table-tennis-load-json') && await visible('#table-tennis-stroke-btn') && (await overflow()) <= 0);
   await shot('home');
@@ -81,9 +81,10 @@ async function run(W, H, vids) {
   await page.selectOption('#table-tennis-f-serve', 'Us');
   const n2 = Number(await page.textContent('#table-tennis-overview [data-k=rallies]'));
   check(`${tag} 篩選有作用（全部 ${n0} → 第 2 局 ${n1} → 第 2 局我方發球 ${n2}）`, n0 > n1 && n1 > n2 && n2 > 0);
-  await page.click('#table-tennis-phases .table-tennis-num');
+  // 點一個分子不是 0 的百分比：列出的回合數要等於分子（第 1 輪審查第 15 項）
+  const want = await R(() => { const b = [...document.querySelectorAll('#table-tennis-phases .table-tennis-num')].find(x => x.dataset.ids); b.click(); return b.dataset.ids.split(',').length; });
   const pk = await R(() => { const p = document.querySelector('#table-tennis-picked'); return { shown: !p.hidden, n: p.querySelectorAll('li').length }; });
-  check(`${tag} 點數字看到回合清單`, pk.shown && pk.n >= 0, JSON.stringify(pk));
+  check(`${tag} 點數字看到回合清單（${pk.n} 個＝分子 ${want}）`, pk.shown && pk.n > 0 && pk.n === want, JSON.stringify(pk));
   check(`${tag} 分析頁沒有溢出`, (await overflow()) <= 0, String(await overflow()));
   await shot('analysis');
 
@@ -213,7 +214,7 @@ async function run(W, H, vids) {
   // 重新整理後還在；JSON 匯出再匯入相同；兩份 CSV 表頭
   const mBefore = await R(() => JSON.stringify(window.__motionlab.state.tableTennis.match));
   await page.waitForTimeout(500);
-  await page.goto(URL0 + '?sport=table-tennis&tt-auto=1');
+  await page.goto(URL0 + '?sport=table-tennis&tt-auto=1&tt-stroke=1');
   await page.waitForSelector('#table-tennis-saved li');
   const savedN = await R(() => document.querySelectorAll('#table-tennis-saved li').length);
   await page.click('#table-tennis-saved li [data-act=open]');
@@ -295,7 +296,10 @@ async function run(W, H, vids) {
   });
   await page.waitForSelector('#view-table-tennis-stroke:not([hidden])');
   const c0 = Number(await page.textContent('#table-tennis-stroke-count'));
-  check(`${tag} C 注入模擬序列：找到 18 拍、穩定度表有內容`, c0 === 18 && (await page.textContent('#table-tennis-stability')).includes('正手（9 拍）'), String(c0));
+  const stabTxt = await page.textContent('#table-tennis-stability');
+  check(`${tag} C 注入模擬序列：找到 18 拍、穩定度不按自動猜分組`, c0 === 18 && stabTxt.includes('全部拍（不分正反手）（18 拍）') && stabTxt.includes('正手（你確認過的拍）：0 拍'), String(c0));
+  const labels = await R(() => ({ stab: document.querySelector('#table-tennis-stability').textContent, sel: document.querySelector('#table-tennis-metric').textContent, tile: [...document.querySelectorAll('#view-table-tennis-stroke .tile .k')].map(e => e.textContent).join('|'), page: document.querySelector('#view-table-tennis-stroke').textContent }));
+  check(`${tag} C 「不穩定」與「自動猜」的標示（穩定度表、指標選單、拍型方塊；沒有「盲測」）`, /揮拍軌跡仰角（不穩定）/.test(labels.stab) && /擊球時手肘角度（不穩定）/.test(labels.sel) && labels.tile.includes('正手／反手（自動猜）') && !labels.page.includes('盲測'), JSON.stringify(labels).slice(0, 200));
   await shot('stroke');
   check(`${tag} C 結果頁沒有溢出`, (await overflow()) <= 0, String(await overflow()));
   await page.click('#table-tennis-strokes tr[data-stroke="3"] [data-act=remove]');
@@ -303,7 +307,7 @@ async function run(W, H, vids) {
   const t3 = await R(() => window.__motionlab.state.tableTennis.stroke.res.strokes.find(s => s.removed).t);
   await R((t) => { const st = window.__motionlab.state.tableTennis.stroke; return t; }, t3);
   // 補一拍：在速度曲線上點那一拍的時間（用圖表的座標換算）
-  const box = await R(() => { const s = document.querySelector('#table-tennis-speed svg'); const r = s.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  const box = await R(() => { const s = document.querySelector('#table-tennis-speed svg'); s.scrollIntoView({ block: 'center' }); const r = s.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
   const st0 = await R(() => { const st = window.__motionlab.state.tableTennis.stroke; return { t0: st.S.t0, n: st.S.n, fps: st.S.fps }; });
   const xt = (t) => box.x + 38 + (t - st0.t0) / ((st0.n - 1) / st0.fps) * (box.w - 48);
   await page.mouse.click(xt(t3), box.y + box.h / 2);

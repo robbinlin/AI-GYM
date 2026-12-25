@@ -35,13 +35,19 @@ function runSet(o = {}, aOpts = {}) {
 const pct = (x) => `${(x * 100).toFixed(1)}%`;
 
 const clean = runSet();
-const thr = (cond, name, val) => (cond ? test : test.todo)(`table-tennis 聲音模擬：${name}（${val}）`, () => { if (cond) assert.ok(true); });
+// 第 1 輪審查第 7 項：達標的項目是真的斷言（退步就失敗）；還沒達標的項目一個 todo（規格門檻）＋一個真的「下限」斷言（不准再退步）。
+// 哪些是 todo 寫死在這裡，不依結果決定。下限＝第 1 版量到的值往下約 1–2 個百分點（模擬是固定種子，結果每次相同）。
+const must = (cond, name, val) => test(`table-tennis 聲音模擬：${name}（${val}）`, () => assert.ok(cond, `${name} 沒有達標：${val}`));
+const todo = (name, val, floorCond, floorName) => {
+  test.todo(`table-tennis 聲音模擬：${name}（${val}）待辦`);
+  test(`table-tennis 聲音模擬：${floorName}（下限，${val}）`, () => assert.ok(floorCond, `${floorName} 退步了：${val}`));
+};
 
-thr(clean.recall >= 0.95 && clean.precision >= 0.95, '回合召回 ≥ 95% 且精確 ≥ 95%', `召回 ${pct(clean.recall)}（${clean.matched}/${clean.truth}）、精確 ${pct(clean.precision)}（${clean.matched}/${clean.det}）`);
-thr(clean.splitMerge <= 0.02, '被切開或被併在一起的回合 ≤ 2%', `${pct(clean.splitMerge)}（切開 ${clean.split}、併錯 ${clean.merged}）`);
-thr(clean.start >= 0.9, '回合起點誤差 ≤ 0.3 秒的比例 ≥ 90%', `${pct(clean.start)}`);
-thr(clean.exactP >= 0.7 && clean.w1P >= 0.92, '拍數完全正確 ≥ 70% 且差 1 拍以內 ≥ 92%（能分類時）', `完全正確 ${pct(clean.exactP)}、差 1 以內 ${pct(clean.w1P)}（${clean.counted} 個回合）`);
-thr(clean.kindAcc >= 0.95, '拍／桌分類正確 ≥ 95%（兩種聲音可分時）', `${pct(clean.kindAcc)}（${clean.kOk}/${clean.kN}，${clean.usable}/20 個種子能分類）`);
+todo('回合召回 ≥ 95% 且精確 ≥ 95%', `召回 ${pct(clean.recall)}（${clean.matched}/${clean.truth}）、精確 ${pct(clean.precision)}（${clean.matched}/${clean.det}）`, clean.recall >= 0.93 && clean.precision >= 0.94, '回合召回 ≥ 93% 且精確 ≥ 94%');
+must(clean.splitMerge <= 0.02, '被切開或被併在一起的回合 ≤ 2%', `${pct(clean.splitMerge)}（切開 ${clean.split}、併錯 ${clean.merged}）`);
+todo('回合起點誤差 ≤ 0.3 秒的比例 ≥ 90%', `${pct(clean.start)}`, clean.start >= 0.87, '回合起點誤差 ≤ 0.3 秒的比例 ≥ 87%');
+todo('拍數完全正確 ≥ 70% 且差 1 拍以內 ≥ 92%（能分類時）', `完全正確 ${pct(clean.exactP)}、差 1 以內 ${pct(clean.w1P)}（${clean.counted} 個回合）`, clean.exactP >= 0.52 && clean.w1P >= 0.84, '拍數完全正確 ≥ 52% 且差 1 拍以內 ≥ 84%');
+must(clean.kindAcc >= 0.95, '拍／桌分類正確 ≥ 95%（兩種聲音可分時）', `${pct(clean.kindAcc)}（${clean.kOk}/${clean.kN}，${clean.usable}/20 個種子能分類）`);
 
 test('table-tennis 聲音模擬：兩種聲音做成一樣時 kindsUsable 一定是 false（20 個種子）', () => {
   for (const seed of SEEDS) {
@@ -61,7 +67,7 @@ test('table-tennis 聲音模擬：兩種聲音做成一樣時 kindsUsable 一定
   const flagged = nb.perSeed.filter(s => s.level !== 'ok').length;
   const okSeeds = nb.perSeed.filter(s => s.level === 'ok');
   const precOk = okSeeds.length ? okSeeds.reduce((a, s) => a + s.precision, 0) / okSeeds.length : 1;
-  thr(flagged / 20 >= 0.9 && precOk >= 0.85, '鄰桌干擾（差 6 dB）：≥ 90% 的種子觸發拒絕或降級，其餘的回合精確率 ≥ 85%', `觸發 ${flagged}/20，其餘精確率 ${pct(precOk)}`);
+  must(flagged / 20 >= 0.9 && precOk >= 0.85, '鄰桌干擾（差 6 dB）：≥ 90% 的種子觸發拒絕或降級，其餘的回合精確率 ≥ 85%', `觸發 ${flagged}/20，其餘精確率 ${pct(precOk)}`);
 }
 
 {
@@ -75,7 +81,7 @@ test('table-tennis 聲音模擬：兩種聲音做成一樣時 kindsUsable 一定
     const w = wave(seed); const half = Math.round(w.sampleRate * AUDIO_TT.hopSec / 2);
     return acc + Math.abs(analyzeAudio({ samples: w.samples.subarray(half), sampleRate: w.sampleRate, t0: half / w.sampleRate }).rallies.length - base[k]);
   }, 0) / sum;
-  thr(up <= 0.05 && dn <= 0.05 && sh <= 0.05, '門檻 ±1 dB、整段位移半格重跑：回合數變動 ≤ 5%', `+1 dB ${pct(up)}、−1 dB ${pct(dn)}、位移半格 ${pct(sh)}`);
+  must(up <= 0.05 && dn <= 0.05 && sh <= 0.05, '門檻 ±1 dB、整段位移半格重跑：回合數變動 ≤ 5%', `+1 dB ${pct(up)}、−1 dB ${pct(dn)}、位移半格 ${pct(sh)}`);
 }
 
 test('table-tennis 聲音：拒絕規則（沒有聲音、幾乎靜音、太長、太吵）', () => {

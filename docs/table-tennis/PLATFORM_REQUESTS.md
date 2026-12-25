@@ -54,7 +54,7 @@
 +export { mainViewSegments } from '../badminton/auto/index.js';
 ```
 
-## 3. `tools/e2e_platform.cjs` 寫死「只有四個看得到的運動」
+## 3. `tools/e2e_platform.cjs` 寫死「只有四個看得到的運動」（**已處理**：平台 b75d204 改成從登記表讀）
 
 桌球的 manifest 改成 `beta` 之後，`e2e_platform.cjs` 每種尺寸有 4–6 項失敗：「選擇器只有看得到的四個運動」「按更換運動展開」「桌機一律展開」（都拿 `VISIBLE.length === 4` 比）以及「`?sport=table-tennis`：忽略」「規劃中的運動：沒有被載入」（這支測試拿 `table-tennis` 當「規劃中的運動」的例子）。把桌球暫時改回 `planned` 重跑，只剩 1 項和桌球無關的失敗（400 px 時按鈕高 43.99997 px，小數點捨入）。請把 `VISIBLE` 改成從登記表讀 `visibleSports()`，「規劃中的例子」改用另一個還沒上線的運動。桌球沒有改這支檔案。
 
@@ -62,9 +62,9 @@
 
 `js/sports/shared/csv.js` 重新匯出的 `csvCell` 不處理 `=`、`+`、`-`、`@` 開頭的儲存格。桌球在自己的 `export.js` 寫了 `csvSafe`（同網球 `session.js` 的做法）。若平台在 shared 提供一份，桌球改用它。
 
-## 5. `tests/unit/platform-registry.test.mjs` 寫死 `table-tennis` 是 `planned`
+## 5. `tests/unit/platform-registry.test.mjs` 寫死 `table-tennis` 是 `planned`（**已處理**：平台 d5774e0 改成從登記表讀）
 
-桌球可以完整使用（A、C 上線；B 依門檻不上線），所以 manifest 已改成 `status: 'beta'`。平台的登記表測試把 `table-tennis` 列在「規劃中」清單裡，因此 `npm test` 會多一個失敗（`登記表：既有四個運動看得到…`）。桌球不能改這支測試；請整合時套用：
+桌球可以完整使用（A 上線；B、C 依門檻不上線），所以 manifest 已改成 `status: 'beta'`。平台的登記表測試把 `table-tennis` 列在「規劃中」清單裡，因此 `npm test` 會多一個失敗（`登記表：既有四個運動看得到…`）。桌球不能改這支測試；請整合時套用：
 
 ```diff
 -  const planned = ['fitness', 'rowing', 'sprint', 'baseball', 'basketball', 'golf', 'table-tennis', 'soft-tennis', 'pickleball', 'beach-volleyball', 'taekwondo', 'archery', 'soccer', 'swimming', 'aerial'];

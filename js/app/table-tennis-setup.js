@@ -3,7 +3,7 @@
 import { h } from './shared/dom.js';
 import { DISCIPLINES, isDoubles, playersOf, defaultScoring, scoringErrors, BEST_OF_CHOICES, other } from '../sports/table-tennis/vocab.js';
 import { startScoreErrors } from '../sports/table-tennis/rules.js';
-import { createMatch, normStartScore, syncMatch } from '../sports/table-tennis/model.js';
+import { createMatch, normStartScore, rebaseMatch, validateMatch } from '../sports/table-tennis/model.js';
 
 /** append 的安全版：略過 null／false（DOM 的 append 會把 null 變成文字「null」）。 */
 const put = (el, ...kids) => { el.append(...kids.flat(Infinity).filter(x => x != null && x !== false)); return el; };
@@ -135,12 +135,10 @@ export function renderSetup(host, o = {}) {
       edited: !!els.edited.checked, usEndAtStart: els.usEnd.value || null, ...(cur ? { id: cur.id, now: cur.createdAt } : {}),
     });
     let out = base;
-    if (cur) {
-      // 改設定：保留回合；改了賽別時，回合裡手動指定的擊球者與 override 可能失效（validateMatch 擋）
-      const keepGames = cur.games.filter(g => g.no !== base.games[0].no);
-      out = syncMatch({ ...base, games: [...base.games, ...keepGames].sort((a, b) => a.no - b.no), rallies: cur.meta.discipline === disc ? cur.rallies : cur.rallies.map(r => ({ ...r, override: null, shots: r.shots.map(s => ({ ...s, fixed: undefined, team: null, player: null })) })), updatedAt: new Date().toISOString() });
-      if (cur.meta.demo) out.meta.demo = true;
-    }
+    if (cur) out = rebaseMatch(cur, base);
+    // 存不進去的設定不要交出去：當場說明原因（第 1 輪審查第 3 項）
+    const v = validateMatch(JSON.parse(JSON.stringify(out)));
+    if (!v.ok) { err.textContent = `這個設定存不起來：${v.errors.slice(0, 3).join('；')}`; err.hidden = false; return; }
     o.onDone?.(out);
   });
   return f;

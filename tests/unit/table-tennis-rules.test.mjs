@@ -6,12 +6,16 @@ import * as derive from '../../js/sports/table-tennis/derive.js';
 import * as model from '../../js/sports/table-tennis/model.js';
 import * as vocab from '../../js/sports/table-tennis/vocab.js';
 import { rng } from '../../js/sports/shared/rng.js';
-import { handSequences, deriveChecks, propertySuite, matchFrom } from './table-tennis-checks.mjs';
+import { handSequences, deriveChecks, propertySuite, matchFrom, reviewSequences } from './table-tennis-checks.mjs';
 
 const M = { rules, derive, model, vocab, rng };
 
 test('table-tennis 規則：手算序列（單打 11-9、10 平後、雙打前 16 球、第 2 局接發者、決勝局兩種換邊時機、let、局數）', () => {
   handSequences(M);
+});
+
+test('table-tennis 規則：第 1 輪審查補的序列（第 1 球 override 改先發方、中途開始在奇數輪、輪換發球法跨局、賽末點、關鍵分邊界）', () => {
+  reviewSequences(M);
 });
 
 test('table-tennis 規則：雙打 6 拍四人循環；三段法四種結束方式與兩種記法一致', () => {
