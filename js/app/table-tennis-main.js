@@ -63,7 +63,7 @@ export function createSport(ctx) {
     tag.close();
     renderSetup(setupView, {
       match, mode, video: file ? { name: file.name, duration: null } : null, title: file ? file.name.replace(/\.[^.]+$/, '') : '',
-      onDone: (m) => { state.match = m; saveNow(m); openTag(m, { file, keepUrl: !!match }); },
+      onDone: (m, note) => { state.match = m; saveNow(m); openTag(m, { file, keepUrl: !!match }); if (note) { tag.state.msg = note; tag.render(); } },
       onCancel: () => { if (match) openTag(match, { keepUrl: true }); else { releaseUrl(); ctx.show('home'); } },
     });
     ctx.show('table-tennis-setup');

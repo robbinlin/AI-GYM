@@ -62,3 +62,14 @@
 | 16 | CSV 前面有空白或換行時沒擋 | `csvSafe` 用去掉前導空白後的字串判斷；指數寫法的數字不加引號 | 單元測試 |
 | 17 | 60 fps 不標低估的證據很少 | 結果頁 50–120 fps 時說明只比過 5 拍 | — |
 | 18 | TEST_REPORT 的測試數過時 | 更新 | — |
+
+## 第 4 輪：獨立審查第 2 輪（`FINDINGS_R2.md`）與修正
+
+| # | 問題 | 修正 | 測試 |
+|---|---|---|---|
+| 1 | 雙打第 1 球 override 後，`timelineIssues` 仍用設定的先發方推第 2 局，誤報 | `scoreTimeline` 記下每一局實際用的先發隊伍（不可列舉的 `firstTeams`），`timelineIssues` 用它；還沒打到的局從最後一局往後交替 | core「第 2 輪」第 1 項（修正前失敗） |
+| 2 | 雙打之間換賽別也清掉 override 與手動擊球者 | 只在單打↔雙打改變時清；`rebaseMatch(…, info)` 回報清掉的數量，標記畫面顯示 | core 第 2 項（修正前失敗） |
+| 3 | 30 fps WebM 逐格有時不動；60 fps 寫成 1/62 | 新的 `js/sports/table-tennis/video.js`：`snapFps`（對齊常見幀率）、`frameStepTarget`（跳到格的中間）、`frameLabel` | core 第 5 項（模擬整數毫秒的時間戳） |
+| 4 | 輪換發球法說明與預設不符規則 | `expediteDefaultServer`：上一球的接發者；這一局還沒打就照比分推；說明照規則寫 | core 第 4 項 |
+| 5 | 改影片開始的那一局，舊的開始項目留著 | `rebaseMatch` 丟掉；表單從開始那一局的項目帶預設 | core 第 3 項（修正前失敗） |
+| 6 | 報告測試數過時 | TEST_REPORT 第 8 節 | — |

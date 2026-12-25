@@ -20,7 +20,8 @@ export function renderSetup(host, o = {}) {
   const m0 = cur?.meta;
   const sc0 = m0?.scoring || defaultScoring(11);
   const disc0 = m0?.discipline || 'MS';
-  const g0 = cur?.games?.[0];
+  // 影片開始那一局的開局安排（不一定是 games[0]；第 2 輪審查第 5 項）
+  const g0 = cur ? (cur.games.find(g => g.no === (m0.startScore?.game ?? 1)) || cur.games[0]) : null;
   host.textContent = '';
   const err = h('p', { class: 'err', id: 'table-tennis-setup-err', role: 'alert', hidden: true });
   const warn = h('p', { class: 'notice', hidden: true, text: '改到計分、賽別、先發或開始比分：比分與發球會依新的設定重算。' });
@@ -135,11 +136,14 @@ export function renderSetup(host, o = {}) {
       edited: !!els.edited.checked, usEndAtStart: els.usEnd.value || null, ...(cur ? { id: cur.id, now: cur.createdAt } : {}),
     });
     let out = base;
-    if (cur) out = rebaseMatch(cur, base);
+    const info = {};
+    if (cur) out = rebaseMatch(cur, base, undefined, info);
+    const dropped = [info.overrides ? `${info.overrides} 個手動指定的發球者` : '', info.hitters ? `${info.hitters} 個手動指定的擊球者` : '', info.games ? `${info.games} 局的先發安排` : ''].filter(Boolean);
+    const note = dropped.length ? `改了設定：清掉了${dropped.join('、')}（新的設定用不到），這些改照規則推。` : '';
     // 存不進去的設定不要交出去：當場說明原因（第 1 輪審查第 3 項）
     const v = validateMatch(JSON.parse(JSON.stringify(out)));
     if (!v.ok) { err.textContent = `這個設定存不起來：${v.errors.slice(0, 3).join('；')}`; err.hidden = false; return; }
-    o.onDone?.(out);
+    o.onDone?.(out, note);
   });
   return f;
 }

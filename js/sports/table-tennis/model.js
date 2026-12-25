@@ -179,15 +179,22 @@ export function updateMeta(match, patch, now) {
  * 「改設定」：用新的設定（base＝createMatch 的結果，含新的 meta 與影片開始那一局的開局安排）換掉 cur 的設定，保留回合。
  * 讓結果一定通過 validateMatch（第 1 輪審查第 3 項）：
  *   - 其他局的開局安排：局數超過新的 bestOf、先發球員在新賽別裡不存在、或隊伍不合法的丟掉（之後照規則推）；
- *   - 賽別改變時，回合裡的 override 與手動指定的擊球者清掉（球員代碼可能不存在）；
+ *     影片開始的那一局改了時，原本開始那一局的項目也丟掉（它的意思是「影片第一球」，不是那一局的先發；第 2 輪審查第 5 項）；
+ *   - 單打↔雙打改變時，回合裡的 override 與手動指定的擊球者清掉（球員代碼不一樣）；單打之間、雙打之間換賽別都保留（第 2 輪審查第 2 項）；
  *   - 球員的握拍與風格（介面沒有欄位）沿用原本的值。
+ * info（可省略）會填 { overrides, hitters, games }：清掉了幾個，給介面說明。
  */
-export function rebaseMatch(cur, base, now) {
+export function rebaseMatch(cur, base, now, info = {}) {
   const disc = base.meta.discipline, bestOf = base.meta.scoring.bestOf;
   const okPerson = (p) => !!p && TEAMS.includes(p.team) && playersOf(p.team, disc).includes(p.player);
-  const keepGames = (cur.games || []).filter(g => g.no !== base.games[0].no && g.no >= 1 && g.no <= bestOf && okPerson(g.firstServer))
+  const oldStart = cur.meta.startScore?.game ?? 1, newStart = base.games[0].no;
+  const candidates = (cur.games || []).filter(g => g.no !== newStart && !(g.no === oldStart && oldStart !== newStart));
+  const keepGames = candidates.filter(g => g.no >= 1 && g.no <= bestOf && okPerson(g.firstServer))
     .map(g => ({ no: g.no, firstServer: { ...g.firstServer }, firstReceiver: isDoubles(disc) && okPerson(g.firstReceiver) && g.firstReceiver.team !== g.firstServer.team ? { ...g.firstReceiver } : null }));
-  const sameDisc = cur.meta.discipline === disc;
+  const sameKind = isDoubles(cur.meta.discipline) === isDoubles(disc);
+  info.games = (cur.games || []).filter(g => g.no !== newStart).length - keepGames.length;
+  info.overrides = sameKind ? 0 : cur.rallies.filter(r => r.override).length;
+  info.hitters = sameKind ? 0 : cur.rallies.reduce((n, r) => n + r.shots.filter(x => x.fixed).length, 0);
   const keepExtra = (side) => (base.meta[side].players || []).map(p => {
     const old = cur.meta[side]?.players?.find(x => x.id === p.id);
     return { ...p, grip: p.grip ?? old?.grip ?? null, style: p.style || old?.style || '' };
@@ -196,7 +203,7 @@ export function rebaseMatch(cur, base, now) {
     ...base,
     meta: { ...base.meta, us: { ...base.meta.us, players: keepExtra('us') }, opp: { ...base.meta.opp, players: keepExtra('opp') }, ...(cur.meta.demo ? { demo: true } : {}) },
     games: [...base.games, ...keepGames].sort((a, b) => a.no - b.no),
-    rallies: sameDisc ? cur.rallies : cur.rallies.map(r => ({ ...r, override: null, shots: r.shots.map(x => { const y = { ...x, team: null, player: null }; delete y.fixed; return y; }) })),
+    rallies: sameKind ? cur.rallies : cur.rallies.map(r => ({ ...r, override: null, shots: r.shots.map(x => { const y = { ...x, team: null, player: null }; delete y.fixed; return y; }) })),
     createdAt: cur.createdAt, id: cur.id,
   });
   return touch(syncMatch(out), now);

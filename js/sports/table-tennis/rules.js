@@ -94,6 +94,7 @@ export function scoreTimeline(match) {
   let gameNo = st0.game;
   let expediteOn = false, matchOver = false;
   let gs = null;
+  const firstTeams = {};   // 每一局實際用的先發隊伍（含 override 之後重算的），給 timelineIssues
 
   /** 第 gameNo 局開始（或影片開始那一局）的狀態。prev：上一局結束時的狀態（影片開始那一局沒有）。 */
   function initGame(prev) {
@@ -110,6 +111,7 @@ export function scoreTimeline(match) {
       // 這一局真正的先發隊伍：第 turnIndex(n) 輪由 server 的隊伍發，偶數輪是先發隊
       const firstTeam = turnIndex(n, sc) % 2 === 0 ? server.team : other(server.team);
       const switched = deciding && Math.max(pts.us, pts.opp) >= sc.decidingSwitchAt;   // 開始時已經過了換邊分數：視為已換過
+      firstTeams[gameNo] = firstTeam;
       return { no: gameNo, firstTeam, firstReceiver: receiver, server, receiver, deciding, switched, ruleTeamOk: true };
     }
     // 第 2 局以後：先發隊伍＝上一局先接發的一方（先發方每局交替）
@@ -121,6 +123,7 @@ export function scoreTimeline(match) {
     else server = { team: firstTeam, player: playersOf(firstTeam, disc)[0] };
     // 先接發者不由使用者選：上一局結束時的順序環裡，發球給這位先發者的人
     const receiver = isDoubles(disc) ? predecessor(prev, server, disc) : singlesReceiver(server, disc);
+    firstTeams[gameNo] = firstTeam;
     return { no: gameNo, firstTeam, firstReceiver: receiver, server, receiver, deciding, switched: false, ruleTeamOk };
   }
 
@@ -157,6 +160,7 @@ export function scoreTimeline(match) {
         // 這一局真正的先發隊伍也跟著改（和影片中途開始一樣由總分推）：否則下一局的先發方會錯（第 1 輪審查第 4 項）
         const n0 = pts.us + pts.opp;
         if (!expediteOn) gs.firstTeam = turnIndex(n0, sc) % 2 === 0 ? server.team : other(server.team);
+        firstTeams[gs.no] = gs.firstTeam;
         if (n0 === 0) gs.firstReceiver = person(receiver);
       }
     }
@@ -211,7 +215,18 @@ export function scoreTimeline(match) {
     }
     out.push(e);
   }
+  // 不在 JSON 裡（不可列舉），前綴比較不受影響
+  Object.defineProperty(out, 'firstTeams', { value: firstTeams, enumerable: false });
   return out;
+}
+
+/** 第 g 局的先發隊伍：時間線有走到的局用實際值；之後的局從最後一局往後交替推。沒有資料回傳 null。 */
+export function firstTeamOfGame(tl, g) {
+  const ft = tl.firstTeams || {};
+  if (ft[g]) return ft[g];
+  const known = Object.keys(ft).map(Number).filter(k => k < g).sort((a, b) => b - a)[0];
+  if (known == null) return null;
+  return (g - known) % 2 === 0 ? ft[known] : other(ft[known]);
 }
 
 /** 回合總表的 Set_Score：回合開始前的「局_我方-對方」，如 2_9-10；精華剪輯寫 局_?-?。 */
@@ -238,6 +253,23 @@ export function gameScores(match, tl = scoreTimeline(match)) {
 export function currentState(match) {
   const tl = scoreTimeline({ ...match, rallies: [...(match.rallies || []), { kind: 'point', winner: null }] });
   return tl[tl.length - 1];
+}
+
+/**
+ * 輪換發球法開始時的預設發球者（規格 5.5；第 2 輪審查第 4 項）：比賽中斷時球不在比賽中的情況，
+ * 規則是由上一球的接發者發球（球還在比賽中則由原發球者重發，介面請使用者自己選）。
+ * 這一局還沒有打過任何一球時，用照比分推的下一位發球者。回傳 { team, player } 或 null。
+ */
+export function expediteDefaultServer(match) {
+  const tl = scoreTimeline(match);
+  const cs = currentState(match);
+  for (let i = tl.length - 1; i >= 0; i--) {
+    const e = tl[i];
+    if (e.afterMatch || !e.receiver) continue;
+    if (e.game !== cs.game) break;
+    return { ...e.receiver };
+  }
+  return cs.server ? { ...cs.server } : null;
 }
 
 /**
@@ -276,18 +308,12 @@ export function timelineIssues(match) {
       if (Number.isFinite(n) && n >= DEFAULTS.expediteCheckShots) out.push({ index: i, code: 'expediteCheck', msg: `第 ${i + 1} 回合：輪換發球法下發球方得分但已經 ${n} 拍，請確認接發方是否回擊滿 13 板` });
     }
   });
-  // 先發方：第 2 局以後的 games 項目的隊伍要是上一局先接發的一方
+  // 先發方：第 2 局以後的 games 項目的隊伍要是上一局先接發的一方。期待值用時間線實際推出的（第 1 球 override 改過的也算；第 2 輪審查第 1 項）
   if (!isEdited(match)) {
     const st = startOf(match);
-    const gamesArr = (match.games || []).filter(g => g && g.no > st.game).sort((a, b) => a.no - b.no);
-    const startEntry = (match.games || []).find(g => g && g.no === st.game);
-    if (startEntry?.firstServer) {
-      const n0 = st.points.us + st.points.opp;
-      const firstTeam0 = turnIndex(n0, sc) % 2 === 0 ? startEntry.firstServer.team : other(startEntry.firstServer.team);
-      for (const g of gamesArr) {
-        const want = (g.no - st.game) % 2 === 0 ? firstTeam0 : other(firstTeam0);
-        if (g.firstServer && g.firstServer.team !== want) out.push({ index: -1, code: 'firstServer', msg: `第 ${g.no} 局的先發方應該是${want === 'Us' ? '我方' : '對方'}（上一局先接發的一方）` });
-      }
+    for (const g of (match.games || []).filter(g => g && g.no > st.game).sort((a, b) => a.no - b.no)) {
+      const want = firstTeamOfGame(tl, g.no);
+      if (want && g.firstServer && g.firstServer.team !== want) out.push({ index: -1, code: 'firstServer', msg: `第 ${g.no} 局的先發方應該是${want === 'Us' ? '我方' : '對方'}（上一局先接發的一方）` });
     }
   }
   // 雙打：override 讓同一隊連發兩輪

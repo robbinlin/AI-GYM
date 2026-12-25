@@ -280,3 +280,72 @@ test('table-tennis 示範資料：同一個種子兩次相同、通過自我檢�
   }
   assert.notDeepEqual(demoMatch({ seed: 1 }).rallies, demoMatch({ seed: 2 }).rallies);
 });
+
+// ---------- 第 2 輪審查 ----------
+import { snapFps, frameStepTarget, frameLabel } from '../../js/sports/table-tennis/video.js';
+
+test('table-tennis 第 2 輪：雙打第 1 球手動改發球者後，自我檢查用引擎推出的第 2 局先發方', () => {
+  let m = model.createMatch({ discipline: 'MD', firstServer: { team: 'Us', player: 'A' }, firstReceiver: { team: 'Opp', player: '1' } });
+  for (let i = 0; i < 11; i++) m = model.addRally(m, { winner: 'Us' });
+  m = model.updateRally(m, 0, { override: { server: { team: 'Opp', player: '1' }, receiver: { team: 'Us', player: 'A' } } });
+  const ok = model.setGameFirst(m, 2, { team: 'Us', player: 'B' });
+  assert.equal(rules.scoreTimeline(model.addRally(ok, { winner: 'Opp' }))[11].serveTeam, 'Us');
+  assert.deepEqual(rules.timelineIssues(ok).filter(x => x.code === 'firstServer'), []);
+  const bad = model.setGameFirst(m, 2, { team: 'Opp', player: '2' });
+  assert.equal(rules.timelineIssues(bad).filter(x => x.code === 'firstServer').length, 1);
+  // 還沒打到的局：從最後一局往後交替推
+  const far = model.setGameFirst(ok, 4, { team: 'Us', player: 'A' });
+  assert.equal(rules.timelineIssues(far).filter(x => x.code === 'firstServer').length, 0);   // 第 2 局我方、第 3 局對方、第 4 局我方
+});
+
+test('table-tennis 第 2 輪：改設定在雙打之間（男雙→混雙）保留 override 與手動擊球者；單打↔雙打才清掉並回報數量', () => {
+  let m = model.createMatch({ discipline: 'MD', firstServer: { team: 'Us', player: 'A' }, firstReceiver: { team: 'Opp', player: '1' } });
+  m = model.addRally(m, { winner: 'Us', override: { server: { team: 'Us', player: 'B' }, receiver: { team: 'Opp', player: '2' } }, shots: [{ endZone: 3, team: 'Opp', player: '2', fixed: true }] });
+  const info = {};
+  const xd = model.rebaseMatch(m, model.createMatch({ discipline: 'XD', firstServer: { team: 'Us', player: 'A' }, firstReceiver: { team: 'Opp', player: '1' }, id: m.id, now: m.createdAt }), undefined, info);
+  assert.deepEqual(xd.rallies[0].override.server, { team: 'Us', player: 'B' });
+  assert.equal(xd.rallies[0].shots[0].fixed, true);
+  assert.deepEqual([info.overrides, info.hitters], [0, 0]);
+  const info2 = {};
+  const ms = model.rebaseMatch(m, model.createMatch({ discipline: 'MS', id: m.id, now: m.createdAt }), undefined, info2);
+  assert.equal(ms.rallies[0].override, null);
+  assert.deepEqual([info2.overrides, info2.hitters], [1, 1]);
+  assert.equal(model.validateMatch(JSON.parse(JSON.stringify(ms))).ok, true);
+});
+
+test('table-tennis 第 2 輪：影片開始的那一局改了，原本開始那一局的項目要丟掉', () => {
+  const m = model.createMatch({ discipline: 'MS', startScore: { game: 3, games: { us: 1, opp: 1 }, points: { us: 2, opp: 3 } }, firstServer: { team: 'Opp', player: '1' } });
+  const info = {};
+  const out = model.rebaseMatch(m, model.createMatch({ discipline: 'MS', firstServer: { team: 'Us', player: 'A' }, id: m.id, now: m.createdAt }), undefined, info);
+  assert.deepEqual(out.games.map(g => g.no), [1]);
+  assert.equal(info.games, 1);
+  assert.deepEqual(rules.timelineIssues(out).filter(x => x.code === 'firstServer'), []);
+});
+
+test('table-tennis 第 2 輪：輪換發球法的預設發球者＝上一球的接發者（一輪中間時和照比分推的不同）', () => {
+  let m = model.createMatch({ discipline: 'MS', scoring: { expedite: true } });
+  m = model.addRally(m, { winner: 'Us' });               // 1-0：我方 A 發、對方 1 接；照比分下一球仍是我方發（第 2 球）
+  assert.equal(rules.currentState(m).server.team, 'Us');
+  assert.deepEqual(rules.expediteDefaultServer(m), { team: 'Opp', player: '1' });
+  assert.deepEqual(rules.expediteDefaultServer(model.createMatch({ discipline: 'MS' })), { team: 'Us', player: 'A' });   // 這一局還沒打
+});
+
+test('table-tennis 第 2 輪：逐格對齊常見幀率、跳到格的中間（WebM 整數毫秒的時間戳也每次前進一格）', () => {
+  assert.equal(snapFps(62.5), 60);
+  assert.equal(snapFps(30.4), 30);
+  assert.equal(snapFps(29.9), 29.97);
+  assert.equal(snapFps(24.05), 24);
+  assert.equal(snapFps(43), 43);
+  assert.equal(snapFps(2), null);
+  assert.equal(frameLabel(60), '1 格（1/60 秒）');
+  assert.equal(frameLabel(29.97), '1 格（1/29.97 秒）');
+  assert.equal(frameLabel(null), '1/30 秒');
+  for (const fps of [30, 60, 25, 29.97]) {
+    const fd = 1 / fps;
+    const stamp = (k) => Math.round(k * fd * 1000) / 1000;                 // WebM：整數毫秒
+    const shown = (t) => { let k = 0; while (stamp(k + 1) <= t + 1e-9) k++; return k; };   // 播放器顯示時間戳 ≤ t 的最後一格
+    let t = 1.0, prev = shown(t);
+    for (let i = 0; i < 24; i++) { t = frameStepTarget(t, 1, fd); const k = shown(t); assert.equal(k, prev + 1, `${fps} fps 第 ${i + 1} 下`); prev = k; }
+    for (let i = 0; i < 5; i++) { t = frameStepTarget(t, -1, fd); const k = shown(t); assert.equal(k, prev - 1, `${fps} fps 往回第 ${i + 1} 下`); prev = k; }
+  }
+});

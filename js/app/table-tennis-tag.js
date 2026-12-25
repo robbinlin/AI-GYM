@@ -2,11 +2,12 @@
 // 進行中的回合直接放進比賽紀錄（得分方空白＝還沒記完），所以重新整理也不會丟；比分與發球每次由規則引擎重算。DOM 一律用 h()。
 import { h, fmtTime } from './shared/dom.js';
 import { loadVideo, estimateFps } from './frames.js';
+import { snapFps, frameStepTarget, frameLabel } from '../sports/table-tennis/video.js';
 import { renderTable } from './table-tennis-table.js';
 import {
   isDoubles, playersOf, shotTypeOptions, STROKE_HAND_NAME, DIRECTIONS, INITIATIVES, END_TYPES, ERROR_REASONS, DISTS, KIND_NAME, TEAM_NAME, other, gamesToWin,
 } from '../sports/table-tennis/vocab.js';
-import { scoreTimeline, currentState, gameScores, timelineIssues, scoringOf, setScoreStr, isEdited } from '../sports/table-tennis/rules.js';
+import { scoreTimeline, currentState, gameScores, timelineIssues, scoringOf, setScoreStr, isEdited, expediteDefaultServer } from '../sports/table-tennis/rules.js';
 import { addRally, updateRally, deleteRally, insertRally, addShot, updateShot, deleteShot, matchFinished, setGameFirst } from '../sports/table-tennis/model.js';
 import { deriveMatch, deriveShots, suggestOutcome, hitterAt, handOf } from '../sports/table-tennis/derive.js';
 import { endZoneLabel, placementOf } from '../sports/table-tennis/zones.js';
@@ -42,7 +43,7 @@ export function createTagView(o) {
   const btnNext = h('button', { type: 'button', class: 'btn small', id: 'table-tennis-next-frame', onclick: () => stepFrame(1) }, '1/30 秒 ▶');
   function frameLabels() {
     const fd = st.frameDur;
-    const txt = fd ? `1 格（1/${Math.round(1 / fd)} 秒）` : '1/30 秒';
+    const txt = frameLabel(st.fps);
     btnPrev.textContent = `◀ ${txt}`; btnNext.textContent = `${txt} ▶`;
     btnPrev.setAttribute('aria-label', fd ? '上一格' : '後退 1/30 秒'); btnNext.setAttribute('aria-label', fd ? '下一格' : '前進 1/30 秒');
   }
@@ -51,7 +52,8 @@ export function createTagView(o) {
     try {
       v = await loadVideo(url);
       const f = await estimateFps(v, { sampleSec: 0.5 });
-      if (st.url === url && f && f >= 5 && f <= 1000) { st.frameDur = 1 / f; frameLabels(); }
+      const fs = snapFps(f);
+      if (st.url === url && fs) { st.fps = fs; st.frameDur = 1 / fs; frameLabels(); }
     } catch { /* 量不到就維持 1/30 秒 */ } finally { if (v) { v.removeAttribute('src'); try { v.load(); } catch { /* 沒關係 */ } } }
   }
   put(videoWrap, h('div', { class: 'table-tennis-stage' }, video),
@@ -76,7 +78,13 @@ export function createTagView(o) {
   // ---------- 影片 ----------
   const vt = () => (st.url && Number.isFinite(video.currentTime) ? Math.round(video.currentTime * 1000) / 1000 : null);
   function stepTime(d) { if (!st.url) return; video.pause(); video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + d)); }
-  function stepFrame(n) { stepTime(n * (st.frameDur || 1 / 30)); }
+  // 跳到目標格的中間（第 2 輪審查第 3 項）；量不到幀率時一次 1/30 秒
+  function stepFrame(n) {
+    if (!st.url) return;
+    video.pause();
+    if (!st.frameDur) { stepTime(n / 30); return; }
+    video.currentTime = Math.min(video.duration || Infinity, frameStepTarget(video.currentTime, n, st.frameDur));
+  }
   function togglePlay() { if (!st.url) return; if (video.paused) video.play().catch(() => {}); else video.pause(); }
   btnPlay.addEventListener('click', togglePlay);
   rateSel.addEventListener('change', () => { video.playbackRate = Number(rateSel.value); });
@@ -195,13 +203,14 @@ export function createTagView(o) {
 
   /** 輪換發球法的開始：預設選規則推出的下一位發球者；說明兩種情況（第 1 輪審查第 11 項）。 */
   function expediteBox(cs, servers) {
+    const def = expediteDefaultServer(st.match);
     const sel = h('select', { id: 'table-tennis-expedite', 'aria-label': '輪換發球法開始時的發球者' },
-      servers.map(p => h('option', { value: `${p.team}_${p.player}`, selected: cs.server && cs.server.team === p.team && cs.server.player === p.player ? true : null }, nameOf(p))));
+      servers.map(p => h('option', { value: `${p.team}_${p.player}`, selected: def && def.team === p.team && def.player === p.player ? true : null }, nameOf(p))));
     const n = cs.scoreBefore.us + cs.scoreBefore.opp;
     return h('div', { class: 'table-tennis-expbox' },
       h('label', { class: 'field inline' }, h('span', { text: '輪換發球法，這一球的發球者：' }), sel),
       h('button', { type: 'button', class: 'btn small', id: 'table-tennis-expedite-go', onclick: () => expediteFrom(sel.value) }, '從這一球起輪換發球'),
-      h('p', { class: 'fine', text: '預設是照比分推的下一位發球者（比賽中斷時球不在比賽中的情況）。如果中斷時球還在比賽中，通常由原本的發球者重發，請改選他。輪換發球法一般不在這一局雙方合計 18 分以後才開始，請依你用的規則書確認。' }),
+      h('p', { class: 'fine', text: '預設是上一球的接發者：中斷時球不在比賽中，由上一球的接發者發球。中斷時球還在比賽中，由這一球原本的發球者重發，請改選他。這一局還沒打任何一球時預設照比分推。輪換發球法一般不在這一局雙方合計 18 分以後才開始。以上請依你用的規則書確認。' }),
       n >= 18 ? h('p', { class: 'notice', text: `這一局已經 ${cs.scoreBefore.us}–${cs.scoreBefore.opp}（合計 ${n} 分），通常不會在這時才開始輪換發球法。` }) : null);
   }
 
@@ -464,7 +473,7 @@ export function createTagView(o) {
       st.url = url;
       videoWrap.hidden = !url;
       el.querySelector('#table-tennis-taggrid')?.classList.toggle('table-tennis-novideo', !url);
-      if (url && video.src !== url) { video.src = url; video.playbackRate = Number(rateSel.value); st.frameDur = null; frameLabels(); measureFrames(url); }
+      if (url && video.src !== url) { video.src = url; video.playbackRate = Number(rateSel.value); st.frameDur = null; st.fps = null; frameLabels(); measureFrames(url); }
       render();
     },
     close() { video.pause(); },
