@@ -11,16 +11,11 @@ import { createLiveView } from './fitness-live.js';
 import { analyze, estimateBar } from '../sports/fitness/index.js';
 import { synthSts, synthTug, synthSls, synthPushup, synthPullup } from '../sports/fitness/synth.js';
 import { TEST_ORDER, defaultSettings, NO_MODEL } from '../sports/fitness/text.js';
-import { visibleTests } from '../sports/fitness/gates.js';
+import { visibleTests, GATES } from '../sports/fitness/gates.js';
 
 const POSE_MSG = { missing: NO_MODEL, failed: '這個瀏覽器環境跑不動姿勢偵測（可能沒有 WebGL），體能檢測需要姿勢偵測。請換一個瀏覽器或裝置再試。' };
 
 export function createSport(ctx) {
-  // manifest 還是 planned（平台的共用測試要先改，見 docs/fitness/PLATFORM_REQUESTS.md 1、1b）：照平台對規劃中運動的約定，行為和樁檔相同
-  if (ctx.manifest?.status === 'planned') {
-    const todo = () => ctx.homeError('體能檢測還在開發中。');
-    return { state: {}, renderHome: todo, startFromFile: todo, startDemo: todo, onLeave() { /* 沒有要釋放的東西 */ } };
-  }
   const saved = loadSettings();
   const showAll = (() => { try { return new URLSearchParams(location.search).get('fitnessTests') === 'all'; } catch { return false; } })();
   const tests = visibleTests(TEST_ORDER, showAll);
@@ -50,15 +45,18 @@ export function createSport(ctx) {
   function persist() { saveSettings({ test: state.test, per }); }
   function rerenderHome() { if (home && ctx.currentSport() === 'fitness') renderHome(home, homeCtl); }
   const homeCtl = {
-    state, history, tests, showAll,
+    state, history, tests, showAll, pendingDelete: null,
     poseModel: () => ctx.poseModel(),
     liveReady: true,
-    onTest: (id) => { state.test = id; state.settings = settingsOf(id); persist(); rerenderHome(); },
+    onTest: (id) => { homeCtl.pendingDelete = null; state.test = id; state.settings = settingsOf(id); persist(); rerenderHome(); },
     onSetting: (name, v) => { per[state.test] = { ...(per[state.test] || {}), [name]: v }; state.settings = settingsOf(state.test); persist(); },
     onFile: (f) => startFromFile(f),
     onDemo: () => startDemo(),
     onLive: () => { const pm = ctx.poseModel(); if (pm.known && !pm.ready) { ctx.homeError(NO_MODEL); return; } ctx.homeError(''); release(); live.open(state.test); },
-    onDelete: (id) => { history.remove(id); rerenderHome(); },
+    // 刪除要按兩次：第一次只把那一列換成「確定刪除／取消」（審查第一輪 9）
+    onDelete: (id) => { homeCtl.pendingDelete = id; rerenderHome(); },
+    onDeleteConfirm: (id) => { homeCtl.pendingDelete = null; history.remove(id); rerenderHome(); },
+    onDeleteCancel: () => { homeCtl.pendingDelete = null; rerenderHome(); },
     onExportCsv: async (test) => { await saveFile(ctx.getDownloads, `fitness-${test}-history.csv`, history.csv(test), 'text/csv', (m) => ctx.homeError(m)); },
   };
 
@@ -110,8 +108,8 @@ export function createSport(ctx) {
       ctx.setProgress(null);
       if (raw.poseUnavailable) { const m = POSE_MSG[raw.poseUnavailable]; release(); backHome(m); return; }
       const opts = { width: raw.width, height: raw.height, cam: raw.cam, ...optsFor(test, s), markers };
-      // 3. 引體向上：確認單槓高度
-      if (test === 'pullup') {
+      // 3. 引體向上：確認單槓高度（只用在「下巴有沒有過槓」；只給次數時不問）
+      if (test === 'pullup' && GATES.pullup?.level !== 'numbers') {
         state.stage = 'bar';
         const b = estimateBar(raw.frames, {});
         const r = await confirm.bar(raw.firstFrame, b.barY, raw.frames.find(f => f.lm)?.lm || null);

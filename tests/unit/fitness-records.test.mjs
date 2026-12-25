@@ -86,7 +86,7 @@ test('紀錄：每個測驗上限 200 筆（滿了回 limit）', () => {
   const h = createFitnessHistory({ storage: memoryStorage(), perTest: 3 });
   const res = sts();
   for (let i = 0; i < 3; i++) assert.ok(h.save(res, {}).ok);
-  assert.deepEqual(h.save(res, {}), { ok: false, reason: 'limit' });
+  assert.deepEqual(h.save(res, {}), { ok: false, reason: 'limit', what: 'perTest' });
   const p = synthPushup({});
   assert.ok(h.save(analyze('pushup', p.frames, {}), {}).ok, '別的測驗不受影響');
 });
@@ -108,7 +108,7 @@ test('CSV：紀錄列表與每一下的欄位正確（UTF-8 BOM、表頭）', ()
   assert.ok(csv.startsWith('\uFEFF'));
   const lines = csv.slice(1).trim().split('\r\n');
   assert.equal(lines[0], HISTORY_FIELDS.join(','));
-  assert.match(lines[1], /30 秒椅子坐站,13,次,13,高,是,model=full/);
+  assert.match(lines[1], /30 秒椅子坐站,13,次,30 秒內的有效次數,13,高,是,model=full/);
   const rc = resultCsv(sts()).slice(1).trim().split('\r\n');
   assert.equal(rc[0], '序號,時間（秒）,判定,無效原因,在計時內,關鍵數值,已手動修改');
   assert.equal(rc.length, 13);

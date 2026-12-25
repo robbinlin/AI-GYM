@@ -3,10 +3,10 @@
 import { h } from './shared/dom.js';
 import { createPosePlayer } from './shared/pose-player.js';
 import { saveFile } from './shared/share.js';
-import { applyEdits, emptyEdits, repKey } from '../sports/fitness/edit.js';
+import { applyEdits, emptyEdits, repKey, addRepAt } from '../sports/fitness/edit.js';
 import { TEST_NAME, REASON_TEXT, FLAG_TEXT, STOP_TEXT, keyValuesText, resultCsv, summaryText } from '../sports/fitness/records.js';
 import { CONF_TEXT, VIEW_NAME, idxAt } from '../sports/fitness/common.js';
-import { NOTES, ATTEMPT_EXPLAIN } from '../sports/fitness/text.js';
+import { NOTES, ATTEMPT_EXPLAIN, NOTES_NUMBERS } from '../sports/fitness/text.js';
 import { GATES } from '../sports/fitness/gates.js';
 
 const css = (n, fb) => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb; } catch { return fb; } };
@@ -82,10 +82,12 @@ export function createResultView(ctx, deps) {
       h('span', { class: `chip fitness-conf fitness-conf-${v.conf}`, id: 'fitness-conf', text: `信心${CONF_TEXT[v.conf]}` }),
       v.edited ? h('span', { class: 'chip fitness-edited', id: 'fitness-edited', text: '已手動修改' }) : null);
     p.append(num, meta);
+    // 自動分析被拒絕、數字是使用者手動補的：拒絕的原因照樣留著（審查第一輪 5）
+    if (hl.manual) p.append(h('p', { class: 'notice info', id: 'fitness-manual-note', text: `這是你手動補上的次數，不是自動分析的結果。自動分析沒有給數字的原因：${v.refused?.text || '—'}` }));
     if (v.edited && v.autoHeadline) p.append(h('p', { class: 'fine', id: 'fitness-auto', text: `自動判斷的結果：${v.autoHeadline.atLeast ? '≥ ' : ''}${count && numbersOnly() ? v.autoHeadline.attempts : v.autoHeadline.value} ${v.autoHeadline.unit}` }));
     if (hl.note) p.append(h('p', { class: 'fine', text: hl.note }));
     if (S.test === 'tug' || S.test === 'sls') p.append(h('p', { class: 'fine', text: `格與格之間不內插：±${f2(1 / fps())} 秒。${numbersOnly() ? '±1 秒，請拖曳起訖點確認。' : ''}` }));
-    if (count && numbersOnly()) p.append(h('p', { class: 'notice info', text: '這個測驗的有效／無效判定還沒有通過真實影片的驗證，只顯示嘗試次數。你可以看影片自己判斷每一下。' }));
+    if (count && numbersOnly()) p.append(h('p', { class: 'notice info', text: '這個測驗目前只顯示嘗試次數：每一下有沒有做到位，還沒有通過真實影片的驗證，所以不判定。這不是測驗成績，請不要拿去和常模表比較；可以看影片自己確認每一下。' }));
     if (S.test === 'sts30' && !gate().window30) p.append(h('p', { class: 'notice info', id: 'fitness-window-note', text: '30 秒窗的起點與「最後一下」的規則尚未用真實影片驗證（公開影片裡拍滿 30 秒的不夠多），請拖曳起點確認。' }));
     p.append(h('p', { class: 'fitness-explain', id: 'fitness-explain', text: (count && numbersOnly() && ATTEMPT_EXPLAIN[S.test]) || v.explain || '' }));
     if (v.refused && hl) p.append(h('p', { class: 'notice bad', text: v.refused.text }));
@@ -225,7 +227,7 @@ export function createResultView(ctx, deps) {
         r.inWindow === false ? h('span', { class: 'fine', text: S.test === 'sts30' ? '不在 30 秒內' : '不在 60 秒內' }) : null,
         flags.length && !numbersOnly() ? h('span', { class: 'fine fitness-flags', text: flags.join('；') }) : null,
         r.borderline && !numbersOnly() ? h('span', { class: 'fine fitness-border', text: '接近門檻，請看畫面確認' }) : null,
-        h('span', { class: 'fine fitness-vals', text: keyValuesText(S.test, r) }),
+        h('span', { class: 'fine fitness-vals', text: keyValuesText(S.test, r, { numbersOnly: numbersOnly() }) }),
         r.edited ? h('span', { class: 'chip fitness-edited-tag', text: r.added ? '手動新增' : '已手動修改' }) : null,
         h('span', { class: 'fitness-rep-acts' },
           judged ? h('button', { type: 'button', class: 'btn small', 'data-act': 'toggle', onclick: () => toggle(r) }, r.valid ? '改成無效' : '改成有效') : null,
@@ -237,20 +239,21 @@ export function createResultView(ctx, deps) {
     if (S.view.edited) p.append(h('button', { type: 'button', class: 'btn small ghost', id: 'fitness-reset-edits', onclick: () => { S.edits = emptyEdits(); recompute(); } }, '回到自動判斷'));
   }
   function toggle(r) {
-    if (r.added) { const a = S.edits.added.find(x => Math.abs(x.t - r.tPeak) < 1e-6); if (a) a.valid = !r.valid; recompute(); return; }
+    if (r.added) { const a = S.edits.added[r.addedIndex]; if (a) a.valid = !r.valid; recompute(); return; }
     const k = String(repKey(r)), auto = S.auto.reps.find(x => String(repKey(x)) === k);
     const nv = !r.valid;
     if (auto && auto.valid === nv) delete S.edits.reps[k]; else S.edits.reps[k] = { valid: nv };
     recompute();
   }
   function del(r) {
-    if (r.added) S.edits.added = S.edits.added.filter(x => Math.abs(x.t - r.tPeak) > 1e-6);
+    if (r.added) S.edits.added = S.edits.added.filter((_, i) => i !== r.addedIndex);
     else S.edits.reps[String(repKey(r))] = { deleted: true };
     recompute();
   }
   function addHere() {
     const t = snap(player.time);
-    S.edits.added.push({ t, valid: true });
+    // 同一格已經手動加過就不重複加（手機上很容易連點兩下）
+    if (!addRepAt(S.edits, t, 1 / fps())) { S.msg = '這個時間已經手動加過一下了。'; renderActions(); return; }
     recompute();
   }
   function renderPhases(p, v) {
@@ -306,7 +309,8 @@ export function createResultView(ctx, deps) {
       h('dt', { text: '找到人的影格' }), h('dd', { text: q.posePct != null ? `${(q.posePct * 100).toFixed(0)}%` : '—' }),
       h('dt', { text: '拍攝角度' }), h('dd', { text: vw ? `${VIEW_NAME[vw.level] || vw.level}（偏離側面約 ${vw.yawDeg}°）` : '—' }),
       S.raw.fpsMeasured === false ? [h('dt', { text: '注意' }), h('dd', { text: '量不到影片的幀率，假設每秒 30 格。' })] : null));
-    const ws = (q.warnings || []).filter(w => !(numbersOnly() && ['not_reached'].includes(w.id)));
+    const HIDE_NUMBERS = ['not_reached', 'chin_limit', 'kip', 'bar_manual', 'head_cropped', 'back_view'];
+    const ws = (q.warnings || []).filter(w => !(numbersOnly() && HIDE_NUMBERS.includes(w.id)));
     if (ws.length) p.append(h('ul', { class: 'fitness-warn', id: 'fitness-warnings' }, ws.map(w => h('li', { 'data-warn': w.id, text: w.text }))));
     else p.append(h('p', { class: 'fine', text: '沒有警告。' }));
   }
@@ -317,17 +321,17 @@ export function createResultView(ctx, deps) {
     const msg = h('p', { class: 'fine', id: 'fitness-action-msg', role: 'status', text: S.msg || '' });
     const out = h('textarea', { class: 'fitness-copybox', id: 'fitness-copybox', readonly: true, hidden: true, rows: '6', 'aria-label': '可以複製的文字' });
     const hist = deps.history;
-    const canSave = !!S.view.headline && !hist.readonly;
+    const canSave = !!S.view.headline && !hist.readonly && !S.demo;
     p.append(h('h2', { text: '存檔' }),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn primary', id: 'fitness-save', disabled: canSave && !S.saved ? null : true, onclick: () => {
           const r = hist.save(saveView(), S.settings);
           if (r.ok) { S.saved = r.id; S.msg = '已存到這台裝置的紀錄（只存數字，不存影片）。'; deps.onSaved?.(); }
-          else S.msg = r.reason === 'limit' ? '這個測驗的紀錄已經 200 筆了，請在首頁匯出 CSV 後刪掉舊的。' : r.reason === 'readonly' ? '紀錄是較新版本的程式存的，這一版不能寫入。' : '存不進去（裝置的空間可能滿了）。';
+          else S.msg = r.reason === 'limit' && r.what === 'perTest' ? '這個測驗的紀錄已經 200 筆了，請在首頁匯出 CSV 後刪掉舊的。' : r.reason === 'limit' ? '裝置上的紀錄空間滿了，請在首頁匯出 CSV 後刪掉舊的。' : r.reason === 'readonly' ? '紀錄是較新版本的程式存的，這一版不能寫入。' : '存不進去（裝置的空間可能滿了）。';
           renderActions();
         } }, S.saved ? '已存到紀錄' : '存到紀錄'),
         h('button', { type: 'button', class: 'btn', id: 'fitness-csv', onclick: async () => {
-          const text = resultCsv(saveView());
+          const text = resultCsv(saveView(), { numbersOnly: COUNT.has(S.test) && numbersOnly() });
           const name = `fitness-${S.test}-${new Date().toISOString().slice(0, 10)}.csv`;
           const how = await saveFile(ctx.getDownloads, name, text, 'text/csv', (m) => { out.hidden = false; out.value = text; msg.textContent = m; });
           if (how === 'saved' || how === 'downloaded') { S.msg = '已下載 CSV。'; msg.textContent = S.msg; }
@@ -337,19 +341,26 @@ export function createResultView(ctx, deps) {
           try { await navigator.clipboard.writeText(text); msg.textContent = '已複製摘要文字。'; } catch { out.hidden = false; out.value = text; out.select(); msg.textContent = '這個瀏覽器不讓網頁直接複製，請自己複製下面的文字。'; }
         } }, '複製摘要文字')),
       msg, out);
-    if (!S.view.headline) p.append(h('p', { class: 'fine', text: '沒有成績的結果不能存到紀錄。' }));
+    if (S.demo) p.append(h('p', { class: 'fine', id: 'fitness-demo-nosave', text: '模擬資料不能存到紀錄（紀錄裡只放真的影片量到的數字）。' }));
+    else if (!S.view.headline) p.append(h('p', { class: 'fine', text: '沒有成績的結果不能存到紀錄。可以看回放，用「在目前時間新增一下」手動補上每一下，就能存成「手動計數」。' }));
   }
   /** 存檔用的結果：只給數字時，計次類存嘗試次數。 */
   function saveView() {
     const v = structuredClone(S.view);
-    if (COUNT.has(S.test) && numbersOnly() && v.headline && !v.headline.attemptsOnly) { v.headline.value = v.headline.attempts; v.headline.label = '嘗試次數'; v.headline.attemptsOnly = true; }
+    if (COUNT.has(S.test) && numbersOnly()) {
+      if (v.headline && !v.headline.attemptsOnly) { v.headline.value = v.headline.attempts; v.headline.label = '嘗試次數'; v.headline.attemptsOnly = true; }
+      // 有效性沒有通過驗證：存檔與匯出都不帶判定、原因、旗標與下巴的位置
+      for (const r of v.reps || []) { r.valid = null; r.reasons = []; r.flags = []; if (r.values) { delete r.values.chinRel; delete r.values.sagMax; delete r.values.sagMin; } r.auto = null; }
+      if (v.summary) { delete v.summary.valid; delete v.summary.borderline; }
+    }
     if (S.demo) v.demo = true;
     return v;
   }
 
   function notesCard() {
-    const lines = [NOTES.all];
-    if (NOTES[S.test]) lines.push(NOTES[S.test]);
+    const numbersMode = COUNT.has(S.test) && numbersOnly();
+    const lines = [numbersMode ? NOTES_NUMBERS : NOTES.all];
+    if (NOTES[S.test] && !(numbersMode && S.test === 'pullup')) lines.push(NOTES[S.test]);
     if (S.test === 'tug' || S.test === 'sts30' || S.test === 'sls') lines.push(NOTES.timer);
     return h('div', { class: 'card fitness-card plain fitness-notes' }, h('ul', { class: 'fine' }, lines.map(x => h('li', { text: x }))));
   }

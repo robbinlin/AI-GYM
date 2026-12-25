@@ -81,6 +81,8 @@ async function run(W, H) {
       await page.locator('[data-fitness-tick]').first().click();
       await page.click('#fitness-add');
       check(`${tag} 在目前時間新增一下 → 大數字 +1`, Number(await headline(page)) === before + 1);
+      await page.click('#fitness-add');
+      check(`${tag} 同一個時間再按一次「新增一下」→ 不重複加`, Number(await headline(page)) === before + 1 && (await page.textContent('#fitness-action-msg')).includes('已經手動加過'));
       await page.click('#fitness-reset-edits');
       // 起點微調 → 30 秒窗移動、次數重算
       const s0 = (await st(page)).result.timing;
@@ -97,9 +99,8 @@ async function run(W, H) {
       await page.mouse.up();
       const s2 = (await st(page)).result.timing;
       check(`${tag} 拖曳起點標記 → 起點跟著移動`, s2.tStart < s1.timing.tStart - 0.5, `${s1.timing.tStart.toFixed(2)} → ${s2.tStart.toFixed(2)}`);
-      // 存到紀錄
-      await page.click('#fitness-save');
-      check(`${tag} 存到紀錄`, (await st(page)).result.saved !== null || (await page.textContent('#fitness-action-msg')).includes('已存到'));
+      // 模擬資料不能存到紀錄（審查第一輪 6）
+      check(`${tag} 模擬資料：「存到紀錄」停用、說明不能存`, await page.isDisabled('#fitness-save') && await page.isVisible('#fitness-demo-nosave'));
       // CSV
       const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }).catch(() => null), page.click('#fitness-csv')]);
       if (dl) {
@@ -113,16 +114,31 @@ async function run(W, H) {
   }
 
   // ---------- 紀錄：重新整理後還在、刪除、CSV ----------
+  // 模擬資料不能存，所以直接用紀錄模組存一筆「不是模擬」的分析結果（同一個頁面、同一個 localStorage）
+  const seeded = await R(page, async () => {
+    const { createFitnessHistory } = await import('/js/app/fitness-store.js');
+    const { synthSts } = await import('/js/sports/fitness/synth.js');
+    const { analyze } = await import('/js/sports/fitness/index.js');
+    const s = synthSts({});
+    return createFitnessHistory().save(analyze('sts30', s.frames, { width: s.width, height: s.height }), { model: 'full' }).ok;
+  });
+  check(`${tag} 存一筆紀錄（直接用紀錄模組）`, seeded === true);
   await page.reload();
   await page.waitForSelector('[data-fitness-test]');
   await page.click('[data-fitness-test="sts30"]');
   const rowsBefore = await page.locator('#fitness-history [data-fitness-del]').count();
   check(`${tag} 重新整理後紀錄還在`, rowsBefore === 1, `rows=${rowsBefore}`);
   const [dl2] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }).catch(() => null), page.click('#fitness-hist-csv')]);
-  if (dl2) { const p = path.join(OUT, `history_${W}.csv`); await dl2.saveAs(p); const txt = fs.readFileSync(p, 'utf8'); check(`${tag} 紀錄 CSV 的欄位`, txt.startsWith('\uFEFF日期,測驗,結果,單位,嘗試次數,信心,已手動修改,設定') && txt.includes('30 秒椅子坐站'), txt.slice(0, 80)); }
+  if (dl2) { const p = path.join(OUT, `history_${W}.csv`); await dl2.saveAs(p); const txt = fs.readFileSync(p, 'utf8'); check(`${tag} 紀錄 CSV 的欄位`, txt.startsWith('\uFEFF日期,測驗,結果,單位,結果的意思,嘗試次數,信心,已手動修改,設定') && txt.includes('30 秒椅子坐站') && txt.includes('30 秒內的有效次數'), txt.slice(0, 80)); }
   else check(`${tag} 紀錄 CSV`, false, '沒有下載事件');
+  // 刪除要確認（審查第一輪 9）：第一下只出現「確定刪除／取消」
   await page.click('#fitness-history [data-fitness-del]');
-  check(`${tag} 刪除紀錄`, (await page.locator('#fitness-history [data-fitness-del]').count()) === 0);
+  check(`${tag} 按刪除 → 先問「確定刪除」，紀錄還在`, await page.isVisible('#fitness-del-confirm') && (await page.locator('#fitness-history .fitness-hist-row').count()) === 1);
+  await page.click('#fitness-del-cancel');
+  check(`${tag} 取消 → 紀錄還在`, (await page.locator('#fitness-history [data-fitness-del]').count()) === 1 && !(await page.isVisible('#fitness-del-confirm')));
+  await page.click('#fitness-history [data-fitness-del]');
+  await page.click('#fitness-del-confirm');
+  check(`${tag} 確定刪除 → 紀錄刪掉`, (await page.locator('#fitness-history .fitness-hist-row').count()) === 0);
   // 上次選的測驗記住了
   await page.click('[data-fitness-test="pushup"]');
   await page.reload();
@@ -136,6 +152,13 @@ async function run(W, H) {
   const gates = await R(page, async () => (await import('/js/sports/fitness/gates.js')).GATES);
   const expect = ['sts30', 'tug', 'sls', 'pushup', 'pullup'].filter(t => gates[t].level !== 'hidden');
   check(`${tag} 一般網址：只列出通過驗證的測驗（${expect.join('、')}）`, shown.join() === expect.join(), shown.join());
+  // 分級寫死（審查第一輪 12）：改了 gates.js 卻沒改報告，這裡會失敗
+  check(`${tag} 上線分級＝伏地挺身只給數字，其他四項不上線`, JSON.stringify(Object.fromEntries(Object.entries(gates).map(([k, v]) => [k, v.level]))) === JSON.stringify({ sts30: 'hidden', tug: 'hidden', sls: 'hidden', pushup: 'numbers', pullup: 'hidden' }));
+  const HIDDEN_WORDS = /椅子坐站|起身行走|單腳站立|引體向上|量秒數/;
+  const VALIDITY_WORDS = /有效|無效|下巴|過槓|塌腰|身體線/;
+  const homeText = await R(page, () => document.querySelector('#view-home').innerText);
+  const heroText = await R(page, () => { const t = document.querySelector('h1[data-sport="fitness"]'); return t ? t.innerText : ''; });
+  check(`${tag} 一般網址首頁：標題與文字不提不上線的測驗、不說有效／無效`, !HIDDEN_WORDS.test(homeText) && !VALIDITY_WORDS.test(homeText) && /伏地挺身/.test(heroText), `${(homeText.match(HIDDEN_WORDS) || homeText.match(VALIDITY_WORDS) || [''])[0]}｜標題：${heroText.slice(0, 40)}`);
   for (const t of expect.filter(t => gates[t].level === 'numbers')) {
     await page.click(`[data-fitness-test="${t}"]`);
     check(`${tag} ${t}：首頁說明「只顯示嘗試次數」`, (await page.textContent('#sport-home')).includes('只顯示「嘗試次數」'));
@@ -143,6 +166,15 @@ async function run(W, H) {
     await page.waitForSelector('#view-fitness-result:not([hidden]) #fitness-headline');
     const g = await R(page, () => ({ explainOk: /算一次嘗試/.test(document.querySelector('#fitness-explain')?.textContent || '') && !/有效/.test(document.querySelector('#fitness-explain')?.textContent || ''), label: document.querySelector('.fitness-head-label')?.textContent, toggles: document.querySelectorAll('[data-act="toggle"]').length, colored: document.querySelectorAll('.fitness-tick-v, .fitness-tick-x').length, neutral: document.querySelectorAll('.fitness-tick-n').length, chips: document.querySelectorAll('.fitness-chip-v, .fitness-chip-x').length }));
     check(`${tag} ${t}（只給數字）：大數字是嘗試次數、刻度不上色、沒有有效／無效與改判按鈕`, g.label === '嘗試次數' && g.explainOk && g.toggles === 0 && g.colored === 0 && g.neutral > 0 && g.chips === 0, JSON.stringify(g));
+    const resText = await R(page, () => document.querySelector('#view-fitness-result').innerText);
+    check(`${tag} ${t}（只給數字）：結果頁看得到的文字沒有有效／無效、下巴、身體線；說不是測驗成績`, !VALIDITY_WORDS.test(resText) && /不是測驗成績/.test(resText), (resText.match(VALIDITY_WORDS) || [''])[0] + '…' + resText.slice(Math.max(0, resText.search(VALIDITY_WORDS) - 30), resText.search(VALIDITY_WORDS) + 30));
+    const [dl3] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }).catch(() => null), page.click('#fitness-csv')]);
+    if (dl3) {
+      const p = path.join(OUT, `result_${t}_numbers_${W}.csv`); await dl3.saveAs(p);
+      const txt = fs.readFileSync(p, 'utf8');
+      check(`${tag} ${t}（只給數字）：下載的 CSV 沒有判定、無效原因與任何有效性數值`, txt.startsWith('\uFEFF序號,時間（秒）,在計時內,關鍵數值,已手動修改') && !/判定|無效|有效|下巴|過槓|身體線|塌/.test(txt), txt.slice(1, 120).replace(/\r?\n/g, ' / '));
+    } else check(`${tag} ${t}（只給數字）：下載 CSV`, false, '沒有下載事件');
+    await page.click('#fitness-copy').catch(() => {});
     await page.screenshot({ path: path.join(OUT, `result_${t}_numbers_${W}.png`), fullPage: true });
     await page.click('#btn-home');
     await page.waitForSelector('#view-home:not([hidden])');

@@ -15,7 +15,7 @@ export function createFitnessHistory({ storage, now, perTest = PER_TEST_LIMIT } 
     count: (test) => list(test).length,
     /** 存一筆；每個測驗最多 perTest 筆，滿了回 { ok:false, reason:'limit' }。 */
     save(res, settings) {
-      if (list(res.test).length >= perTest) return { ok: false, reason: 'limit' };
+      if (list(res.test).length >= perTest) return { ok: false, reason: 'limit', what: 'perTest' };
       return store.save(buildRecord(res, { settings, now: now ? now() : Date.now() }));
     },
     remove: (id) => store.remove(id),

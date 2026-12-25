@@ -36,14 +36,20 @@ export function applyEdits(base, edits) {
     }
   }
   const tw0 = res.timing?.tStart ?? -Infinity, tw1 = res.timing?.tStop ?? Infinity;
-  for (const a of e.added || []) {
-    if (!isNum(a.t)) continue;
-    res.reps.push({ index: 0, tStart: a.t, tPeak: a.t, tEnd: a.t, tCount: a.t, tUp: a.t, valid: a.valid !== false, reasons: a.valid === false ? ['manual'] : [], flags: [], added: true, edited: true, inWindow: a.t >= tw0 - 1e-9 && a.t <= tw1 + 1e-9, values: {}, auto: null });
-  }
+  (e.added || []).forEach((a, ai) => {
+    if (!isNum(a.t)) return;
+    res.reps.push({ index: 0, tStart: a.t, tPeak: a.t, tEnd: a.t, tCount: a.t, tUp: a.t, valid: a.valid !== false, reasons: a.valid === false ? ['manual'] : [], flags: [], added: true, addedIndex: ai, edited: true, inWindow: a.t >= tw0 - 1e-9 && a.t <= tw1 + 1e-9, values: {}, auto: null });
+  });
   res.reps.sort((a, b) => (a.tPeak ?? a.tStart) - (b.tPeak ?? b.tStart));
   let i = 0; for (const r of res.reps) if (!r.deleted) r.index = ++i;
+  // 分析被拒絕（沒有大數字）但使用者手動補上了幾下：給一個「手動計數」的大數字（只有嘗試次數、信心低），拒絕的說明照樣留著
+  if (!res.headline && (e.added || []).some(a => isNum(a.t)) && ['sts30', 'pushup', 'pullup'].includes(test)) {
+    res.headline = { value: 0, unit: '次', label: '嘗試次數（手動計數）', attempts: 0, attemptsOnly: true, manual: true };
+    res.conf = 'low';
+  }
   if (res.headline) {
-    const live = res.reps.filter(r => !r.deleted && r.inWindow !== false);
+    // 手動計數（自動分析被拒絕）：只算使用者自己補上的，被拒絕的分析偵測到的不算進去
+    const live = res.reps.filter(r => !r.deleted && r.inWindow !== false && (!res.headline.manual || r.added));
     const attemptsOnly = !!res.headline.attemptsOnly;
     res.headline.value = attemptsOnly ? live.length : live.filter(r => r.valid).length;
     res.headline.attempts = live.length;
@@ -90,4 +96,12 @@ function applySls(res, e) {
   }
   if (res.summary) { res.summary.best = best.hold; res.summary.side = best.side; res.summary.stopReason = best.stopReason; }
   return res;
+}
+
+/** 在時間 t 新增一下：同一格（± frameSec／2）已經有手動新增的就不重複加。回傳是否加了。 */
+export function addRepAt(edits, t, frameSec = 1 / 30) {
+  if (!isNum(t)) return false;
+  if ((edits.added || []).some(a => Math.abs(a.t - t) < Math.max(1e-6, frameSec / 2))) return false;
+  (edits.added ||= []).push({ t, valid: true });
+  return true;
 }

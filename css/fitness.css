@@ -25,6 +25,7 @@
 .fitness-hist-val { grid-area: val; font-weight: 600; }
 .fitness-hist-meta { grid-area: meta; color: var(--muted); font-size: 13px; }
 .fitness-hist-row .btn { grid-area: del; min-height: 44px; }
+.fitness-hist-confirm { grid-area: del; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .fitness-disclaimer { margin: 4px 4px 16px; }
 
 /* 確認畫面 */

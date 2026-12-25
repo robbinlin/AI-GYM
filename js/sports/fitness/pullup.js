@@ -134,7 +134,12 @@ export function analyzePullup(frames, opts = {}) {
   });
   for (const r of reps) { r.inWindow = true; r.auto = { valid: r.valid, reasons: r.reasons.slice() }; }
   res.reps = reps;
-  if (back) res.quality.warnings.push({ id: 'back_view', text: `有 ${((1 - faceFrac) * 100).toFixed(0)}% 的畫面看不到臉（背面拍？）：看不到下巴，只算嘗試次數（最高點手肘彎到 70° 以下才算一次），所有次數都標「下巴過槓未驗證」。` });
+  if (back) {
+    // 為什麼當成背面：使用者選的／看不到臉／鼻子在肩膀後面（審查第一輪 11：不要出現「0% 的畫面看不到臉」）
+    const noFace = 1 - faceFrac > d.backFaceFrac;
+    const why = opts.view === 'back' ? '你選了「背面」' : noFace ? `有 ${((1 - faceFrac) * 100).toFixed(0)}% 的畫面看不到臉` : '從關節點看起來是背對鏡頭';
+    res.quality.warnings.push({ id: 'back_view', backBy: opts.view === 'back' ? 'user' : noFace ? 'face' : 'nose', text: `${why}，當成背面拍：看不到下巴，所以大數字改成「最高點手肘彎到 70° 以下」的次數（嘗試次數照樣是肩上升超過身高 10% 的次數），每一下都標「下巴過槓未驗證」。不是背面的話，請在設定把拍攝方向改成「正面」或「側面」再分析一次。` });
+  }
   if (headCut) res.quality.warnings.push({ id: 'head_cropped', text: '頭常常超出畫面，下巴過槓的判定不做。' });
   if (reps.some(r => r.flags.includes('kip'))) res.quality.warnings.push({ id: 'kip', text: '有幾下身體擺盪或屈膝的幅度比較大（擺盪借力），只是提醒，不影響判定。' });
   res.quality.warnings.push({ id: 'chin_limit', text: '用關節點判斷「下巴過槓」時，抬頭硬把下巴伸過槓也會算有效，這是這個方法的限制。' });

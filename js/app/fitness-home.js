@@ -1,7 +1,7 @@
 // 體能檢測的首頁區塊（規格 2.1）：測驗選擇、設定、選影片／示範／即時計次、怎麼拍、最近的紀錄。
 // 畫在平台給的 host（#sport-home）；DOM 一律用 h()。
 import { h } from './shared/dom.js';
-import { TEST_ORDER, TEST_LABEL, TEST_TITLE, TEST_WHAT, GUIDE, GUIDE_COMMON, SETTINGS, NOTES, NO_MODEL } from '../sports/fitness/text.js';
+import { TEST_ORDER, TEST_LABEL, TEST_TITLE, TEST_WHAT, TEST_WHAT_NUMBERS, GUIDE, GUIDE_COMMON, SETTINGS, NOTES, NOTES_NUMBERS, NO_MODEL } from '../sports/fitness/text.js';
 import { visibleTests, liveAllowed, GATES } from '../sports/fitness/gates.js';
 import { CONF_TEXT } from '../sports/fitness/common.js';
 import { TEST_NAME } from '../sports/fitness/records.js';
@@ -20,7 +20,7 @@ export function renderHome(host, c) {
   const picker = h('div', { class: 'fitness-tests', role: 'group', 'aria-label': '選擇測驗' },
     tests.map(id => h('button', { type: 'button', class: 'btn fitness-test-btn', 'data-fitness-test': id, 'aria-pressed': id === test ? 'true' : 'false', onclick: () => c.onTest(id) }, TEST_LABEL[id], GATES[id]?.level === 'hidden' ? h('small', { class: 'fitness-unverified', text: '未驗證' }) : null)));
   host.append(h('div', { class: 'card fitness-card', id: 'fitness-picker' }, h('h2', { text: '選擇測驗' }), picker,
-    h('p', { class: 'fitness-what', id: 'fitness-what' }, h('b', { text: TEST_TITLE[test] + '：' }), TEST_WHAT[test])));
+    h('p', { class: 'fitness-what', id: 'fitness-what' }, h('b', { text: TEST_TITLE[test] + '：' }), GATES[test]?.level === 'numbers' && TEST_WHAT_NUMBERS[test] ? TEST_WHAT_NUMBERS[test] : TEST_WHAT[test])));
 
   // 2. 設定
   const form = h('form', { class: 'fields', id: 'fitness-settings', autocomplete: 'off', onsubmit: (e) => e.preventDefault() });
@@ -49,7 +49,7 @@ export function renderHome(host, c) {
 
   // 5. 最近的紀錄
   host.append(historyCard(c, test));
-  host.append(h('p', { class: 'fine fitness-disclaimer', text: NOTES.all }));
+  host.append(h('p', { class: 'fine fitness-disclaimer', text: GATES[test]?.level === 'numbers' ? NOTES_NUMBERS : NOTES.all }));
 }
 
 function field(s, value, onChange) {
@@ -89,8 +89,12 @@ function historyCard(c, test) {
     ul.append(h('li', { class: 'fitness-hist-row', 'data-id': s.id },
       h('span', { class: 'fitness-hist-date mono', text: fmtDate(s.at) }),
       h('span', { class: 'fitness-hist-val', text: val }),
-      h('span', { class: 'fitness-hist-meta', text: `信心${CONF_TEXT[s.conf] || '—'}${s.edited ? '・已手動修改' : ''}` }),
-      h('button', { type: 'button', class: 'btn small ghost', 'data-fitness-del': s.id, 'aria-label': `刪除 ${fmtDate(s.at)} 的紀錄`, disabled: hist.readonly ? true : null, onclick: () => c.onDelete(s.id) }, '刪除')));
+      h('span', { class: 'fitness-hist-meta', text: `${s.label ? s.label + '・' : ''}信心${CONF_TEXT[s.conf] || '—'}${s.edited ? '・已手動修改' : ''}${s.demo ? '・模擬資料' : ''}` }),
+      c.pendingDelete === s.id
+        ? h('span', { class: 'fitness-hist-confirm' },
+          h('button', { type: 'button', class: 'btn small danger', id: 'fitness-del-confirm', 'data-fitness-del-confirm': s.id, onclick: () => c.onDeleteConfirm(s.id) }, '確定刪除'),
+          h('button', { type: 'button', class: 'btn small ghost', id: 'fitness-del-cancel', onclick: () => c.onDeleteCancel() }, '取消'))
+        : h('button', { type: 'button', class: 'btn small ghost', 'data-fitness-del': s.id, 'aria-label': `刪除 ${fmtDate(s.at)} 的紀錄`, disabled: hist.readonly ? true : null, onclick: () => c.onDelete(s.id) }, '刪除')));
   }
   card.append(ul);
   if (list.length > 10) card.append(h('p', { class: 'fine', text: `只列出最近 10 筆（共 ${list.length} 筆）；全部的紀錄在 CSV 裡。` }));

@@ -31,6 +31,7 @@ export function buildRecord(res, { settings = {}, now = Date.now() } = {}) {
     conf: res.conf,
     settings: { ...settings },
     edited: !!res.edited,
+    demo: !!res.demo,
     summary,
   };
 }
@@ -41,22 +42,25 @@ export function validateRecord(r) {
   if (!['high', 'medium', 'low'].includes(r.conf)) errors.push('信心不對');
   return errors.length ? { ok: false, errors } : { ok: true, record: r };
 }
-export const summarizeRecord = (r) => ({ test: r.test, value: r.headline?.value ?? null, unit: r.headline?.unit ?? '', attempts: r.headline?.attempts ?? null, atLeast: !!r.headline?.atLeast, conf: r.conf, edited: !!r.edited });
+export const summarizeRecord = (r) => ({ test: r.test, value: r.headline?.value ?? null, unit: r.headline?.unit ?? '', label: r.headline?.label ?? '', attempts: r.headline?.attempts ?? null, atLeast: !!r.headline?.atLeast, conf: r.conf, edited: !!r.edited, demo: !!r.demo });
 
 /** 紀錄列表的 CSV（Excel 打得開的 UTF-8）。 */
-export const HISTORY_FIELDS = ['日期', '測驗', '結果', '單位', '嘗試次數', '信心', '已手動修改', '設定'];
+export const HISTORY_FIELDS = ['日期', '測驗', '結果', '單位', '結果的意思', '嘗試次數', '信心', '已手動修改', '設定'];
 export function historyCsv(records) {
   const rows = records.map(r => ({
     日期: r.at, 測驗: TEST_NAME[r.test] || r.test,
     結果: r.headline ? (r.headline.atLeast ? `≥${r.headline.value}` : r.headline.value) : '',
-    單位: r.headline?.unit || '', 嘗試次數: r.headline?.attempts ?? '', 信心: CONF_TEXT[r.conf] || r.conf, 已手動修改: r.edited ? '是' : '否',
+    單位: r.headline?.unit || '', 結果的意思: r.headline?.label || '', 嘗試次數: r.headline?.attempts ?? '', 信心: CONF_TEXT[r.conf] || r.conf, 已手動修改: r.edited ? '是' : '否',
     設定: Object.entries(r.settings || {}).map(([k, v]) => `${k}=${v}`).join('; '),
   }));
   return toCsv(HISTORY_FIELDS, rows);
 }
 
-/** 一次分析的 CSV：每一下（或每一次嘗試）一列。 */
-export function resultCsv(res) {
+/**
+ * 一次分析的 CSV：每一下（或每一次嘗試）一列。
+ * numbersOnly（上線分級為「只給數字」）：不輸出判定、無效原因與跟有效性有關的數值（例如下巴與槓的距離）。
+ */
+export function resultCsv(res, { numbersOnly = false } = {}) {
   if (res.test === 'tug') {
     const fields = ['段落', '開始（秒）', '結束（秒）', '長度（秒）'];
     const rows = (res.phases || []).map(p => ({ 段落: p.name, '開始（秒）': p.t0.toFixed(2), '結束（秒）': p.t1.toFixed(2), '長度（秒）': (p.t1 - p.t0).toFixed(2) }));
@@ -66,6 +70,14 @@ export function resultCsv(res) {
   if (res.test === 'sls') {
     const fields = ['序號', '腳', '開始（秒）', '結束（秒）', '站立（秒）', '結束原因', '晃動（%）', '最長', '已手動修改'];
     const rows = (res.attempts || []).filter(a => !a.deleted).map((a, i) => ({ 序號: i + 1, 腳: a.side === 'L' ? '左' : '右', '開始（秒）': a.tStart.toFixed(2), '結束（秒）': a.tStop.toFixed(2), '站立（秒）': a.hold.toFixed(2), 結束原因: STOP_TEXT[a.stopReason] || a.stopReason, '晃動（%）': a.sway ?? '', 最長: a.best ? '是' : '', 已手動修改: a.edited ? '是' : '' }));
+    return toCsv(fields, rows);
+  }
+  if (numbersOnly) {
+    const fields = ['序號', '時間（秒）', '在計時內', '關鍵數值', '已手動修改'];
+    const rows = (res.reps || []).filter(r => !r.deleted).map(r => ({
+      序號: r.index, '時間（秒）': (r.tPeak ?? r.tStart).toFixed(2), 在計時內: r.inWindow === false ? '否' : '是',
+      關鍵數值: keyValuesText(res.test, r, { numbersOnly: true }), 已手動修改: r.edited ? (r.added ? '手動新增' : '是') : '',
+    }));
     return toCsv(fields, rows);
   }
   const fields = ['序號', '時間（秒）', '判定', '無效原因', '在計時內', '關鍵數值', '已手動修改'];
@@ -80,9 +92,15 @@ export function resultCsv(res) {
   return toCsv(fields, rows);
 }
 
-/** 每一下的關鍵數值（白話）。 */
-export function keyValuesText(test, r) {
+/** 每一下的關鍵數值（白話）。numbersOnly：不給跟有效性判定有關的數值（下巴與槓的距離、身體線）。 */
+export function keyValuesText(test, r, { numbersOnly = false } = {}) {
   const v = r.values || {};
+  if (numbersOnly) {
+    if (test === 'pushup') return isNum(v.bottom) ? `最低點手肘 ${v.bottom}°` : '';
+    if (test === 'pullup') return isNum(v.elbowTop) ? `最高點手肘 ${v.elbowTop}°` : '';
+    if (test === 'sts30') return isNum(v.uPeak) ? `站到 ${(v.uPeak * 100).toFixed(0)}%` : '';
+    return '';
+  }
   if (test === 'sts30') return [isNum(v.uPeak) ? `站到 ${(v.uPeak * 100).toFixed(0)}%` : null, isNum(v.knee) ? `膝 ${v.knee}°` : null, isNum(v.hip) ? `髖 ${v.hip}°` : null].filter(Boolean).join('，');
   if (test === 'pushup') return [isNum(v.bottom) ? `最低點手肘 ${v.bottom}°` : null, isNum(v.top) ? `撐直 ${v.top}°` : null, isNum(v.sagMax) && Math.abs(v.sagMax) > 0.05 ? `髖偏移 ${(v.sagMax * 100).toFixed(0)}%` : null].filter(Boolean).join('，');
   if (test === 'pullup') return [isNum(v.chinRel) ? (v.chinRel <= 0 ? `下巴高過槓 ${(-v.chinRel * 100).toFixed(0)}% 身高` : `下巴低於槓 ${(v.chinRel * 100).toFixed(0)}% 身高`) : null, isNum(v.elbowTop) ? `最高點手肘 ${v.elbowTop}°` : null].filter(Boolean).join('，');
@@ -91,7 +109,7 @@ export function keyValuesText(test, r) {
 
 /** 複製用的摘要文字。 */
 export function summaryText(res, { date = new Date() } = {}) {
-  const lines = [`${TEST_NAME[res.test]}（動析 Motion Lab，${date.toLocaleDateString('zh-TW')}）`];
+  const lines = [`${TEST_NAME[res.test]}${res.demo ? '（模擬資料，不是真的測驗）' : ''}（動析 Motion Lab，${date.toLocaleDateString('zh-TW')}）`];
   const hl = res.headline;
   if (!hl) lines.push(res.refused ? `沒有成績：${res.refused.text}` : '沒有成績。');
   else {
@@ -102,6 +120,7 @@ export function summaryText(res, { date = new Date() } = {}) {
   if (res.test === 'tug' && res.walk && !res.walk.noMarkers && res.walk.verified) lines.push(`步行速度：去程 ${res.walk.speedOut} m/s、回程 ${res.walk.speedBack} m/s${res.walk.reached === false ? `；最遠約 ${res.walk.toeMaxM} m，沒有到標記` : ''}`);
   if (res.test === 'tug' && res.walk?.noMarkers) lines.push('距離未驗證（沒有點標記）');
   if (res.test === 'sls' && res.summary) lines.push(`結束原因：${STOP_TEXT[res.summary.stopReason] || res.summary.stopReason}；共 ${res.summary.attempts} 次嘗試`);
-  lines.push('只是量到的數字，不是醫療判讀；常模因族群與測驗手冊而異，請對照你使用的手冊。');
+  if (res.headline?.attemptsOnly) lines.push('這是「嘗試次數」（每一下有沒有做到位沒有判定），不是測驗成績，不要拿去和常模表比較；只是量到的數字，不是醫療判讀。');
+  else lines.push('只是量到的數字，不是醫療判讀；常模因族群與測驗手冊而異，請對照你使用的手冊。');
   return lines.join('\n');
 }

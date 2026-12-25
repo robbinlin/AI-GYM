@@ -2,7 +2,7 @@
 
 運動工程師不改共用檔案；下面是需要平台工程師（或整合者）處理的事，附上確切的修改。
 
-## 1. `tools/e2e_platform.cjs`：看得到的運動與規劃中的運動不要寫死
+## 1. `tools/e2e_platform.cjs`：看得到的運動與規劃中的運動不要寫死（已由平台套用）
 
 **現象**：體能檢測的 manifest 改成 `status: 'beta'` 之後，`node tools/e2e_platform.cjs` 有 10 項失敗（400×860 與 1280×900 各 5 項），全部來自寫死的清單：
 
@@ -42,7 +42,7 @@
 
 群組順序的檢查（`p.groups.join() === 'strength,racket,team'`）目前不受影響，因為體能檢測也在 `strength`。
 
-## 1b. `tests/unit/platform-registry.test.mjs`：同樣寫死了規劃中的清單（**必須先改，體能檢測才能改成 beta**）
+## 1b. `tests/unit/platform-registry.test.mjs`：同樣寫死了規劃中的清單（已由平台套用；manifest 已是 beta）
 
 體能檢測已經可以端到端使用，但 manifest 一改成 `status: 'beta'`，`npm test` 就有 1 項失敗（第 28 行的測試斷言 `fitness` 是 `planned`）。共通規則要求 `npm test` 0 失敗，所以工作樹裡的 manifest 暫時維持 `planned`；e2e 是在暫存資料夾的複本（manifest 改成 `beta`）上跑的。
 
@@ -67,3 +67,7 @@
 ## 3. （資訊）MediaPipe 從背後拍時，臉的關節點可見度仍接近 1
 
 用「臉的可見度」判斷背面拍不可行（公開影片實測，見 `docs/fitness/TEST_REPORT.md`）。體能檢測改用「鼻子的 z 比兩肩遠」。其他需要分辨正面／背面的運動可以參考。
+
+## 4. （建議）共用的 `csvCell` 沒有擋試算表公式
+
+`js/sports/badminton/export.js` 的 `csvCell`（平台共用）沒有處理以 `=`、`+`、`-`、`@` 開頭的儲存格；用 Excel 打開時這些儲存格會被當成公式。體能檢測目前的儲存格不會以使用者輸入的文字開頭（數字、固定的字、設定欄以 `slow=` 開頭），所以現在沒有可利用的路徑；但只要將來有一欄是使用者打的字（例如備註），就需要在共用的 `csvCell` 前面加一個 `'`。（第一輪審查小問題 19。）
