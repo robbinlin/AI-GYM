@@ -85,12 +85,13 @@ async function run(W, H) {
     check(`${tag} 按「更換運動」展開（aria-expanded=true）`, q.open === 'true' && q.expanded === 'true' && q.visible.length === VISIBLE.length);
     await page.screenshot({ path: path.join(OUT, `picker_expanded_${W}.png`) });
     // 鍵盤：Tab 到按鈕、Enter 選擇
+    const nextId = await R(() => { const bs = [...document.querySelectorAll('[data-sport-btn]')]; const i = bs.findIndex(x => x.dataset.sportBtn === 'lift'); return bs[i + 1]?.dataset.sportBtn; });
     await page.focus('[data-sport-btn="lift"]');
     await page.keyboard.press('Tab');
     const focused = await R(() => document.activeElement?.dataset?.sportBtn);
     await page.keyboard.press('Enter');
     await page.waitForTimeout(150);
-    check(`${tag} 鍵盤：Tab 依序到下一個運動、Enter 選擇`, focused === 'tennis' && (await R(() => window.__motionlab.state.sport)) === 'tennis', String(focused));
+    check(`${tag} 鍵盤：Tab 依序到下一個運動、Enter 選擇`, !!nextId && focused === nextId && (await R(() => window.__motionlab.state.sport)) === nextId, `${focused} / ${nextId}`);
     await page.screenshot({ path: path.join(OUT, `picker_collapsed_${W}.png`) });
   } else await page.screenshot({ path: path.join(OUT, `picker_desktop_${W}.png`) });
 
