@@ -9,7 +9,10 @@ const os = require('os');
 const OUT = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-platform-'));
 const URL0 = (process.env.URL || 'http://localhost:8765/index.html').replace(/[?#].*$/, '');
 const VIEWPORTS = (process.env.VIEWPORTS || '400x860,1280x900').split(',').map(s => s.split('x').map(Number));
-const VISIBLE = ['lift', 'tennis', 'badminton', 'volleyball'];
+// 看得到的與規劃中的運動都從登記表讀：運動上線時只改自己的 manifest，不必改這支測試。
+// 「新運動走的路」用騰空動作當樁（可行性最低、最可能一直是規劃中）；它若上線，改用另一個規劃中的運動。
+let VISIBLE = null, PLANNED = null;
+const STUB = 'aerial';
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0;
 const log = (s) => console.log(s);
@@ -50,9 +53,14 @@ async function run(W, H) {
   await R(() => localStorage.clear());
   await page.goto(URL0);
   await page.waitForFunction(() => window.__motionlab?.state?.sport);
+  if (!VISIBLE) {
+    const r = await R(async () => { const m = await import('./js/app/platform/registry.js'); return { visible: m.visibleSports().map(s => s.id), planned: m.SPORTS.filter(s => s.status === 'planned').map(s => s.id) }; });
+    VISIBLE = r.visible; PLANNED = r.planned;
+    if (!PLANNED.includes(STUB)) throw new Error(`樁運動 ${STUB} 已不是規劃中，請換一個`);
+  }
   let p = await pickerInfo();
   check(`${tag} 第一次來：選擇器展開、預設重量訓練`, p.open === 'true' && p.sport === 'lift' && p.pressed.join() === 'lift', JSON.stringify({ open: p.open, sport: p.sport, pressed: p.pressed }));
-  check(`${tag} 選擇器只有看得到的四個運動（規劃中的不出現）`, p.ids.slice().sort().join() === VISIBLE.slice().sort().join(), p.ids.join());
+  check(`${tag} 選擇器只有看得到的運動（規劃中的不出現）`, p.ids.slice().sort().join() === VISIBLE.slice().sort().join(), p.ids.join());
   check(`${tag} 每個運動都看得到、按鈕 ≥ 44 px、字沒有被截斷`, VISIBLE.every(id => p.visible.includes(id)) && p.minH >= 44 && p.clipped.length === 0, JSON.stringify({ visible: p.visible, minH: p.minH, clipped: p.clipped }));
   check(`${tag} 群組依序、沒有運動的群組不顯示；面板是 role=group、aria-label=選擇運動`, p.groups.join() === 'strength,racket,team' && p.role === 'group' && p.label === '選擇運動', p.groups.join());
   check(`${tag} 首頁沒有水平捲動`, (await overflow()) <= 0);
@@ -97,7 +105,7 @@ async function run(W, H) {
   await page.waitForFunction(() => window.__motionlab?.state?.sport);
   check(`${tag} ?sport=SQUAT（舊別名）→ 重量訓練`, (await R(() => window.__motionlab.state.sport)) === 'lift');
   await R(() => localStorage.setItem('motionlab.sport', 'badminton'));
-  for (const q of ['nope', 'rowing', 'table-tennis', '%3Cscript%3E']) {
+  for (const q of ['nope', ...PLANNED.slice(0, 2), '%3Cscript%3E']) {
     errors.length = 0;
     await page.goto(`${URL0}?sport=${q}`);
     await page.waitForFunction(() => window.__motionlab?.state?.sport);
@@ -105,12 +113,12 @@ async function run(W, H) {
   }
   // 規劃中的運動：不出現、不載入（沒有請求它的任何檔案）
   requests.length = 0;
-  await page.goto(`${URL0}?sport=rowing`);
+  await page.goto(`${URL0}?sport=aerial`);
   await page.waitForTimeout(800);
-  const planned = ['fitness', 'rowing', 'sprint', 'baseball', 'basketball', 'golf', 'table-tennis', 'soft-tennis', 'pickleball', 'beach-volleyball', 'taekwondo', 'archery', 'soccer', 'swimming', 'aerial'];
+  const planned = PLANNED;
   const leaked = requests.filter(u => planned.some(id => u.includes(`/${id}-main.js`) || u.includes(`/css/${id}.css`)));
   check(`${tag} 規劃中的運動：選擇器裡沒有、入口與樣式都沒有被載入`, leaked.length === 0 && !(await R((ids) => ids.some(id => document.querySelector(`[data-sport-btn="${id}"]`)), planned)), leaked.join(' | '));
-  const viaApi = await R(async () => { try { await window.__motionlab.loadSport('rowing'); return 'loaded'; } catch (e) { return 'refused'; } });
+  const viaApi = await R(async () => { try { await window.__motionlab.loadSport('aerial'); return 'loaded'; } catch (e) { return 'refused'; } });
   check(`${tag} loadSport(規劃中) 被拒絕`, viaApi === 'refused');
   check(`${tag} 頁面沒有對外的請求（字型以外）`, requests.every(u => u.startsWith(new URL(URL0).origin) || /fonts\.(googleapis|gstatic)\.com/.test(u) || u.startsWith('data:') || u.startsWith('blob:')), requests.filter(u => !u.startsWith(new URL(URL0).origin) && !/fonts\.(googleapis|gstatic)\.com/.test(u)).join(' | '));
 
@@ -164,65 +172,65 @@ async function run(W, H) {
   check(`${tag} 15 個運動：${desktop ? '群組並排、每列最多 6 顆、高度 ≤ 420 px' : '每列 3 顆、高度 ≤ 600 px'}`, desktop ? fake.cols <= 6 && fake.cols >= 5 && fake.height <= 420 : fake.cols === 3 && fake.height <= 600, `${fake.cols} 欄、${fake.height.toFixed(0)} px`);
   await R(() => document.querySelector('#fake-picker').remove());
 
-  // ---------- 新運動走的路（用 page.route 把樁運動 rowing 暫時改成 beta；不改任何程式檔） ----------
+  // ---------- 新運動走的路（用 page.route 把樁運動 aerial 暫時改成 beta；不改任何程式檔） ----------
   {
     const p2 = await ctx.newPage();
     const errs2 = [], reqs2 = [];
     p2.on('pageerror', e => errs2.push(e.message));
     p2.on('request', r => reqs2.push(r.url()));
-    await p2.route('**/js/sports/rowing/manifest.js', async (route) => {
+    await p2.route('**/js/sports/aerial/manifest.js', async (route) => {
       const res = await route.fetch();
       route.fulfill({ response: res, body: (await res.text()).replace("status: 'planned'", "status: 'beta'") });
     });
     let mode = 'stub';
-    await p2.route('**/js/app/rowing-main.js', async (route) => {
+    await p2.route('**/js/app/aerial-main.js', async (route) => {
       if (mode === 'fail') return route.fulfill({ status: 404, body: 'nope' });
       if (mode === 'stub') return route.continue();
       // 測試用的入口：登記一個畫面、首頁畫一個區塊
       route.fulfill({ contentType: 'text/javascript', body: `export function createSport(ctx) {
         const st = { homes: 0, left: 0, file: null };
-        const sec = document.createElement('section'); const h2 = document.createElement('h2'); h2.textContent = '划船機結果'; sec.append(h2);
-        ctx.registerView('rowing-result', sec);
+        const sec = document.createElement('section'); const h2 = document.createElement('h2'); h2.textContent = '騰空動作結果'; sec.append(h2);
+        ctx.registerView('aerial-result', sec);
         return { state: st,
-          renderHome(host, reason) { st.homes++; const d = document.createElement('div'); d.className = 'card rowing-home'; d.textContent = '划船機首頁 ' + reason; host.append(d); },
-          startFromFile(f) { st.file = f.name; ctx.show('rowing-result'); },
-          startDemo() { ctx.show('rowing-result'); },
+          renderHome(host, reason) { st.homes++; const d = document.createElement('div'); d.className = 'card aerial-home'; d.textContent = '騰空動作首頁 ' + reason; host.append(d); },
+          startFromFile(f) { st.file = f.name; ctx.show('aerial-result'); },
+          startDemo() { ctx.show('aerial-result'); },
           onLeave() { st.left++; } };
       }` });
     });
     await p2.goto(`${URL0}?sport=lift`);
     await p2.waitForFunction(() => window.__motionlab?.state?.sport);
-    const b = p2.locator('[data-sport-btn="rowing"]');
-    const shown = await p2.evaluate(() => { const b = document.querySelector('[data-sport-btn="rowing"]'); return b ? { beta: !!b.querySelector('.sp-beta'), group: b.closest('.sp-group').dataset.group } : null; });
-    const cssBefore = reqs2.some(u => u.endsWith('/css/rowing.css')) || reqs2.some(u => u.endsWith('/rowing-main.js'));
-    check(`${tag} beta 的運動：出現在選擇器的「田徑與耐力」、有「測試中」；還沒切過去就不載入它的檔案`, shown && shown.beta && shown.group === 'track' && !cssBefore, JSON.stringify(shown));
+    const b = p2.locator('[data-sport-btn="aerial"]');
+    const shown = await p2.evaluate(() => { const b = document.querySelector('[data-sport-btn="aerial"]'); return b ? { beta: !!b.querySelector('.sp-beta'), group: b.closest('.sp-group').dataset.group } : null; });
+    const cssBefore = reqs2.some(u => u.endsWith('/css/aerial.css')) || reqs2.some(u => u.endsWith('/aerial-main.js'));
+    check(`${tag} beta 的運動：出現在選擇器的「其他」、有「測試中」；還沒切過去就不載入它的檔案`, shown && shown.beta && shown.group === 'other' && !cssBefore, JSON.stringify(shown));
     if (!(await b.isVisible())) await p2.click('#sport-picker-toggle');
     await b.click();
     await p2.waitForFunction(() => !document.querySelector('#home-error').hidden, null, { timeout: 10000 });
-    const stub = await p2.evaluate(() => ({ err: document.querySelector('#home-error').textContent, css: !!document.querySelector('link[data-sport-css="rowing"]'), host: document.querySelector('#sport-home').dataset.sport, model: !document.querySelector('#model-box').hidden || window.__motionlab.state.poseReady }));
-    check(`${tag} 樁檔：切過去才載入樣式（link data-sport-css）與入口，首頁說「還在開發中」`, stub.err === '划船機還在開發中。' && stub.css && stub.host === 'rowing' && reqs2.some(u => u.endsWith('/css/rowing.css')) && reqs2.some(u => u.endsWith('/rowing-main.js')), JSON.stringify(stub));
+    const stub = await p2.evaluate(() => ({ err: document.querySelector('#home-error').textContent, css: !!document.querySelector('link[data-sport-css="aerial"]'), host: document.querySelector('#sport-home').dataset.sport, model: !document.querySelector('#model-box').hidden || window.__motionlab.state.poseReady }));
+    check(`${tag} 樁檔：切過去才載入樣式（link data-sport-css）與入口，首頁說「還在開發中」`, stub.err === '騰空動作還在開發中。' && stub.css && stub.host === 'aerial' && reqs2.some(u => u.endsWith('/css/aerial.css')) && reqs2.some(u => u.endsWith('/aerial-main.js')), JSON.stringify(stub));
     await p2.evaluate(() => window.__motionlab.setSport('lift'));
     check(`${tag} 切回重量訓練：訊息清掉`, await p2.evaluate(() => document.querySelector('#home-error').hidden));
     // 入口載入失敗：統一的訊息
     mode = 'fail';
     await p2.goto(`${URL0}?sport=lift`);
     await p2.waitForFunction(() => window.__motionlab?.state?.sport);
-    await p2.evaluate(() => window.__motionlab.setSport('rowing'));
+    await p2.evaluate(() => window.__motionlab.setSport('aerial'));
     await p2.waitForFunction(() => !document.querySelector('#home-error').hidden, null, { timeout: 10000 });
-    check(`${tag} 入口載入失敗：「划船機模組載入失敗，請重新整理頁面再試一次。」`, (await p2.evaluate(() => document.querySelector('#home-error').textContent)) === '划船機模組載入失敗，請重新整理頁面再試一次。');
+    check(`${tag} 入口載入失敗：「騰空動作模組載入失敗，請重新整理頁面再試一次。」`, (await p2.evaluate(() => document.querySelector('#home-error').textContent)) === '騰空動作模組載入失敗，請重新整理頁面再試一次。');
     // 測試用入口：registerView、renderHome(host)、startDemo → 自己的畫面、回首頁時 onLeave＋renderHome('home')
     mode = 'custom';
-    await p2.goto(`${URL0}?sport=rowing`);
-    await p2.waitForFunction(() => window.__motionlab?.state?.rowing);
-    const v1 = await p2.evaluate(() => ({ sport: window.__motionlab.state.sport, home: document.querySelector('#sport-home').textContent, view: !!document.querySelector('main > #view-rowing-result.view[hidden]'), file: !document.querySelector('label[for="file-input"]').hidden }));
-    check(`${tag} 新運動：?sport= 深連結、首頁區塊畫在 #sport-home、畫面登記成 view-rowing-result`, v1.sport === 'rowing' && v1.home === '划船機首頁 switch' && v1.view && v1.file, JSON.stringify(v1));
+    await p2.goto(`${URL0}?sport=aerial`);
+    await p2.waitForFunction(() => window.__motionlab?.state?.aerial);
+    const v1 = await p2.evaluate(() => ({ sport: window.__motionlab.state.sport, home: document.querySelector('#sport-home').textContent, view: !!document.querySelector('main > #view-aerial-result.view[hidden]'), file: !document.querySelector('label[for="file-input"]').hidden }));
+    check(`${tag} 新運動：?sport= 深連結、首頁區塊畫在 #sport-home、畫面登記成 view-aerial-result`, v1.sport === 'aerial' && v1.home === '騰空動作首頁 switch' && v1.view && v1.file, JSON.stringify(v1));
     await p2.click('#btn-demo');
-    const v2 = await p2.evaluate(() => ({ shown: !document.querySelector('#view-rowing-result').hidden, home: document.querySelector('#view-home').hidden, back: !document.querySelector('#btn-home').hidden }));
+    const v2 = await p2.evaluate(() => ({ shown: !document.querySelector('#view-aerial-result').hidden, home: document.querySelector('#view-home').hidden, back: !document.querySelector('#btn-home').hidden }));
     await p2.click('#btn-home');
-    const v3 = await p2.evaluate(() => ({ st: window.__motionlab.state.rowing, home: document.querySelector('#sport-home').textContent }));
+    const v3 = await p2.evaluate(() => ({ st: window.__motionlab.state.aerial, home: document.querySelector('#sport-home').textContent }));
     check(`${tag} 新運動：示範切到自己的畫面；回首頁時呼叫 onLeave 與 renderHome('home')`, v2.shown && v2.home && v2.back && v3.st.left >= 2 && v3.st.homes === 2 && /home$/.test(v3.home), JSON.stringify({ v2, v3 }));
     await p2.setInputFiles('#file-input', { name: 'row.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') });
-    check(`${tag} 新運動：共用的選檔按鈕交給 startFromFile`, (await p2.evaluate(() => window.__motionlab.state.rowing.file)) === 'row.mp4');
+    check(`${tag} 新運動：共用的選檔按鈕交給 startFromFile`, (await p2.evaluate(() => window.__motionlab.state.aerial.file)) === 'row.mp4');
     check(`${tag} 新運動的流程沒有頁面錯誤`, errs2.length === 0, errs2.join(' | '));
     await p2.close();
   }
