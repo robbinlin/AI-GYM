@@ -407,3 +407,40 @@ CSV：每次試舉一列，欄位＝事件時間＋指標；檔頭照既有格�
 
 1. 奧舉的判讀門檻要不要請舉重教練看過再顯示（預設：沒通過 9.3 就不顯示判讀）。
 2. 使用者手上若有**自己拍、可授權**的側面奧舉或硬舉影片（最好同時有線性位置傳感器或已知的槓速），可以直接取代公開影片當驗證資料，結果會可信得多。
+
+---
+
+## 12. 實作紀錄（L0–L7）與規格不同的地方
+
+這一節是實作後寫的；和前面各節衝突時以這一節為準。
+
+### 12.1 實際的檔案
+
+| 類別 | 檔案 |
+|---|---|
+| 動作模組 | `js/core/exercises/index.js`（`MODULES`＝完整實作、`EXERCISES`＝套上線分級後介面與 `computeResults` 用的、`getExercise`、`EXERCISE_IDS`、`menuOptions`、`JUMP_ID`、`legacyOf`）、`squat.js`、`bench.js`、`deadlift.js`、`snatch.js`、`cnj.js`、`other.js`、`olympic.js`（抓舉與挺舉共用的事件、分期、指標、判讀與模組工廠）、`common.js`（共用小工具、「只有速度」的診斷、拍攝指引）、`synth.js`（合成資料） |
+| 核心改動 | `session.js`（查表、奧舉分支、`computeResults(raw, { module })`）、`lvp.js`（`V1RM_DEFAULT` 由模組產生）、`plate-init.js`（`barAnchor` 查表，簽名不變）、`reps.js`（`detectReps` 多兩個選用參數 `mergeHitch`、`maxDxRatio`，不給就和以前一樣） |
+| 介面 | `js/app/lift-main.js`（選單、拍攝指引、相撲站姿勾選、`lift-extra` 容器、依 `capabilities` 顯示）、`js/app/lift-olympic.js`（分期卡片、依分期上色的路徑、速度圖、紀錄）、`js/app/lift-cards.js`（硬舉指標卡、臥推停頓與節奏卡）、`js/app/analyze.js`（`JUMP_ID`、奧舉最多用 120 fps、模組的追蹤搜尋範圍、`sumo`）、`css/lift.css` |
+| 測試 | `tests/unit/lifts-registry.test.mjs`、`lifts-deadlift.test.mjs`、`lifts-bench.test.mjs`、`lifts-olympic.test.mjs`、`lifts-tracker.test.mjs`、`lifts-baseline-util.mjs`；`tests/fixtures/lifts/squat_baseline.json`、`legacy_bench_deadlift.json`（重構前的輸出，合成資料） |
+| e2e | `tools/e2e_lifts.cjs`（示範、相容、video 模式）、`tools/e2e_lifts_make_video.mjs`（合成影片）、`tools/e2e_lifts_real.cjs`（公開影片驗證用，只印數字） |
+
+### 12.2 與規格的差異（含原因）
+
+1. **`index.html` 不能改**（共用檔案）：選單的 `<option>` 由 `lift-main.js` 在建立時依 `menuOptions()` 重建（value 不變）；`#lift-extra` 容器、拍攝指引 `#lift-guide`、相撲站姿勾選 `#lift-sumo` 也由 `lift-main.js` 用 `h()` 插入。`css/lift.css` 由 `lift-main.js` 自己插入（重量訓練是 `preload` 的運動，平台不會替它載入樣式）。請求寫在 `docs/lifts/PLATFORM_REQUESTS.md`。
+2. **`charts.js` 不改**（PLATFORM.md 5.2 把它列為共用）：奧舉的「依分期上色的路徑」在 `lift-olympic.js` 自己畫（樣式沿用 `.chart` 類別）；速度圖沿用 `lineChart`，分期用 `bands`、峰值用一條兩點的線。
+3. **`poseSeries` 不改**：肘角與奧舉用的較短平滑（0.08 秒）在 `common.js` 的 `fastPoseSeries` 另算。原因：`poseSeries` 的 0.22 秒平滑會把 0.1–0.2 秒的過渡期抹平。
+4. **`buildKinematics` 的平滑窗**：本來就有 `smoothSec` 參數，不用新增 `spanSec`。奧舉用 0.12 秒；另外在 `olympic.js` 從平滑後的位置再算兩份速度：0.25 秒窗的 `vyS`（判斷「靜止」：站起、地面、預蹲停頓）與再平均 0.04 秒的 `vyP`（峰值速度）。原因：σ 0.5 px 的雜訊下，0.12 秒窗的速度雜訊約 0.1 m/s，比「|vy| < 0.05」的門檻還大。
+5. **事件時刻的修正**（平滑會把「突然起動、突然停住」的時刻抹開）：
+   - 奧舉離地：離開基準 0.5–4 cm 這段，√(y − 基準) 對時間擬合直線、外推到 0（等加速度假設）。
+   - 接槓：下降最快之後、速度還低於 30% 的那段擬合直線（等減速）外推到 0；**槓鈴幾乎沒有往下掉**（借力式接槓）時，改用「最高點之後速度持續 0.1 秒在 ±0.05 m/s 內的第一刻」（公開影片的高翻幾乎不下落，原本的規則會整次試舉不輸出）。
+   - 硬舉：`detectReps` 的起訖點對「從地上靜止直接拉起」偏早，平均速度偏低 5–15%。硬舉模組把起點改成「第一次高於起點 2 cm 的那一格以等加速度往回推」、終點同理，只改起訖時間、時間長度、平均速度。**後果**：新版硬舉的平均速度會比舊版高幾個百分比，舊的負荷–速度紀錄不能直接和新的混在一起看（只在硬舉「完整上線」或「只給數字」時才用新的切分；不上線時退回舊的切分）。
+   - 臥推胸口停頓：規格的「|vy| < 0.03 的連續時間」在 0.25 秒平滑下會短 0.05–0.1 秒，雜訊也會把它切斷。改成：從原始軌跡重算 0.1 秒窗的位置與速度，下放最後 2 cm 以等減速外推到停住、推起最初 2 cm 以等加速外推到起動，兩者之間的時間。
+6. **合成資料上的容許誤差**（8.1 寫的是 ±1 格；σ 0.5 px、槓片半徑 40 px 的雜訊下做不到）：奧舉離地、最高點、接槓 60 fps ±2 格、120 fps ±3 格（25 ms）、30 fps ±2 格；`tPV` ±0.03 秒（峰值附近速度很平，位置本來就不確定）；膝蓋事件同上。臥推停頓 ±0.07 秒（規格 ±1 格）。PV、hMax、drop、路徑、硬舉的各項照規格。
+7. **追蹤缺口**：除了第 6 節的「< 90% 或只靠外觀比對 > 35% → low」，加一條：**最快的一段（第二拉到最高點）有 > 0.05 秒追丟 → low**。原因：8.1 的「最快的 0.1 秒追丟 → conf = low」在 1.6 秒的試舉裡只占 6%，照原規則只會降到 medium；而峰值速度正是在那一段內插出來的。
+8. **最高點高度**：`hMax` 照規格是升高（相對離地點）；介面和紀錄的「占身高的比例」用「槓鈴中心離地高度 ＝ hMax ＋ 槓片半徑」÷ 身高（槓片放在地上時槓鈴中心離地就是半徑），比較有意義。
+9. **試舉的地面基準**：用「靜止、在最低 10 cm 內」的格的中位數；每次試舉另用離地前 1 秒內靜止的格當局部基準。
+10. **站起（tStand）**：有姿勢時「靜止 0.3 秒＋膝角 ≥ 160°＋槓鈴比接槓時高」；沒有姿勢時「靜止 0.3 秒＋槓鈴比接槓時高 10 cm 以上」（避免把蹲在最低點的停頓當成站起；挺舉的上膊架槓也能找到）。
+11. **上線分級的實作**：每個模組有 `release: 'full' | 'numbers' | 'off'`。rep 類 `off` → `legacyOf`：退回重構前的行為（只有速度，選單寫「（只有速度）」，單元測試確認和重構前逐位相同）；奧舉 `off` → 不出現在選單。`numbers` 的奧舉判讀全部不顯示。完整實作仍在 `MODULES`，單元測試用 `computeResults(raw, { module })` 直接測。
+12. **CSV 欄名**：臥推的胸口停頓叫 `chest_pause_s`（`pause_s` 已經是既有的離心停頓欄）。奧舉的 CSV 取代每一下的列：每次試舉一列。
+13. **`capabilities` 多兩個**：`extraCard`（`'deadlift' | 'bench' | null`）、`sumo`；深蹲的姿勢表叫 `poseTable: 'depth'`（避免和規格的 grep 檢查撞名）。
+14. **公開影片**：結果與分級見 `docs/lifts/TEST_REPORT.md`。

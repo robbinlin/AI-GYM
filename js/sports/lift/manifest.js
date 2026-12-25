@@ -13,7 +13,7 @@ export default {
     backLabel: '分析另一支影片',
   },
   uses: { pose: true, personDetector: false, points: false, audio: false, viewer3d: true, camera: true, history: true, share: false },
-  css: null,
+  css: 'css/lift.css',
   // 啟動時就建立（不等切換）：重量訓練的設定表單也是「姿勢模型」卡片讀模型選項的地方，而且是預設的運動。
   preload: true,
   load: () => import('../../app/lift-main.js'),

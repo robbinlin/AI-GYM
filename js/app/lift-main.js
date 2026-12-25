@@ -9,6 +9,7 @@ import { lineChart, barChart, pathChart, scatterFit } from './charts.js';
 import { createPlayer } from './player.js';
 import { loadSettings, saveSettings, loadHistory, addHistory, removeHistory, isPersistent } from './store.js';
 import { modelStatus } from './model-store.js';
+import { getExercise, menuOptions, JUMP_ID } from '../core/exercises/index.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -20,7 +21,14 @@ const h = (tag, attrs = {}, ...kids) => {
   return e;
 };
 const fx = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d).replace('-', '−') : '–');
-const EX_NAME = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
+
+const DEMO_TEXT = {
+  squat: '用一個簡化的人體模型產生 5 下背蹲舉（100 kg），後兩下刻意加入「臀部先抬、槓鈴前飄」和疲勞。數據走的是和真實影片相同的計算流程，用來示範結果畫面。',
+  deadlift: '用一個簡化的人體模型產生 5 下硬舉（140 kg），第 3、4 下刻意加入「髖先起、槓鈴飄離」，最後一下中途停住再拉（在「硬舉的指標」表裡看得到這些數字變大）。數據走的是和真實影片相同的計算流程，用來示範結果畫面。',
+  bench: '用合成的槓鈴軌跡產生 5 下臥推（80 kg，含出槓與回槓），越做越慢、碰胸位置略往腳的方向移。數據走的是和真實影片相同的計算流程，用來示範結果畫面。',
+  snatch: '用合成的槓鈴軌跡與簡化的人體模型產生 1 次抓舉（70 kg，60 fps）：峰值速度 2.0 m/s、S 形路徑、下落 15 cm。數據走的是和真實影片相同的計算流程，用來示範結果畫面。',
+  cnj: '用合成的槓鈴軌跡與簡化的人體模型產生 1 次挺舉（90 kg，60 fps）：上膊之後架槓、預蹲 12 cm 再上挺。數據走的是和真實影片相同的計算流程，用來示範結果畫面。',
+};
 
 export function createSport(ctx) {
 const { show, homeError, setStatus, setProgress, fmtEta, workCanvas } = ctx;
@@ -30,8 +38,34 @@ const views = { result: $('#view-result') };
 // 離開即時模式就關相機；離開錄影畫面就關錄影（重構前寫在 main.js 的 show() 裡）
 window.addEventListener('motionlab:view', (e) => { const name = e.detail; if (name !== 'live') liveView?.stop(); if (name !== 'jumprec') jumpRec?.close(); });
 
-// ---------- 設定 ----------
+// ---------- 動作選單、拍攝指引、樣式（docs/lifts/SPEC.md 2.1） ----------
 const form = $('#settings');
+// 重量訓練是啟動時就建立的運動（manifest.preload），平台不會替它插入樣式檔：自己插一次
+if (!document.querySelector('link[data-sport-css="lift"]')) document.head.append(h('link', { rel: 'stylesheet', href: 'css/lift.css', 'data-sport-css': 'lift' }));
+(function buildExerciseMenu() {
+  const sel = form.elements.exercise;
+  if (!sel) return;
+  // 選項由動作模組產生（value 和舊設定相同）；上線分級為「不上線」的動作不出現
+  sel.textContent = '';
+  for (const o of menuOptions()) sel.append(h('option', { value: o.value, text: o.text }));
+  const field = sel.closest('label');
+  // 拍攝指引（垂直跳另有 #jump-hint）
+  const guide = h('div', { class: 'notice info field-wide lift-guide', id: 'lift-guide', 'aria-live': 'polite' });
+  // 相撲站姿（硬舉）：姿勢診斷不適用
+  const sumo = h('label', { class: 'check field-wide lift-sumo', id: 'lift-sumo', hidden: true }, h('input', { type: 'checkbox', name: 'sumo' }), ' 相撲站姿（側面看不到髖的外展：只給槓鈴速度與路徑，不評姿勢）');
+  field?.after(guide, sumo);
+})();
+function renderGuide(exId) {
+  const box = $('#lift-guide'); if (!box) return;
+  box.textContent = '';
+  if (exId === JUMP_ID) { box.hidden = true; return; }
+  const ex = getExercise(exId);
+  box.hidden = false;
+  box.append(h('b', { text: `${ex.name}怎麼拍` }), h('ul', { class: 'lift-guide-list' }, ex.guide.map(g => h('li', { text: g }))));
+  if (ex.fpsNote) box.append(h('p', { class: 'lift-guide-fps', text: ex.fpsNote }));
+}
+
+// ---------- 設定 ----------
 function readSettings() {
   const f = new FormData(form);
   const num = (k, d) => { const v = parseFloat(f.get(k)); return Number.isFinite(v) ? v : d; };
@@ -42,11 +76,16 @@ function readSettings() {
     heightM: Math.min(2.2, Math.max(1.2, num('heightCm', 170) / 100)),
     slow: num('slow', 1),
     model: f.get('model') || 'full',
+    ...(f.get('exercise') === 'deadlift' && f.get('sumo') ? { sumo: true } : {}),
   };
 }
 (function restoreSettings() {
   const s = loadSettings();
-  for (const [k, v] of Object.entries(s)) { const elx = form.elements[k]; if (elx && v != null && v !== '') elx.value = v; }
+  for (const [k, v] of Object.entries(s)) { const elx = form.elements[k]; if (elx && v != null && v !== '' && elx.type !== 'checkbox') elx.value = v; }
+  if (form.elements.sumo) form.elements.sumo.checked = s.sumo === 'on';
+  // 舊設定裡的動作如果已經不在選單上（例如上線分級改成不上線），退回背蹲舉
+  const sel = form.elements.exercise;
+  if (sel && s.exercise && ![...sel.options].some(o => o.value === s.exercise)) sel.value = 'squat';
   form.addEventListener('change', () => { const f = new FormData(form); const o = {}; for (const [k, v] of f.entries()) if (k !== 'loadKg') o[k] = v; saveSettings(o); });
   form.addEventListener('submit', e => e.preventDefault());
 })();
@@ -56,6 +95,8 @@ function applyExercise() {
   for (const elx of $$('[data-ex-hide]')) elx.hidden = elx.dataset.exHide.split(' ').includes(ex);
   for (const elx of $$('[data-ex-show]')) elx.hidden = !elx.dataset.exShow.split(' ').includes(ex);
   const hint = $('#jump-hint'); if (hint) hint.hidden = ex !== 'cmj';
+  renderGuide(ex);
+  const sumo = $('#lift-sumo'); if (sumo) sumo.hidden = !getExercise(ex).capabilities.sumo || ex === JUMP_ID;
   const rb = $('#btn-jump-rec'); if (rb) rb.hidden = ex !== 'cmj' || ctx.currentSport() !== 'lift';
 }
 form.addEventListener('change', applyExercise);
@@ -109,7 +150,7 @@ function enterAlign(settings) {
   const slider = $('#align-sample');
   slider.max = prep.samples.length - 1;
   const poseOnlyBtn = $('#btn-poseonly');
-  poseOnlyBtn.hidden = settings.exercise !== 'squat' || prep.poseSamples < 3;
+  poseOnlyBtn.hidden = !getExercise(settings.exercise).capabilities.poseOnly || prep.poseSamples < 3;
   let help;
   if (prep.auto) {
     state.sampleIndex = prep.auto.sampleIndex;
@@ -318,10 +359,12 @@ async function startDemo() {
     } catch (e) { console.error(e); show('home'); homeError('垂直跳模組載入失敗，請重新整理頁面再試一次。'); }
     return;
   }
-  const raw = makeDemoRaw();
+  // 示範：目前選的動作的 demo，沒有就用深蹲的
+  const cur = getExercise(readSettings().exercise);
+  const raw = cur.demo && cur.id === readSettings().exercise ? cur.demo() : makeDemoRaw();
   const res = computeResults(raw);
   state.raw = raw; state.res = res;
-  renderResults({ videoUrl: null, settings: { ...readSettings(), exercise: 'squat', loadKg: raw.settings.loadKg } });
+  renderResults({ videoUrl: null, settings: { ...readSettings(), exercise: raw.settings.exercise, loadKg: raw.settings.loadKg } });
 }
 
 // ---------- 即時深蹲回饋 ----------
@@ -393,10 +436,12 @@ function leave() {
 function renderResults({ videoUrl, settings }) {
   const { raw, res } = state;
   show('result');
-  const ex = EX_NAME[res.exercise] || '動作';
+  const exm = getExercise(res.exercise);
+  const ex = exm.name;
+  const olympic = exm.kind === 'olympic';
   // 提醒
   const notices = $('#result-notices'); notices.textContent = '';
-  if (state.demo) notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是模擬資料，不是真人影片' }), '用一個簡化的人體模型產生 5 下背蹲舉（100 kg），後兩下刻意加入「臀部先抬、槓鈴前飄」和疲勞。數據走的是和真實影片相同的計算流程，用來示範結果畫面。'));
+  if (state.demo) notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是模擬資料，不是真人影片' }), DEMO_TEXT[res.exercise] ?? DEMO_TEXT.squat));
   if (raw.source === 'live') {
     const n = raw.live?.reps?.length ?? 0;
     notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是即時模式的紀錄' }), `沒有錄影，回放只有骨架；速度是用肩膀的移動和身高估計的。即時計數 ${n} 下，這裡是整段重新分析的結果${n !== res.reps.length ? `（${res.reps.length} 下，兩邊切分方式不同，可能差一兩下）` : ''}。`));
@@ -409,7 +454,15 @@ function renderResults({ videoUrl, settings }) {
   const sum = res.summary;
   const tile = (k, v, unit, note, cls = '') => tiles.append(h('div', { class: 'tile ' + cls }, h('div', { class: 'k', text: k }), h('div', { class: 'v' }, v, unit ? h('small', { text: unit }) : null), note ? h('div', { class: 'n' }, note) : null));
   const approx = res.scaleSource === 'height' ? '（估計值）' : '';
-  if (sum) {
+  if (olympic) {
+    const L = res.lifts?.[0];
+    tile('試舉', String(res.lifts?.length ?? 0), '次', ex + (settings.loadKg ? ` · ${settings.loadKg} kg` : ''));
+    if (L) {
+      tile('峰值速度' + (res.quality.fps < 50 ? '（可能偏低）' : ''), fx(L.metrics.PV), 'm/s', res.lifts.length > 1 ? '第 1 次試舉' : '第二拉結束時', 'accent');
+      tile('最高點離地', fx(L.metrics.hMaxAbs), 'm', `身高的 ${fx(L.metrics.hMaxPct, 0)}%（槓鈴中心）`);
+      tile('槓鈴下落', fx(L.metrics.dropCm, 0), 'cm', '最高點到接槓');
+    }
+  } else if (sum) {
     tile('次數', String(sum.count), '下', ex + (settings.loadKg ? ` · ${settings.loadKg} kg` : ''));
     tile('最快的一下' + approx, fx(sum.best), 'm/s', `第 ${sum.bestRep} 下的平均速度`, 'accent');
     const loss = Math.max(0, sum.lossFromBestPct);
@@ -418,7 +471,7 @@ function renderResults({ videoUrl, settings }) {
     tile('速度流失', fx(loss, 0), '%', h('span', { class: 'flag ' + tone, text: `${word}：最後一下比最快慢這麼多` }));
     tile('平均行程', fx(sum.meanRom * 100, 0), 'cm', `每下差異 ${fx(sum.romCv, 1)}%`);
     const P = (res.poseReps || []).filter(Boolean);
-    if (P.length && res.exercise === 'squat') {
+    if (P.length && exm.capabilities.poseTable === 'depth') {
       const a = P.reduce((s, p) => s + p.thighAtBottom, 0) / P.length;
       const t2 = a > 12 ? 'bad' : a > 4 ? 'warn' : 'good';
       const w2 = a > 12 ? '高於平行' : a > 4 ? '接近平行' : '平行或更低';
@@ -439,6 +492,7 @@ function renderResults({ videoUrl, settings }) {
   for (const k of ['skeleton', 'angles']) { const lab = $(`#player [data-toggle="${k}"]`)?.closest('label'); if (lab) lab.hidden = !res.hasPose; }
   state.player = createPlayer($('#player'), { raw, res, videoUrl, onTime: onTime });
   const chips = $('#rep-chips'); chips.textContent = '';
+  $('#rep-chips').hidden = olympic;
   res.reps.forEach((r) => {
     chips.append(h('button', { type: 'button', class: 'chip' + (sum.bestRep === r.index ? ' best' : ''), 'data-rep': r.index, title: `第 ${r.index} 下` + (res.repScores?.[r.index - 1]?.grade ? `：${res.repScores[r.index - 1].word}` : ''), onclick: () => state.player.seek(r.ecc ? r.ecc.tStart : r.tStart, true) }, res.repScores?.[r.index - 1]?.grade ? h('span', { class: 'dot g-' + res.repScores[r.index - 1].grade, 'aria-hidden': 'true' }) : null, h('b', { text: '#' + r.index }), fx(r.mv)));
   });
@@ -450,6 +504,7 @@ function renderResults({ videoUrl, settings }) {
   renderTable(res);
   renderLvp(res, settings);
   renderInfo(raw, res, settings);
+  renderExtra(res, settings);
   // CSV
   const csv = repsToCsv(res, { loadKg: settings.loadKg || '' });
   $('#csv-text').value = csv; $('#csv-text').hidden = true;
@@ -507,6 +562,7 @@ function renderResults({ videoUrl, settings }) {
 let lastRep = -1;
 function onTime(t) {
   state.charts.vel?.setCursor(t);
+  state.oly?.setTime(t);
   state.charts.angles?.setCursor(t);
   state.viewer?.setTime(t);
   const res = state.res; if (!res) return;
@@ -531,19 +587,30 @@ function renderDiag(res) {
       h('dt', { text: '怎麼改' }), h('dd', { text: i.fix }),
       i.drills?.length ? h('dt', { text: '練習' }) : null,
       i.drills?.length ? h('dd', {}, h('ul', {}, i.drills.map(x => h('li', { text: x })))) : null));
-  $('#diag-sub').textContent = res.exercise === 'squat' ? `${d.main.length} 個主要問題` : '只有速度相關';
+  const exm = getExercise(res.exercise);
+  if (exm.kind === 'olympic') {
+    $('#card-diag').querySelector('h2').textContent = '判讀';
+    $('#diag-sub').textContent = exm.release === 'full' ? '觀察（門檻暫定）' : '只給數字';
+    if (!res.lifts?.length) { box.append(h('p', { class: 'fine', text: '沒有偵測到完整的試舉，無法判讀。' })); return; }
+    if (exm.release !== 'full') { box.append(h('p', { class: 'fine', text: '抓舉、挺舉的判讀還沒有通過真實影片的驗證門檻（docs/lifts/TEST_REPORT.md），這一版只給分期時間、速度與路徑的數字，不給好壞判讀。' })); return; }
+    if (d.notes.length) { box.append(h('div', { class: 'group-label', text: '觀察（門檻暫定，不是診斷）' })); d.notes.forEach(i => box.append(card(i))); }
+    else box.append(h('p', { text: '這次試舉沒有超過觀察門檻的項目。' }));
+    return;
+  }
+  $('#card-diag').querySelector('h2').textContent = '診斷';
+  $('#diag-sub').textContent = exm.capabilities.poseDiag ? `${d.main.length} 個主要問題` : '只有速度相關';
   if (!res.reps.length) { box.append(h('p', { class: 'fine', text: '沒有偵測到完整的一下，無法診斷。' })); return; }
   if (d.main.length) { box.append(h('div', { class: 'group-label', text: '主要問題' })); d.main.forEach(i => box.append(card(i))); }
-  else box.append(h('p', { text: res.exercise === 'squat' ? '這一組沒有發現需要優先處理的問題。' : '這一組的速度數據沒有發現需要留意的地方。' }));
+  else box.append(h('p', { text: exm.capabilities.poseDiag ? '這一組沒有發現需要優先處理的問題。' : '這一組的速度數據沒有發現需要留意的地方。' }));
   if (d.notes.length) { box.append(h('div', { class: 'group-label', text: '其他觀察' })); d.notes.forEach(i => box.append(card(i))); }
   if (d.good.length) { box.append(h('div', { class: 'group-label', text: '做得好的地方' })); box.append(h('ul', { class: 'good-list' }, d.good.map(g => h('li', {}, h('span', {}, h('b', { text: g.title + '：' }), g.text))))); }
-  if (res.reps.length < 2 && res.exercise === 'squat') box.append(h('p', { class: 'fine', text: '這段影片只有 1 下。同一個問題至少出現 2 下才會列為主要問題，建議拍完整的一組。' }));
+  if (res.reps.length < 2 && exm.capabilities.poseDiag) box.append(h('p', { class: 'fine', text: '這段影片只有 1 下。同一個問題至少出現 2 下才會列為主要問題，建議拍完整的一組。' }));
 }
 
 function renderVelocity(res) {
   const sum = res.summary;
   const card = $('#card-velocity');
-  card.hidden = !res.reps.length;
+  card.hidden = !res.reps.length || res.kind === 'olympic';
   if (!res.reps.length) return;
   const draw = () => {
     barChart($('#chart-reps'), {
@@ -600,7 +667,7 @@ function renderAngles(res) {
         { name: '髖', color: css('--s2'), x: s.t, y: s.hip },
         { name: '軀幹前傾', color: css('--s3'), x: s.t, y: s.trunk },
       ],
-      bands: res.reps.map(r => ({ x0: r.tStart, x1: r.tEnd, label: String(r.index) })),
+      bands: res.kind === 'olympic' ? (res.lifts || []).flatMap(L => L.phases.map(p => ({ x0: p.t0, x1: p.t1, label: p.name.slice(0, 2) }))) : res.reps.map(r => ({ x0: r.tStart, x1: r.tEnd, label: String(r.index) })),
       onPick: (x) => state.player?.seek(x),
     });
   };
@@ -611,7 +678,7 @@ function renderTable(res) {
   const t = $('#rep-table'); t.textContent = '';
   $('#card-table').hidden = !res.reps.length;
   if (!res.reps.length) return;
-  const pose = res.poseReps && res.exercise === 'squat';
+  const pose = res.poseReps && getExercise(res.exercise).capabilities.poseTable === 'depth';
   const cols = [['下', r => '#' + r.index], ['平均速度', r => fx(r.mv), 'm/s'], ['峰值速度', r => fx(r.pv), 'm/s'], ['行程', r => fx(r.rom * 100, 0), 'cm'], ['起身', r => fx(r.duration), 's'], ['下降', r => fx(r.ecc?.duration), 's']];
   if (res.hasBar) cols.push(['槓鈴擺幅', r => fx(r.xRange * 100, 1), 'cm']);
   if (pose) cols.push(['大腿角', (r, p) => fx(p?.thighAtBottom, 0), '°'], ['膝最小', (r, p) => fx(p?.kneeMin, 0), '°'], ['軀幹前傾', (r, p) => fx(p?.trunkAtBottom, 0), '°']);
@@ -630,12 +697,12 @@ function renderTable(res) {
 function renderLvp(res, settings) {
   const body = $('#lvp-body'); body.textContent = '';
   const card = $('#card-lvp');
-  card.hidden = !res.reps.length;
+  card.hidden = !res.reps.length || !getExercise(res.exercise).capabilities.lvp;
   if (card.hidden) return;
   if (res.scaleSource !== 'plate') { body.append(h('p', { class: 'fine', text: '負荷–速度曲線需要追蹤槓片得到的速度。這次的速度是由身高估計的，不列入紀錄。' })); return; }
   const ex = res.exercise;
   let load = settings.loadKg || 0;
-  let v1rm = V1RM_DEFAULT[ex] ?? 0.3;
+  let v1rm = getExercise(ex).v1rm ?? V1RM_DEFAULT[ex] ?? 0.3;
   const draw = () => {
     body.textContent = '';
     const hist = (state.demo ? DEMO_HISTORY : loadHistory()).filter(e => e.exercise === ex);
@@ -679,6 +746,32 @@ function renderLvp(res, settings) {
   draw(); state.charts.redrawLvp = draw;
 }
 
+/** lift-extra：各動作多出來的卡片（奧舉分期、硬舉指標、臥推停頓）。 */
+function extraHost() {
+  let box = $('#lift-extra');
+  if (!box) { box = h('div', { id: 'lift-extra', class: 'lift-extra' }); $('#card-player').after(box); }
+  return box;
+}
+function renderExtra(res, settings) {
+  const box = extraHost(); box.textContent = '';
+  state.oly = null;
+  const exm = getExercise(res.exercise);
+  // 點分期、點表格：跳到那個時刻並停住（使用者自己按播放）
+  const seek = (t) => state.player?.seek(Math.max(0, t), false);
+  if (exm.kind === 'olympic') {
+    import('./lift-olympic.js').then(({ renderOlympic }) => {
+      if (state.res !== res) return;
+      state.oly = renderOlympic(box, { res, seek, release: exm.release, loadKg: settings.loadKg, demo: state.demo, history: loadHistory, onSaveHistory: (e) => addHistory(e) });
+      state.charts.redrawOly = () => state.oly?.redraw();
+    }).catch((e) => { console.error(e); box.append(h('p', { class: 'notice', text: '分期卡片載入失敗，請重新整理頁面再試一次。' })); });
+  } else if (res.reps.length && exm.capabilities.extraCard) {
+    import('./lift-cards.js').then(({ renderDeadliftCard, renderBenchCard }) => {
+      if (state.res !== res) return;
+      if (exm.capabilities.extraCard === 'deadlift') renderDeadliftCard(box, { res, seek }); else renderBenchCard(box, { res, seek });
+    }).catch((e) => { console.error(e); });
+  }
+}
+
 function renderInfo(raw, res, settings) {
   const kv = $('#info-kv'); kv.textContent = '';
   const add = (k, v) => kv.append(h('dt', { text: k }), h('dd', { text: v }));
@@ -693,7 +786,7 @@ function renderInfo(raw, res, settings) {
 }
 
 let rz = 0;
-window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!state.res || views.result.hidden) return; for (const k of ['redrawVel', 'redrawPath', 'redrawAngles', 'redrawLvp']) state.charts[k]?.(); onTime(state.player?.time ?? 0); }, 200); });
+window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!state.res || views.result.hidden) return; for (const k of ['redrawVel', 'redrawPath', 'redrawAngles', 'redrawLvp', 'redrawOly']) state.charts[k]?.(); onTime(state.player?.time ?? 0); }, 200); });
 
 applyExercise();
 

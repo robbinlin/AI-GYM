@@ -112,9 +112,13 @@ export function detectReps(k, opts = {}) {
   const { t, x, y, vy, ay, dt } = k;
   const n = t.length;
   if (n < 5) return [];
-  const cands = risingSegments(k, opts).map(seg => ({ ...seg, rom: y[seg.e] - y[seg.s] }));
+  let cands = risingSegments(k, opts).map(seg => ({ ...seg, rom: y[seg.e] - y[seg.s] }));
+  // （可選）中途停住又再拉：兩段上升間隔很短、第二段起點明顯比第一段起點高 → 併成一下（硬舉用；預設不做）
+  if (opts.mergeHitch) cands = mergeHitches(cands, k, opts.mergeHitch);
   const minRom = opts.minRomM ?? 0.10;
   let ok = cands.filter(c => c.rom >= minRom && !k.gap.slice(c.s, c.e + 1).some(Boolean));
+  // （可選）水平位移大於垂直行程的上升段不算一下（臥推的出槓、回槓是橫移；預設不做）
+  if (opts.maxDxRatio != null) ok = ok.filter(c => Math.abs(x[c.e] - x[c.s]) <= opts.maxDxRatio * c.rom);
   if (!ok.length) return [];
   // 以「較大的那幾下」為基準，排除出槓、回槓、調整站位這些小動作
   const roms = ok.map(c => c.rom).sort((a, b) => a - b);
@@ -171,6 +175,7 @@ export function detectReps(k, opts = {}) {
     let xMin = Infinity, xMax = -Infinity;
     for (let i = a0; i <= e; i++) { const d = x[i] - xRef; if (d < xMin) xMin = d; if (d > xMax) xMax = d; }
     reps.push({
+      ...(c.hitch ? { hitch: c.hitch } : {}),
       iStart: s, iEnd: e, iPeak: ip, iEccStart: ecc ? ecStart : null,
       tStart: t[s], tEnd: t[e], tPeak: t[ip],
       rom, duration, mv, mpv, pv,
@@ -182,6 +187,27 @@ export function detectReps(k, opts = {}) {
   }
   reps.forEach((r, i) => { r.index = i + 1; });
   return reps;
+}
+
+/**
+ * 併掉「中途停住又再拉」：前一段終點到後一段起點不到 maxGapSec，而且後一段的起點比前一段的起點高 minRiseM 以上。
+ * 併起來的段落帶 hitch: { tStart, tEnd }（停住的那一段時間）。
+ */
+function mergeHitches(cands, k, o) {
+  const { t, y } = k;
+  const maxGap = o.maxGapSec ?? 0.4, minRise = o.minRiseM ?? 0.15;
+  const out = [];
+  for (const c of cands) {
+    const last = out[out.length - 1];
+    const minSeg = o.minSegM ?? 0.10;
+    if (last && t[c.s] - t[last.e] < maxGap && y[c.s] - y[last.s] > minRise && last.rom >= minSeg && c.rom >= minSeg && y[c.s] <= y[last.e]) {
+      last.hitch = { tStart: t[last.e], tEnd: t[c.s] };
+      last.e = c.e; last.rom = y[last.e] - y[last.s];
+      continue;
+    }
+    out.push({ ...c });
+  }
+  return out;
 }
 
 /** 整組摘要：最快的一下、速度流失、平均值。 */

@@ -1,0 +1,43 @@
+/* 重量訓練（lift）自己的樣式：只用 .lift- 開頭的類別（docs/PLATFORM.md 4.3），顏色只用設計變數。 */
+.lift-guide { margin: 0; }
+.lift-guide-list { margin: 6px 0 0; padding-left: 1.2em; display: grid; gap: 3px; font-size: 13.5px; line-height: 1.5; }
+.lift-guide-fps { margin: 8px 0 0; font-weight: 600; color: var(--warn); font-size: 13.5px; }
+.lift-sumo { min-height: 44px; display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.lift-sumo input { width: 20px; height: 20px; }
+
+.lift-extra { display: grid; gap: 14px; min-width: 0; grid-column: 1 / -1; }
+.lift-extra:empty { display: none; }
+@media (min-width: 900px) {
+  .lift-extra { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .lift-extra > .lift-phase-card, .lift-extra > .lift-dl-card, .lift-extra > .lift-bench-card { grid-column: 1 / -1; }
+}
+
+.lift-attempts { margin-bottom: 10px; }
+.lift-attempts .btn { min-height: 44px; }
+.lift-attempts .btn[aria-pressed="true"] { border-color: var(--coral); }
+.lift-phase-band { display: flex; width: 100%; min-height: 44px; border-radius: 10px; overflow: hidden; margin: 10px 0 8px; border: 1px solid var(--line); }
+.lift-phase-seg { appearance: none; border: 0; border-right: 1px solid var(--bg); padding: 0 2px; min-width: 6px; min-height: 44px; cursor: pointer; color: var(--bg); font: 600 12px/1.2 var(--font-body); overflow: hidden; white-space: nowrap; text-overflow: clip; }
+.lift-phase-seg:last-child { border-right: 0; }
+.lift-phase-seg:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.lift-phase-legend { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); }
+.lift-phase-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.lift-phase-legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.lift-phase-legend b { color: var(--text); font-family: var(--font-mono); font-weight: 600; }
+.lift-metric-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.lift-metric-table th { text-align: left; font-weight: 400; color: var(--muted); padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+.lift-metric-table th { width: 48%; }
+.lift-metric-table td { padding: 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.lift-metric-table td b { font-family: var(--font-mono); font-weight: 600; color: var(--text); white-space: nowrap; }
+.lift-metric-table td small { color: var(--muted); font-size: 11.5px; }
+.lift-oly-pathchart { max-width: 440px; margin: 0 auto; }
+.lift-oly-pathchart svg { display: block; width: 100%; height: auto; }
+.lift-mark { font: 700 12px var(--font-mono); }
+.lift-oly-history { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.lift-oly-history .btn { min-height: 44px; }
+
+.lift-rep-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.lift-rep-table th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.lift-rep-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); font-family: var(--font-mono); white-space: nowrap; }
+.lift-rep-table tbody tr { cursor: pointer; }
+.lift-rep-table .unit { color: var(--muted); font-weight: 400; font-size: 11px; }
+.lift-kv { margin-top: 10px; }

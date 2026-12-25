@@ -1,0 +1,231 @@
+// 硬舉：速度＋起槓姿勢、髖先起、槓鈴路徑、鎖定、中途停住（docs/lifts/SPEC.md 5.1）。
+// 門檻全部是暫定值（依一般教學經驗設定，尚未以實驗資料校正），集中放在 THRESHOLDS。
+import { detectReps } from '../reps.js';
+import { repPoseMetrics, wristCenter } from '../pose-metrics.js';
+import { mean } from '../signal.js';
+import { fin, idxAt, windowStat, visibleShare, speedRules, GUIDE_COMMON } from './common.js';
+import { deadliftDemoRaw } from './synth.js';
+
+export const THRESHOLDS = {
+  hipLead: 0.18,          // 起槓前段，髖上升比例領先肩膀這麼多（深蹲 0.16 再放寬一點：硬舉起槓本來就髖高）
+  trunkRiseDeg: 8,        // 同時軀幹多前傾的角度
+  barFwdStartCm: 6,       // 起槓時槓鈴在足中前方超過這麼多（約腳長的四分之一）
+  barDriftCm: 6,          // 拉的過程槓鈴往前飄離起點
+  lockHipDeg: 165,        // 鎖定時髖角低於這個值算沒站直（2D 角度站直時常只有 165–175°）
+  lockKneeDeg: 165,
+  overLeanDeg: -12,       // 鎖定時軀幹後仰超過 12°
+  hitchSec: 0.08,         // 向心段中途（ROM 20–90%）速度 < 0 持續超過這麼久
+  minRepsForMain: 2,
+  poseVisShare: 0.7,      // 該側髖膝踝可見度 ≥ 0.5 的影格至少要有這個比例，才評姿勢規則
+};
+
+const fmt = (v, d = 0) => (fin(v) ? v.toFixed(d) : '–');
+
+/** 切分：沿用 detectReps；中途停住又再拉的兩段併成一下，並量出停住多久、離地時刻、兩下之間在地上停多久。 */
+function segment(k, opts = {}) {
+  const reps = detectReps(k, { minRomM: opts.minRomM ?? 0.15, mergeHitch: { maxGapSec: 0.4, minRiseM: 0.15 } });
+  const w = Math.max(1, Math.round(0.1 / k.dt));
+  for (const r of reps) refineBounds(r, k);
+  for (const r of reps) {
+    const y0 = k.y[r.iStart];
+    let run = 0, best = 0;
+    for (let i = r.iStart; i <= r.iEnd; i++) {
+      const f = (k.y[i] - y0) / r.rom;
+      if (f >= 0.2 && f <= 0.9 && k.vy[i] < 0) { run += k.dt; if (run > best) best = run; } else run = 0;
+    }
+    r.hitchSec = best;
+    // 離地：向心段內 y 第一次超過起點 1 cm，且之後 0.1 秒內 vy 都 > 0.03 m/s
+    r.tLift = r.tStart;
+    for (let i = r.iStart; i <= r.iEnd; i++) {
+      if (k.y[i] - y0 <= 0.01) continue;
+      let ok = true;
+      for (let j = i; j <= Math.min(r.iEnd, i + w); j++) if (!(k.vy[j] > 0.03)) { ok = false; break; }
+      if (ok) { r.tLift = k.t[i]; break; }
+    }
+  }
+  for (let n = 0; n < reps.length; n++) {
+    if (!n) { reps[n].floorPause = NaN; continue; }
+    const a = reps[n - 1], b = reps[n];
+    let lo = Infinity; for (let i = a.iEnd; i <= b.iStart; i++) if (k.y[i] < lo) lo = k.y[i];
+    let c = 0; for (let i = a.iEnd; i <= b.iStart; i++) if (k.y[i] <= lo + 0.02) c++;
+    b.floorPause = c * k.dt;
+  }
+  return reps;
+}
+
+/**
+ * 硬舉的起訖點修正。detectReps 的起點是「速度離開雜訊底」的地方，對深蹲（從最低點慢慢起身）準；
+ * 硬舉從地上靜止直接拉起、一開始就有明顯的加速度，平滑後的速度會提早升起，起點被拉到離地之前，平均速度偏低。
+ * 做法：找槓鈴第一次比起點高 2 cm 的那一格，假設離地後是等加速度，往回推到離地（t − 2·Δy／v）；終點同理（等減速停住）。
+ * 只改起訖時間、時間長度、平均速度（行程與峰值速度不變）。
+ */
+function refineBounds(r, k) {
+  const { t, y, vy } = k;
+  const y0 = y[r.iStart], y1 = y[r.iEnd];
+  let i1 = -1; for (let i = r.iStart; i <= r.iEnd; i++) if (y[i] - y0 > 0.02) { i1 = i; break; }
+  let i2 = -1; for (let i = r.iEnd; i >= r.iStart; i--) if (y1 - y[i] > 0.02) { i2 = i; break; }
+  if (i1 < 0 || i2 < 0 || i2 <= i1) return;
+  let t0 = vy[i1] > 0.05 ? t[i1] - 2 * (y[i1] - y0) / vy[i1] : r.tStart;
+  let t1 = vy[i2] > 0.05 ? t[i2] + 2 * (y1 - y[i2]) / vy[i2] : r.tEnd;
+  t0 = Math.min(t[i1], Math.max(r.tStart, t0));
+  t1 = Math.max(t[i2], Math.min(r.tEnd, t1));
+  if (!(t1 > t0)) return;
+  r.tStartRaw = r.tStart; r.tEndRaw = r.tEnd;
+  r.tStart = t0; r.tEnd = t1;
+  r.duration = t1 - t0;
+  r.mv = r.rom / r.duration;
+  r.timeToPeak = r.tPeak - t0;
+  if (r.mpv > r.mv) r.mpv = Math.max(r.mpv, r.mv); else r.mpv = r.mv;
+}
+
+/** 每一下的姿勢指標：沿用深蹲的 repPoseMetrics（髖先起、槓鈴相對足中），另加起槓、過膝、鎖定、飄離。 */
+function poseMetrics(series, reps, opts = {}) {
+  const base = repPoseMetrics(series, reps, opts.bar && opts.pxPerM ? { bar: opts.bar, pxPerM: opts.pxPerM } : {});
+  const { t } = series, fc = series.facing;
+  const k = opts.k;
+  return reps.map((r, n) => {
+    const m = base[n] ? { ...base[n] } : { index: r.index };
+    const tl = r.tLift ?? r.tStart;
+    m.tLift = tl;
+    m.hipStart = windowStat(t, series.hip, tl - 0.1, tl);
+    m.kneeStart = windowStat(t, series.knee, tl - 0.1, tl);
+    m.trunkStart = windowStat(t, series.trunk, tl - 0.1, tl);
+    // 鎖定：向心終點後 0.3 秒內的最大值；後仰：同一段時間軀幹角的最小值（負＝後仰）
+    m.lockHip = windowStat(t, series.hip, r.tEnd, r.tEnd + 0.3, 'max');
+    m.lockKnee = windowStat(t, series.knee, r.tEnd, r.tEnd + 0.3, 'max');
+    m.lockLean = windowStat(t, series.trunk, r.tEnd, r.tEnd + 0.3, 'min');
+    m.barVsFootStartCm = NaN; m.tKneePass = NaN; m.romAtKneePct = NaN; m.barDriftCm = NaN;
+    if (opts.bar && opts.pxPerM) {
+      const bt = opts.bar.t, bx = opts.bar.x, by = opts.bar.y;
+      const rel = [];
+      for (let i = idxAt(t, tl - 0.1); i <= idxAt(t, tl); i++) { const j = idxAt(bt, t[i]); const v = (bx[j] - series.midFootX[i]) * fc / opts.pxPerM * 100; if (fin(v)) rel.push(v); }
+      if (rel.length) { rel.sort((a, b) => a - b); m.barVsFootStartCm = rel[Math.floor(rel.length / 2)]; }
+      // 過膝：槓鈴（圓心，像素）上升到起槓時膝關節的高度
+      const kneeY = windowStat(t, series.knY, tl - 0.1, tl);
+      if (fin(kneeY)) {
+        for (let j = idxAt(bt, tl); j < bt.length && bt[j] <= r.tEnd; j++) {
+          if (by[j] <= kneeY) { m.tKneePass = bt[j]; if (k) { const ik = idxAt(k.t, bt[j]); m.romAtKneePct = (k.y[ik] - k.y[r.iStart]) / r.rom * 100; } break; }
+        }
+      }
+      // 槓鈴飄離：向心段內「往前」（遠離選手）位移的最大值
+      if (k) {
+        let mx = -Infinity;
+        for (let i = r.iStart; i <= r.iEnd; i++) { const v = (k.x[i] - k.x[r.iStart]) * fc * 100; if (v > mx) mx = v; }
+        m.barDriftCm = mx;
+      }
+    }
+    return m;
+  });
+}
+
+function diagnose(reps, pose, ctx = {}) {
+  const T = { ...THRESHOLDS, ...(ctx.thresholds || {}) };
+  const issues = [], good = [], warnings = [];
+  const n = reps.length;
+  const P = (pose || []).filter(Boolean);
+  const view = ctx.view;
+  const sumo = !!ctx.sumo;
+  const viewOK = !!view && view.level !== 'poor' && !(ctx.ellipse && ctx.ellipse.yawDeg > 30);
+  const visShare = view && ctx.frames ? visibleShare(ctx.frames, view.side, ['hip', 'kn', 'ank'], 0.5) : 0;
+  const poseOK = viewOK && visShare >= T.poseVisShare && !sumo && P.length > 0;
+  const camBad = ctx.camera && ctx.camera.known && ctx.camera.moving && !ctx.camera.compensated;
+  const pathOK = !!ctx.hasBar && viewOK && !camBad && P.length > 0;
+  const sev = (k) => (k >= T.minRepsForMain ? 'high' : 'mid');
+
+  if (view && !viewOK) warnings.push({ id: 'view', title: '拍攝角度偏離側面太多', text: `估計偏離正側面約 ${fmt(view.yawDeg)}°。這次不評姿勢規則與槓鈴的前後判讀，只給槓鈴的速度。建議把手機放在正側面、膝到髖之間的高度重拍。` });
+  else if (view && view.level === 'ok') warnings.push({ id: 'view', title: '拍攝角度略偏', text: `估計偏離正側面約 ${fmt(view.yawDeg)}°，角度數值可能有幾度的偏差。` });
+  if (sumo) warnings.push({ id: 'sumo', title: '相撲站姿', text: '你勾選了相撲站姿：側面看不到髖的外展，姿勢診斷不適用，這次只給槓鈴速度與路徑。' });
+  else if (viewOK && !poseOK && P.length) warnings.push({ id: 'pose_vis', title: '姿勢看不清楚', text: `靠鏡頭這一側的髖、膝、踝只有 ${fmt(visShare * 100)}% 的影格看得清楚（需要 70%），這次不評姿勢規則，只給槓鈴相關的判讀。` });
+  if (!view) warnings.push({ id: 'no_pose', title: '沒有姿勢資料', text: '這次沒有姿勢資料，只給槓鈴速度與「中途停住」的判讀；起槓姿勢、髖先起、鎖定與槓鈴相對身體的位置都需要姿勢。' });
+  if (camBad) warnings.push({ id: 'camera_path', title: '鏡頭有移動', text: '鏡頭的移動無法補償，這次不判讀槓鈴路徑。' });
+
+  if (poseOK) {
+    const hit = P.filter(p => p.hipLead > T.hipLead && p.trunkRiseEarly > T.trunkRiseDeg);
+    if (hit.length) issues.push({ id: 'dl_hip_shoot', title: '髖先起，變成用背拉', severity: sev(hit.length), reps: hit.map(p => p.index),
+      data: `${hit.length}/${P.length} 下在起槓前段，髖部已完成 ${fmt(mean(hit.map(p => p.hipFracEarly)) * 100)}% 的上升，肩膀只完成 ${fmt(mean(hit.map(p => p.shFracEarly)) * 100)}%；軀幹同時多前傾 ${fmt(mean(hit.map(p => p.trunkRiseEarly)))}°（門檻暫定：髖領先 ${T.hipLead}、多前傾 ${T.trunkRiseDeg}°）。`,
+      why: '槓鈴還沒離地多少，臀部就先抬高，等於先把腿伸直、再用背把槓拉起來，下背的負擔變大。',
+      fix: '起槓時想著「把地板推開」，胸口和臀部一起上來；重量先降到能維持起槓姿勢的範圍。',
+      drills: ['暫停硬舉：槓鈴離地約 5 公分時停 2 秒，練習維持起槓姿勢。', '節奏硬舉：用較輕的重量，離地的前段放慢。'] });
+    else if (P.length >= 2) good.push({ id: 'dl_ok_sync', title: '起槓時胸與髖同步', text: `起槓前段軀幹角度穩定（平均只多傾 ${fmt(mean(P.map(p => Math.max(0, p.trunkRiseEarly ?? 0))))}°）。` });
+
+    if (ctx.hasBar) {
+      const has = P.filter(p => fin(p.barVsFootStartCm));
+      const fwd = has.filter(p => p.barVsFootStartCm > T.barFwdStartCm);
+      if (fwd.length) issues.push({ id: 'dl_bar_fwd_start', title: '起槓時槓鈴離身體太遠', severity: sev(fwd.length), reps: fwd.map(p => p.index),
+        data: `${fwd.length}/${has.length} 下起槓時，槓鈴在足中前方 ${fmt(Math.min(...fwd.map(p => p.barVsFootStartCm)), 1)}–${fmt(Math.max(...fwd.map(p => p.barVsFootStartCm)), 1)} cm（門檻暫定 ${T.barFwdStartCm} cm）。`,
+        why: '槓鈴離足中越遠，力臂越長，同樣的重量更難拉，起槓時也容易被往前拖。',
+        fix: '站位時讓槓鈴在腳掌中間的正上方（大約鞋帶的位置），小腿靠近槓鈴再握槓。', drills: [] });
+      else if (has.length) good.push({ id: 'dl_ok_start', title: '起槓位置貼近足中', text: `起槓時槓鈴在足中前後平均 ${fmt(mean(has.map(p => p.barVsFootStartCm)), 1)} cm。` });
+    }
+    const soft = P.filter(p => (fin(p.lockHip) && p.lockHip < T.lockHipDeg) || (fin(p.lockKnee) && p.lockKnee < T.lockKneeDeg));
+    if (soft.length) issues.push({ id: 'dl_soft_lock', title: '最後沒有站直鎖定', severity: sev(soft.length), reps: soft.map(p => p.index),
+      data: `${soft.length}/${P.length} 下到頂時，髖角最大 ${fmt(Math.min(...soft.map(p => p.lockHip)))}°、膝角最大 ${fmt(Math.min(...soft.map(p => p.lockKnee)))}°（門檻暫定 ${T.lockHipDeg}°；2D 影像裡站直通常是 165–175°）。`,
+      why: '沒有完全站直，這一下的行程就比較短，前後幾下的速度也不好比較。',
+      fix: '到頂時臀部往前收、膝蓋伸直，肩膀在髖的正上方，停一下再放下。', drills: [] });
+    else if (P.some(p => fin(p.lockHip))) good.push({ id: 'dl_ok_lock', title: '鎖定完整', text: '每一下到頂時髖與膝都伸直。' });
+    const lean = P.filter(p => fin(p.lockLean) && p.lockLean < T.overLeanDeg);
+    if (lean.length) issues.push({ id: 'dl_over_lean', title: '鎖定時過度後仰', severity: sev(lean.length), reps: lean.map(p => p.index),
+      data: `${lean.length}/${P.length} 下到頂時軀幹往後仰 ${fmt(Math.max(...lean.map(p => -p.lockLean)))}°（門檻暫定 ${-T.overLeanDeg}°）。`,
+      why: '鎖定時往後仰不會讓動作更完整，反而把壓力轉到下背。',
+      fix: '站直就好：臀部收緊、肋骨往下收，身體成一直線。', drills: [] });
+  }
+  if (pathOK) {
+    const has = P.filter(p => fin(p.barDriftCm));
+    const drift = has.filter(p => p.barDriftCm > T.barDriftCm);
+    if (drift.length) issues.push({ id: 'dl_bar_drift', title: '拉的過程槓鈴飄離身體', severity: sev(drift.length), reps: drift.map(p => p.index),
+      data: `${drift.length}/${has.length} 下的槓鈴在上升途中往前飄了 ${fmt(Math.min(...drift.map(p => p.barDriftCm)), 1)}–${fmt(Math.max(...drift.map(p => p.barDriftCm)), 1)} cm（門檻暫定 ${T.barDriftCm} cm）。`,
+      why: '槓鈴往前飄，力臂變長，背要出更多力才拉得住。',
+      fix: '全程讓槓鈴貼著小腿和大腿往上滑，背闊肌出力把槓往身體壓。', drills: [] });
+    else if (has.length) good.push({ id: 'dl_ok_path', title: '槓鈴貼著身體上升', text: `往前飄離平均 ${fmt(mean(has.map(p => p.barDriftCm)), 1)} cm。` });
+  }
+  if (ctx.hasBar) {
+    const hitch = reps.filter(r => r.hitchSec > T.hitchSec);
+    if (hitch.length) issues.push({ id: 'dl_hitch', title: '中途停住又再拉', severity: sev(hitch.length), reps: hitch.map(r => r.index),
+      data: `${hitch.length}/${n} 下在上升途中，槓鈴停住或往下掉了 ${fmt(Math.max(...hitch.map(r => r.hitchSec)), 2)} 秒之後才繼續往上。`,
+      why: '中途停住常表示重量已經接近極限，或過膝時節奏斷掉。',
+      fix: '先減輕重量，把整個上升練成一個連續的動作；過膝時髖往前推，不要停。', drills: [] });
+  }
+
+  const sp = speedRules(reps, ctx);
+  issues.push(...sp.issues); good.push(...sp.good); warnings.push(...sp.warnings);
+  const rank = { high: 0, mid: 1, info: 2 };
+  issues.sort((a, b) => rank[a.severity] - rank[b.severity] || b.reps.length - a.reps.length);
+  const setLevel = new Set(['vel_loss', 'rom_var']);
+  const main = issues.filter(i => i.severity !== 'info' && (setLevel.has(i.id) || i.reps.length >= T.minRepsForMain));
+  const notes = issues.filter(i => !main.includes(i));
+  return { main, notes, good, warnings, judged: { pose: poseOK, path: pathOK, visShare } };
+}
+
+function csv(res) {
+  const f = (v, d = 1) => (fin(v) ? v.toFixed(d) : '');
+  const header = ['t_lift_s', 'hip_start_deg', 'knee_start_deg', 'trunk_start_deg', 'bar_vs_midfoot_start_cm', 'hip_lead', 'knee_pass_rom_pct', 'bar_drift_cm', 'lock_hip_deg', 'lock_knee_deg', 'lock_lean_deg', 'hitch_s', 'floor_pause_s'];
+  const rows = res.reps.map((r, i) => {
+    const p = res.poseReps?.[i];
+    return [f(r.tLift, 2), f(p?.hipStart), f(p?.kneeStart), f(p?.trunkStart), f(p?.barVsFootStartCm), f(p?.hipLead, 3), f(p?.romAtKneePct, 0), f(p?.barDriftCm), f(p?.lockHip), f(p?.lockKnee), f(p?.lockLean), f(r.hitchSec, 2), f(r.floorPause, 2)];
+  });
+  return { header, rows };
+}
+
+export default {
+  id: 'deadlift',
+  name: '硬舉',
+  label: '硬舉（速度＋姿勢診斷）',
+  kind: 'rep',
+  // 上線分級（docs/lifts/TEST_REPORT.md）：合用的公開影片只有 3 支 → 只給數字
+  release: 'numbers',
+  minRomM: 0.15,
+  v1rm: 0.25,
+  smoothSec: undefined,
+  capabilities: { poseDiag: true, repScore: false, poseOnly: false, live: false, lvp: true, footRef: true, poseTable: 'deadlift', sumo: true, extraCard: 'deadlift' },
+  barAnchor: (lm) => wristCenter(lm),
+  tracker: { searchR: null },
+  guide: [...GUIDE_COMMON, '鏡頭約在膝到髖之間的高度（0.5–0.9 公尺），距離 3–4 公尺，全身和地上的槓片都要入鏡。', '影片從槓鈴靜止在地上開始；槓片不要被槓片架或旁人擋住。', '30 fps 以上，建議 60 fps。'],
+  thresholds: THRESHOLDS,
+  segment,
+  poseMetrics,
+  diagnose,
+  score: null,
+  csv,
+  summary: null,
+  demo: () => deadliftDemoRaw(),
+};

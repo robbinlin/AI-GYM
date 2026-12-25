@@ -7,18 +7,19 @@
 //   settings: { exercise: 'squat'|'bench'|'deadlift'|'other', plateM, loadKg, heightM }
 // }
 // 所有時間 t 都是「真實秒數」（慢動作影片已換算）。
-import { buildKinematics, detectReps, summarizeSet } from './reps.js';
+import { buildKinematics, summarizeSet } from './reps.js';
 import { summarizeCamera } from './camera.js';
-import { analyzeView, poseSeries, repPoseMetrics, shoulderProxySamples, mPerPxFromHeight, LM } from './pose-metrics.js';
-import { diagnoseSquat } from './diagnose.js';
-import { scoreRep, scoreSet, GRADE_WORD } from './rep-score.js';
+import { analyzeView, poseSeries, shoulderProxySamples, mPerPxFromHeight, LM } from './pose-metrics.js';
+import { scoreSet, GRADE_WORD } from './rep-score.js';
 import { median } from './signal.js';
+import { getExercise } from './exercises/index.js';
+import { olympicProblems } from './exercises/olympic.js';
 
-const MIN_ROM = { squat: 0.15, bench: 0.08, deadlift: 0.15, other: 0.10 };
-
-export function computeResults(raw) {
+export function computeResults(raw, opts = {}) {
   const s = raw.settings || {};
   const exercise = s.exercise || 'squat';
+  // opts.module：直接指定動作模組（單元測試用來測尚未上線的完整實作）；平常查登記表
+  const ex = opts && typeof opts.module === 'object' && opts.module ? opts.module : getExercise(exercise);
   const frames = raw.frames || [];
   const poseFrames = frames.filter(f => f.lm);
   const posePct = frames.length ? poseFrames.length / frames.length : 0;
@@ -43,6 +44,9 @@ export function computeResults(raw) {
       problems.push({ id: 'track_lost', text: `槓片只追蹤到 ${(trackStats.trackedPct * 100).toFixed(0)}% 的影格，這次改用姿勢估計。建議重新對位槓片，或換一個槓片沒有被遮住的拍攝位置。` });
     }
   }
+  const olympic = ex.kind === 'olympic';
+  // 奧舉不退回姿勢估計：翻腕時手腕不再代表槓鈴，肩膀更不是
+  if (!hasBar && olympic) return { ok: false, error: trackStats ? `槓片在最快的那一段追丟了（只追到 ${(trackStats.trackedPct * 100).toFixed(0)}%）。奧舉需要整片槓片從地面到頭頂全程在畫面裡。請重新對位，或站遠一點重拍。` : '抓舉、挺舉需要追蹤槓片，這次沒有槓片軌跡。請回到對位畫面，把圓圈對到槓片上再開始。', problems: [] };
   if (!hasBar) {
     if (!hasPose) return { ok: false, error: !frames.length ? '沒有可分析的影格。' : raw.poseUnavailable ? '這次沒有姿勢模型，也沒有可用的槓片軌跡，所以算不出結果。請重新對位槓片（圓圈要和槓片外緣重合），或先在首頁載入姿勢模型。' : '影片中找不到完整的人體，也沒有可用的槓片軌跡。請確認全身入鏡、光線充足，並從側面拍攝。', problems };
     mPerPx = mPerPxFromHeight(frames, s.heightM || 1.7);
@@ -63,9 +67,9 @@ export function computeResults(raw) {
   camera.compensated = camera.known && camera.moving && camera.reliable;
   if (camera.compensated) samples = samples.map(q => { if (!Number.isFinite(q.x)) return q; const c = camAt(q.t); return { t: q.t, x: q.x - c.dx, y: q.y - c.dy }; });
 
-  const k = buildKinematics(samples, { mPerPx });
-  let reps = detectReps(k, { minRomM: MIN_ROM[exercise] ?? 0.1 });
-  const summary = summarizeSet(reps, 'mv');
+  const k = buildKinematics(samples, ex.smoothSec ? { mPerPx, smoothSec: ex.smoothSec } : { mPerPx });
+  let reps = olympic ? [] : ex.segment(k, { minRomM: ex.minRomM, frames, view, samples, mPerPx });
+  const summary = olympic ? null : summarizeSet(reps, 'mv');
 
   // 像素座標的槓鈴（或替代點）軌跡，給畫面疊圖與「槓鈴相對足中」用
   const first = samples.find(q => Number.isFinite(q.x) && Number.isFinite(q.y));
@@ -75,28 +79,34 @@ export function computeResults(raw) {
   let series = null, poseReps = null;
   if (hasPose) {
     series = poseSeries(frames, view);
-    poseReps = repPoseMetrics(series, reps, hasBar && barPx ? { bar: barPx, pxPerM: 1 / mPerPx } : {});
+    if (!olympic) poseReps = ex.poseMetrics(series, reps, { ...(hasBar && barPx ? { bar: barPx, pxPerM: 1 / mPerPx } : {}), k, frames, view, hasBar });
   }
 
-  let diag;
+  // 診斷：每個動作自己的規則（深蹲：diagnose.js；其他：只有速度相關）
   const ctx = { hasBar, view, summary, scaleSource };
-  if (exercise === 'squat') diag = diagnoseSquat(reps, poseReps, ctx);
-  else {
-    // 其他動作目前只有速度相關的判讀，姿勢規則尚未建立
-    const d = diagnoseSquat(reps, null, { ...ctx, hasBar: false, view: null });
-    const keep = new Set(['vel_loss', 'rom_var', 'sticking']);
-    diag = { main: d.main.filter(i => keep.has(i.id)), notes: d.notes.filter(i => keep.has(i.id)), good: d.good.filter(i => i.id === 'loss_ok'), warnings: d.warnings.filter(w => w.id === 'scale') };
-    diag.warnings.push({ id: 'module', title: '這個動作目前只提供速度分析', text: '姿勢診斷規則目前只做了深蹲。臥推、硬舉等動作會顯示槓鈴速度、行程與路徑，以及關節角度曲線，但不會給姿勢建議。' });
+  const dts0 = []; for (let i = 1; i < frames.length; i++) dts0.push(frames[i].t - frames[i - 1].t);
+  const fpsA = dts0.length ? 1 / median(dts0) : raw.fps || 30;
+  let lifts = null, olyAll = [];
+  if (olympic) {
+    const o = ex.analyze({ k, frames, view, hasPose, heightM: s.heightM || 1.7, plateM: s.plateM || 0.45, barPx, pxPerM: 1 / mPerPx, barSamples: raw.bar.samples, fps: fpsA, camera, ellipse: raw.bar?.ellipse ?? null });
+    if (o.error) return { ok: false, error: o.error, problems };
+    lifts = o.lifts.filter(L => !L.dropped && !L.incomplete);
+    lifts.forEach((L, i) => { L.index = i + 1; });
+    if (o.lifts.some(L => L.dropped)) lifts.droppedCount = o.lifts.filter(L => L.dropped).length;
+    olyAll = o.lifts;
   }
+  const diag = olympic
+    ? ex.diagnose(lifts, null, { ...ctx, type: ex.id })
+    : ex.diagnose(reps, poseReps, { ...ctx, k, frames, camera, ellipse: raw.bar?.ellipse ?? null, sumo: !!s.sumo });
 
   // 逐下評語與分數（目前只有深蹲有規則）
-  const repScores = exercise === 'squat' ? reps.map((r, i) => scoreRep(r, poseReps?.[i] ?? null, { hasBar, view })) : null;
+  const repScores = ex.score ? reps.map((r, i) => ex.score(r, poseReps?.[i] ?? null, { hasBar, view })) : null;
   const setScore = repScores ? scoreSet(repScores) : null;
 
   // 資料品質
   const dts = []; for (let i = 1; i < frames.length; i++) dts.push(frames[i].t - frames[i - 1].t);
   const fps = dts.length ? 1 / median(dts) : raw.fps || 30;
-  if (fps < 28) problems.push(raw.source === 'live'
+  if (fps < 28 && !olympic) problems.push(raw.source === 'live'
     ? { id: 'fps_low', text: `即時模式這次每秒處理約 ${fps.toFixed(0)} 格（受裝置運算速度限制）。格數少時速度估計會更粗略，要看精確數字請改用錄好的影片分析。` }
     : { id: 'fps_low', text: `影片實際幀率約 ${fps.toFixed(0)} fps。幀率低時，快速動作的峰值速度會被低估，建議用 60 fps 拍攝。` });
   if (hasBar && raw.bar.r < 24) problems.push({ id: 'plate_small', text: '槓片在畫面中太小（半徑不到 24 像素），位移解析度不足。請站近一點，或用更高解析度拍攝。' });
@@ -132,31 +142,40 @@ export function computeResults(raw) {
     }
   }
   if (raw.poseUnavailable) problems.push({ id: 'pose_unavailable', text: raw.poseUnavailable === 'missing' ? '這次沒有載入姿勢模型，所以只有槓鈴的速度與路徑，沒有關節角度、深度和姿勢診斷。要開啟姿勢分析，請回首頁依說明載入模型檔。' : '這個瀏覽器環境跑不動姿勢偵測（可能沒有 WebGL），所以只有槓鈴的速度與路徑，沒有關節角度、深度和姿勢診斷。換一個瀏覽器或裝置再試。' });
-  if (!reps.length) problems.push({ id: 'no_reps', text: '沒有偵測到完整的一下。請確認影片包含完整的下降與起身，且槓鈴（或肩膀）上下移動至少 ' + ((MIN_ROM[exercise] ?? 0.1) * 100).toFixed(0) + ' 公分。' });
+  if (olympic) {
+    problems.push(...olympicProblems(olyAll, { fps, plateR: raw.bar.r, mPerPx }));
+    if (lifts.some(L => L.notes.includes('no_jerk'))) problems.push({ id: 'no_jerk', text: '只偵測到上膊，沒有偵測到上挺（架槓靜止後的預蹲、上推）。這次只給上膊的數字。' });
+    if (!lifts.length) problems.push({ id: 'no_attempt', text: olyAll.some(L => L.dropped) ? '槓片在試舉過程中有一半以上的影格追丟，這次試舉不輸出數字。請重新對位，或站遠一點、讓槓片全程在畫面裡重拍。' : '沒有偵測到完整的試舉。請確認影片從槓鈴在地上開始、到舉起後站直。' });
+    if (lifts.length === 1) problems.push({ id: 'single_attempt', text: '只有一次試舉，數字與觀察僅供參考。' });
+  } else if (!reps.length) problems.push({ id: 'no_reps', text: '沒有偵測到完整的一下。請確認影片包含完整的下降與起身，且槓鈴（或肩膀）上下移動至少 ' + (ex.minRomM * 100).toFixed(0) + ' 公分。' });
 
-  return {
-    ok: true, exercise, hasBar, hasPose, scaleSource, mPerPx, view, kin: k, reps, summary, series, poseReps, diag, barPx, repScores, setScore,
+  const out = {
+    ok: true, exercise, ex: ex.id, kind: ex.kind, lifts, hasBar, hasPose, scaleSource, mPerPx, view, kin: k, reps, summary, series, poseReps, diag, barPx, repScores, setScore,
     quality: { fps, frames: frames.length, posePct, track: trackStats, kin: k.quality, camera: { known: camera.known, moving: camera.moving, compensated: camera.compensated, rangePx: camera.rangePx, coverage: camera.coverage }, frameStats: raw.frameStats ?? null },
     problems,
   };
+  // 這次用的動作模組（不列舉，不會跑進 JSON）：CSV 與摘要照同一個模組
+  Object.defineProperty(out, 'module', { value: ex, enumerable: false });
+  return out;
 }
 
 /** 匯出每一下的數據（CSV 文字）。 */
 export function repsToCsv(res, meta = {}) {
+  const ex = res.module ?? getExercise(res.exercise);
   const head = ['rep', 'start_s', 'end_s', 'rom_cm', 'duration_s', 'mean_velocity_m_s', 'mean_propulsive_velocity_m_s', 'peak_velocity_m_s', 'time_to_peak_s', 'pct_of_best', 'ecc_duration_s', 'pause_s', 'bar_path_range_cm', 'thigh_angle_bottom_deg', 'knee_min_deg', 'hip_min_deg', 'trunk_lean_bottom_deg', 'trunk_lean_max_deg', 'bar_vs_midfoot_max_fwd_cm', 'form_score', 'form_grade', 'form_cue'];
   const f = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '');
+  const extra = ex.csv ? ex.csv(res, meta) : null;
   const rows = res.reps.map((r, i) => {
     const p = res.poseReps?.[i];
-    return [r.index, f(r.tStart), f(r.tEnd), f(r.rom * 100, 1), f(r.duration), f(r.mv, 3), f(r.mpv, 3), f(r.pv, 3), f(r.timeToPeak), f(res.summary.pctOfBest[i], 1), f(r.ecc?.duration), f(r.ecc?.pause), res.hasBar ? f(r.xRange * 100, 1) : '', f(p?.thighAtBottom, 1), f(p?.kneeMin, 1), f(p?.hipMin, 1), f(p?.trunkAtBottom, 1), f(p?.trunkMax, 1), f(p?.barVsFootMaxFwd * 100, 1), res.repScores?.[i]?.score ?? '', res.repScores?.[i]?.grade ?? '', res.repScores?.[i]?.cue ?? ''].join(',');
+    return [r.index, f(r.tStart), f(r.tEnd), f(r.rom * 100, 1), f(r.duration), f(r.mv, 3), f(r.mpv, 3), f(r.pv, 3), f(r.timeToPeak), f(res.summary.pctOfBest[i], 1), f(r.ecc?.duration), f(r.ecc?.pause), res.hasBar ? f(r.xRange * 100, 1) : '', f(p?.thighAtBottom, 1), f(p?.kneeMin, 1), f(p?.hipMin, 1), f(p?.trunkAtBottom, 1), f(p?.trunkMax, 1), f(p?.barVsFootMaxFwd * 100, 1), res.repScores?.[i]?.score ?? '', res.repScores?.[i]?.grade ?? '', res.repScores?.[i]?.cue ?? '', ...(extra ? extra.rows[i] ?? [] : [])].join(',');
   });
   const info = [
     `# exercise,${res.exercise}`, `# load_kg,${meta.loadKg ?? ''}`, `# scale_source,${res.scaleSource}`, `# analysis_fps,${f(res.quality.fps, 2)}`,
     `# view_yaw_deg,${f(res.view?.yawDeg, 0)}`, `# note,${res.scaleSource === 'plate' ? 'velocity from plate tracking' : 'velocity estimated from shoulder position and body height'}`,
   ];
-  return [...info, head.join(','), ...rows].join('\n') + '\n';
+  if (extra?.replace) return [...info, extra.header.join(','), ...extra.rows.map(r => r.join(','))].join('\n') + '\n';
+  return [...info, [...head, ...(extra ? extra.header : [])].join(','), ...rows].join('\n') + '\n';
 }
-
-const EX_LABEL = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', other: '槓鈴動作' };
 
 /**
  * 給人看的文字摘要（貼到通訊軟體用）。只放數字和已經列為主要問題的診斷，
@@ -164,11 +183,13 @@ const EX_LABEL = { squat: '背蹲舉', bench: '臥推', deadlift: '硬舉', othe
  */
 export function summaryText(res, meta = {}) {
   if (!res || !res.ok) return '';
+  const ex = res.module ?? getExercise(res.exercise);
+  if (ex.summary) return ex.summary(res, meta);
   const f = (v, d = 2) => { if (!Number.isFinite(v)) return '–'; const t = v.toFixed(d); return Number(t) === 0 ? t.replace('-', '') : t; };
   const lines = [];
   const s = res.summary;
   const load = Number(meta.loadKg) > 0 ? ` ${Number(meta.loadKg)} kg` : '';
-  lines.push(`${EX_LABEL[res.exercise] ?? '槓鈴動作'}${load} × ${res.reps.length} 下`);
+  lines.push(`${ex.name}${load} × ${res.reps.length} 下`);
   if (s && res.reps.length) {
     const last = res.reps[res.reps.length - 1];
     lines.push(`最快 ${f(s.best)} m/s（第 ${s.bestRep} 下）｜最後一下 ${f(last.mv)} m/s｜速度流失 ${f(Math.max(0, s.lossFromBestPct), 0)}%`);
@@ -176,7 +197,8 @@ export function summaryText(res, meta = {}) {
     lines.push(`每下峰值速度：${res.reps.map(r => f(r.pv)).join(' / ')} m/s`);
     lines.push(`平均行程 ${f(s.meanRom * 100, 0)} cm`);
   }
-  if (res.hasPose && res.poseReps?.length) {
+  // 最低點大腿角是深蹲的指標；新的硬舉、臥推模組不印（舊行為的動作照印，和重構前相同）
+  if (res.hasPose && res.poseReps?.length && !['deadlift', 'bench'].includes(ex.capabilities?.poseTable)) {
     const th = res.poseReps.map(p => p.thighAtBottom).filter(Number.isFinite);
     if (th.length) lines.push(`最低點大腿角：${th.map(v => f(v, 0)).join(' / ')}°（0° = 髖膝同高，負值更低）`);
   }

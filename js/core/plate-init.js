@@ -2,17 +2,17 @@
 // prep 需要：{ W, H, bodyH, samples: [{ t, lm, gray }], hi?, exercise?, side? }
 import { rimPolarity, detectPlates, measureEllipse } from './plate.js';
 import { makeTemplate, matchTemplate } from './ncc.js';
-import { wristCenter, analyzeView, SIDE_INDEX } from './pose-metrics.js';
+import { analyzeView } from './pose-metrics.js';
 import { median } from './signal.js';
+import { getExercise } from './exercises/index.js';
 
 /**
- * 「跟著槓鈴一起動」的身體參考點。
+ * 「跟著槓鈴一起動」的身體參考點，由動作模組決定（ex.barAnchor）。
  * 背蹲舉時槓鈴架在肩上，而且手常被槓片擋住、手腕關節點會亂飄，所以用靠近鏡頭那一側的肩膀；
- * 其他動作（臥推、硬舉）槓鈴握在手上，用手腕。
+ * 其他動作（臥推、硬舉、抓舉、挺舉）槓鈴握在手上，用手腕。
  */
 export function barAnchor(lm, exercise, side) {
-  if (exercise === 'squat' && side) { const p = lm[SIDE_INDEX[side].sh]; return { x: p[0], y: p[1] }; }
-  return wristCenter(lm);
+  return getExercise(exercise).barAnchor(lm, side);
 }
 
 export function anchorOf(prep) {

@@ -7,12 +7,15 @@ import { createPlateTracker } from '../core/ncc.js';
 import { createCameraMonitor } from '../core/camera.js';
 import { autoPlate, anchorOf, snapManual as snapCore, plateEllipseRobust as ellipseCore, findAtTap as tapCore } from '../core/plate-init.js';
 import { bodyHeightPx, analyzeView } from '../core/pose-metrics.js';
+import { getExercise, JUMP_ID } from '../core/exercises/index.js';
 
 const MAX_SIDE = 960;       // 分析用的畫面長邊
 const HI_SIDE = 1280;       // 找槓片用的畫面長邊
 const PREPASS_SAMPLES = 12;
 const MSG_BROKEN = '這支影片大部分的畫面讀不出來，檔案可能不完整或已損壞（例如傳輸中斷）。請從手機重新匯出或重新傳一次原始影片。';
 const MAX_ANALYSIS_FPS = 60;
+// 抓舉、挺舉：槓鈴最快每秒超過 2 公尺，慢動作影片多用一些格（docs/lifts/SPEC.md 第 3 節）
+const MAX_OLYMPIC_FPS = 120;
 // 垂直跳：高度由滯空時間換算，時間解析度就是準確度，所以慢動作影片的每一格都要用。
 const MAX_JUMP_FPS = 240;
 // 垂直跳：把送給姿勢模型的時間戳放大。模型在「影片模式」會依時間差平滑關節點，
@@ -140,7 +143,7 @@ export async function prepare(file, settings, onStatus = () => {}) {
   const withPose = samples.filter(s => s.lm);
   const bodyH = withPose.length ? bodyHeightPx(withPose) : NaN;
   const prep = { file, url, video, W, H, fps, fpsMeasured: fpsEst != null, duration, samples, bodyH, hi: kHi > 1.05 ? { W: hiW, H: hiH, k: hiW / W, grays: hiGrays } : null, exercise: settings.exercise, side: withPose.length ? analyzeView(withPose)?.side : null, auto: null, poseSamples: withPose.length, poseUnavailable: engine.unavailable || null, engineInfo: { delegate: engine.delegate, model: engine.model } };
-  if (withPose.length >= 3 && settings.exercise !== 'none' && settings.exercise !== 'cmj') {
+  if (withPose.length >= 3 && settings.exercise !== 'none' && settings.exercise !== JUMP_ID) {
     onStatus('尋找槓片…');
     await tick();
     try { prep.auto = autoPlate(prep); } catch (e) { console.warn('auto plate failed', e); prep.auto = null; }
@@ -163,13 +166,15 @@ export async function run(prep, init, settings, hooks = {}) {
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const fileFps = prep.fps;
-  const jump = settings.exercise === 'cmj';
+  const jump = settings.exercise === JUMP_ID;
+  const ex = jump ? null : getExercise(settings.exercise);
   const tsScale = jump ? JUMP_TS_SCALE : 1;
-  const step = Math.max(1, Math.ceil((fileFps * slow) / (jump ? MAX_JUMP_FPS : MAX_ANALYSIS_FPS) - 1e-6));
+  const step = Math.max(1, Math.ceil((fileFps * slow) / (jump ? MAX_JUMP_FPS : ex.kind === 'olympic' ? MAX_OLYMPIC_FPS : MAX_ANALYSIS_FPS) - 1e-6));
   const stepFps = fileFps / step;
   const start = init ? prep.samples[init.sampleIndex].t : 0;
   let tracker = null;
-  if (init) tracker = createPlateTracker(prep.samples[init.sampleIndex].gray, W, H, init);
+  // 追蹤的搜尋範圍：動作模組可以放大（奧舉的槓鈴很快）；沒有設定就用追蹤器的預設，行為不變
+  if (init) tracker = createPlateTracker(prep.samples[init.sampleIndex].gray, W, H, init, ex?.tracker?.searchR ? { search: Math.max(12, ex.tracker.searchR * init.r) } : {});
   const frames = [], samples = [], cam = [];
   // 鏡頭有沒有在動：挑幾塊人和槓鈴不會經過的背景，逐格量它們的位移
   let monitor = null;
@@ -215,7 +220,7 @@ export async function run(prep, init, settings, hooks = {}) {
     source: 'video', width: W, height: H, fps: stepFps * slow, slow,
     // scaleR：換算比例尺用的半徑。鏡頭偏斜、槓片成橢圓時用垂直半徑（垂直位移被壓縮的比例和它一樣）
     frames, cam: monitor ? cam : null, frameStats, bar: init ? { r: init.r, scaleR: init.ellipse?.b ?? init.r, ellipse: init.ellipse ?? null, samples, init } : null,
-    settings: { exercise: settings.exercise, plateM: settings.plateM, loadKg: settings.loadKg, heightM: settings.heightM },
+    settings: { exercise: settings.exercise, plateM: settings.plateM, loadKg: settings.loadKg, heightM: settings.heightM, ...(settings.sumo ? { sumo: true } : {}) },
     timing: { msPerFrame: (performance.now() - t0) / Math.max(1, frames.length), delegate: eng.delegate, model: eng.model },
     poseUnavailable: eng.unavailable || null,
   };

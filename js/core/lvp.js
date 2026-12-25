@@ -1,8 +1,11 @@
 // 負荷–速度曲線（load–velocity profile）與 1RM 推估。純函式。
 import { linearFit } from './signal.js';
 
+import { EXERCISES, EXERCISE_IDS } from './exercises/index.js';
+
 // 1RM 時的平均速度（v1RM）預設值，單位 m/s。個人差異不小，介面上允許修改。
-export const V1RM_DEFAULT = { squat: 0.30, bench: 0.17, deadlift: 0.25, other: 0.30 };
+// 數值放在各動作模組（ex.v1rm）；v1rm 為 null 的動作（抓舉、挺舉）不提供負荷–速度曲線，不在這張表裡。
+export const V1RM_DEFAULT = Object.fromEntries(EXERCISE_IDS.filter(id => EXERCISES[id].v1rm != null).map(id => [id, EXERCISES[id].v1rm]));
 
 /**
  * points：[{ load（kg）, v（m/s，該重量最快一下的平均速度） }]
