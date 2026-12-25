@@ -1,3 +1,102 @@
-/* 軟式網球的樣式（樁檔）。第一次切到這個運動時才載入。
-   每條規則都要以 [id^="view-soft-tennis-"]、#sport-home[data-sport="soft-tennis"]、#soft-tennis- 或 .soft-tennis- 開頭當範圍；顏色只用 css/app.css 的設計變數。
+/* 軟式網球的樣式（比賽標記）。這個檔和 css/pickleball.css 只差前綴（tests/unit/pickleball-kit.test.mjs 檢查），
+   每條規則都以 #sport-home[data-sport="soft-tennis"]、[id^="view-soft-tennis-"]、#soft-tennis- 或 .soft-tennis- 開頭；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
+.soft-tennis-home { margin-top: 8px; }
+.soft-tennis-home-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.soft-tennis-saved { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.soft-tennis-saved-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); }
+.soft-tennis-saved-main { display: grid; min-width: 0; }
+.soft-tennis-saved-main b { overflow-wrap: anywhere; }
+.soft-tennis-saved-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.soft-tennis-saved-btns .btn, .soft-tennis-toolbar .btn, .soft-tennis-rally-btns .btn, .soft-tennis-shot-btns .btn, .soft-tennis-end-row .btn, .soft-tennis-ed-head .btn, .soft-tennis-special .btn, .soft-tennis-drill-list .btn, .soft-tennis-exports .btn, .soft-tennis-stopwatch .btn, .soft-tennis-video .btn { min-height: 44px; }
+.soft-tennis-setup h2 { margin-top: 6px; }
+.soft-tennis-setup-btns { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.soft-tennis-midstart { margin-top: 14px; }
+.soft-tennis-midstart > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--muted); }
+
+.soft-tennis-tagwrap { display: grid; gap: 12px; }
+.soft-tennis-tagtop, .soft-tennis-videohost, .soft-tennis-tagbottom { display: grid; gap: 12px; min-width: 0; }
+.soft-tennis-scorebar { position: sticky; top: 0; z-index: 3; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 12px; display: grid; gap: 4px; }
+.soft-tennis-sb-top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.soft-tennis-sb-call { font: 700 22px/1.2 var(--font-mono); color: var(--cyan); }
+.soft-tennis-sb-game { color: var(--muted); font-size: 13px; }
+.soft-tennis-sb-lines { display: grid; font-size: 13.5px; }
+.soft-tennis-sb-games { font-size: 12.5px; color: var(--muted); }
+.soft-tennis-sb-flags { display: flex; gap: 6px; flex-wrap: wrap; }
+.soft-tennis-flag { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 0 9px; font-size: 12.5px; }
+.soft-tennis-demo-tag { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 0 8px; font-size: 12px; margin-left: 8px; }
+.soft-tennis-video { display: grid; gap: 4px; }
+.soft-tennis-video-el { width: 100%; max-height: 52vh; background: var(--bg); border-radius: 10px; border: 1px solid var(--line); }
+.soft-tennis-stopwatch { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.soft-tennis-sw-time { font: 700 20px/1 var(--font-mono); min-width: 5.5em; }
+
+.soft-tennis-editor { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; min-width: 0; }
+.soft-tennis-ed-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.soft-tennis-shots { display: flex; flex-wrap: wrap; gap: 6px; }
+.soft-tennis-shots .chip { min-height: 44px; }
+.soft-tennis-shot-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.soft-tennis-shot-ed { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.soft-tennis-ed-sub { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-weight: 600; }
+.soft-tennis-choices { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.soft-tennis-choices-l { flex-basis: 100%; font-size: 12.5px; color: var(--muted); }
+.soft-tennis-choice { appearance: none; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); border-radius: 9px; padding: 6px 10px; min-height: 44px; font: 500 14px/1.3 var(--font-body); cursor: pointer; }
+.soft-tennis-choice.soft-tennis-on { border-color: var(--cyan); color: var(--cyan); background: var(--panel-2); }
+.soft-tennis-choice.soft-tennis-on.soft-tennis-auto { border-style: dashed; }
+.soft-tennis-court-wrap { display: grid; gap: 6px; }
+.soft-tennis-court { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(6, 44px); gap: 3px; max-width: 320px; width: 100%; }
+.soft-tennis-cell { appearance: none; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--muted); font: 600 13px/1 var(--font-mono); cursor: pointer; min-width: 0; }
+.soft-tennis-cell.soft-tennis-opp { background: var(--panel-2); }
+.soft-tennis-cell.soft-tennis-net-above { box-shadow: 0 4px 0 -1px var(--text); }
+.soft-tennis-cell.soft-tennis-start { border-color: var(--coral); color: var(--coral); }
+.soft-tennis-cell.soft-tennis-endz { border-color: var(--cyan); color: var(--cyan); }
+.soft-tennis-special { display: flex; gap: 8px; flex-wrap: wrap; }
+.soft-tennis-end { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.soft-tennis-end-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.soft-tennis-win { flex: 1 1 120px; }
+.soft-tennis-win.soft-tennis-on { border-color: var(--cyan); color: var(--cyan); }
+.soft-tennis-win kbd { margin-left: 6px; font: 400 11px/1 var(--font-mono); color: var(--muted); }
+.soft-tennis-end-detail { display: grid; gap: 8px; }
+.soft-tennis-notes { margin: 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
+.soft-tennis-issues { font-size: 13px; color: var(--muted); }
+.soft-tennis-issues > summary, .soft-tennis-keys > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+.soft-tennis-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.soft-tennis-list h3 { margin-top: 4px; }
+.soft-tennis-rallies { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.soft-tennis-rally { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 10px; padding: 4px 6px; background: var(--panel); }
+.soft-tennis-rally.soft-tennis-cur { border-color: var(--cyan); }
+.soft-tennis-rally-main { appearance: none; background: transparent; border: 0; color: var(--text); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; text-align: left; min-height: 44px; cursor: pointer; font: inherit; padding: 4px; flex: 1 1 200px; min-width: 0; }
+.soft-tennis-r-call { font-family: var(--font-mono); color: var(--cyan); }
+.soft-tennis-rally-btns { display: flex; gap: 6px; }
+
+.soft-tennis-analysis { display: grid; gap: 12px; min-width: 0; }
+.soft-tennis-filters .field.inline select { min-height: 44px; }
+.soft-tennis-sections { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.soft-tennis-sec { display: grid; gap: 6px; align-content: start; }
+.soft-tennis-sec h3 { margin: 0 0 4px; color: var(--text); }
+.soft-tennis-stat { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; border-bottom: 1px dashed var(--line); padding: 3px 0; flex-wrap: wrap; }
+.soft-tennis-stat-l { color: var(--muted); }
+.soft-tennis-stat-v { font-family: var(--font-mono); }
+.soft-tennis-stat-v small { color: var(--warn); margin-left: 6px; }
+.soft-tennis-num { appearance: none; background: transparent; border: 0; border-bottom: 1px dotted var(--cyan); color: var(--cyan); font: inherit; cursor: pointer; padding: 0 4px; min-height: 32px; min-width: 32px; }
+.soft-tennis-tablewrap { overflow-x: auto; max-width: 100%; }
+.soft-tennis-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.soft-tennis-table th, .soft-tennis-table td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+.soft-tennis-table th { color: var(--muted); font-weight: 500; }
+.soft-tennis-table .soft-tennis-stat { border: 0; padding: 0; }
+.soft-tennis-chart { width: 100%; min-height: 170px; }
+.soft-tennis-heat-wrap { display: grid; gap: 4px; }
+.soft-tennis-heat { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; max-width: 300px; }
+.soft-tennis-heat-cell { appearance: none; border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); min-height: 52px; display: grid; place-items: center; font: inherit; cursor: pointer; padding: 2px; }
+.soft-tennis-heat-cell small { color: var(--text); font-size: 11px; }
+.soft-tennis-heat-cell:disabled { cursor: default; opacity: 0.7; }
+.soft-tennis-drill { display: grid; gap: 6px; }
+.soft-tennis-drill-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.soft-tennis-textout textarea { width: 100%; }
+.soft-tennis-swing-note { color: var(--muted); }
+
+@media (min-width: 900px) {
+  .soft-tennis-tagwrap { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; }
+  .soft-tennis-tagtop { grid-column: 1; grid-row: 1; }
+  .soft-tennis-videohost { grid-column: 1; grid-row: 2; }
+  .soft-tennis-tagbottom { grid-column: 2; grid-row: 1 / span 3; }
+}
