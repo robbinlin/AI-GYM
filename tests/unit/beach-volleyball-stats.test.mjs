@@ -1,11 +1,11 @@
 // 沙灘排球功能 A：統計、選項過濾、匯出、驗證、示範資料（docs/beach-volleyball/SPEC.md 8.1 最後一段）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMatch, addRally, validateMatch, endTypeOptions, updateRally, deleteRally, insertRally } from '../../js/sports/beach-volleyball/model.js';
+import { createMatch, addRally, validateMatch, endTypeOptions, updateRally, deleteRally, insertRally, normalizeSets, setSetInfo } from '../../js/sports/beach-volleyball/model.js';
 import { computeStats } from '../../js/sports/beach-volleyball/stats.js';
 import { ralliesCsv, matchJson, parseMatchJson, summaryText, RALLY_FIELDS, RALLY_EXTRA_FIELDS } from '../../js/sports/beach-volleyball/export.js';
-import { makeDemoMatch } from '../../js/sports/beach-volleyball/demo.js';
-import { scoreTimeline, timelineIssues } from '../../js/sports/beach-volleyball/rules.js';
+import { makeDemoMatch, simulateMatch } from '../../js/sports/beach-volleyball/demo.js';
+import { scoreTimeline, timelineIssues, currentState } from '../../js/sports/beach-volleyball/rules.js';
 import { checkLandmarks, landmarks, inCourt, sideOf, COURT } from '../../js/sports/beach-volleyball/court.js';
 
 function small() {
@@ -119,4 +119,106 @@ test('球場：四個角都要、網頂至少一個；界內與兩側', () => {
   assert.equal(checkLandmarks({ c1: 1, c2: 1, c3: 1, c4: 1 }).ok, false);
   assert.equal(inCourt(7.9, 3.9), true); assert.equal(inCourt(8.5, 0), false); assert.equal(inCourt(8.5, 0, 1), true);
   assert.equal(sideOf(-1), 'A'); assert.equal(sideOf(1), 'B'); assert.equal(sideOf(0), null);
+});
+
+// ---------------- 第 1 輪審查之後加的（docs/beach-volleyball/TEST_REPORT.md 第 7 節） ----------------
+function play(m, seq) {
+  for (const ch of seq) m = addRally(m, { set: currentState(m).set, winner: ch === 'U' ? 'Us' : 'Opp' }, 0);
+  return m;
+}
+const base2 = (o = {}) => createMatch({ now: 0, id: 'r1', usSideAtStart: 'left', ...o });
+
+test('統計：局末 5 分的範圍、最長連續得分不跨局、換邊之間的分段', () => {
+  // 10-10 → 我方連 6 分 16-10 → 對方 3 分：局末（任一方 ≥ 16）的只有後面 3 分，我方 0 分
+  const m = play(base2(), 'UO'.repeat(10) + 'U'.repeat(6) + 'OOO');
+  const s = computeStats(m);
+  assert.deepEqual([s.late.n, s.late.d], [0, 3]);
+  assert.equal(computeStats(m, { late: true }).overview.rallies, 3);
+  // 第 1 局最後我方連 2 分（21-19），第 2 局一開始我方連 3 分：最長是 3，不是 5
+  const m2 = play(base2(), 'UO'.repeat(19) + 'UU' + 'UUU');
+  assert.equal(computeStats(m2).overview.longestRun.Us, 3);
+  // 分段：第 1 局我方連 10 分 → 0-0 到 7-0 一段（7 分），7-0 之後一段（3 分）
+  const seg = computeStats(play(base2(), 'U'.repeat(10))).segments;
+  assert.deepEqual(seg.map(x => [x.set, x.us, x.opp]), [[1, 7, 0], [1, 3, 0]]);
+});
+
+test('統計：發球失誤只算「發球隊失分」的；比賽結束後多記的分不進統計', () => {
+  let m = base2();
+  m = addRally(m, { set: 1, winner: 'Us', endType: '發球失誤' }, 0); // 不一致：我方發球、我方得分
+  m = addRally(m, { set: 1, winner: 'Opp', endType: '發球失誤' }, 0); // 我方發球失誤
+  const s = computeStats(m);
+  assert.deepEqual([s.serve.A.errors.n, s.serve.A.serves], [1, 2]);
+  let over = play(base2({ scoring: { bestOf: 1, finalSetPoints: 3 } }), 'UUU');
+  over = addRally(over, { set: 2, winner: 'Opp', endType: '攻擊得分', attacker: '1' }, 0);
+  const so = computeStats(over);
+  assert.equal(so.overview.rallies, 3);
+  assert.equal(so.attack['1'].attempts, 0);
+  assert.match(timelineIssues(over).map(x => x.msg).join('|'), /不計入比分與統計/);
+});
+
+test('改了前面的回合：局數照比分重推、存的局數不同時有提示、normalizeSets 會改回來', () => {
+  let m = play(base2(), 'UO'.repeat(19) + 'UU' + 'UUUUU'); // 第 1 局 21-19，第 2 局 5-0
+  m = updateRally(m, m.rallies[39].id, { winner: 'Opp' }); // 局點那一分改成對方 → 20-20
+  const tl = scoreTimeline(m);
+  assert.deepEqual(tl[41].scoreAfter, { us: 22, opp: 20 }); assert.equal(tl[41].setOver, true);
+  assert.equal(tl[44].set, 2); assert.deepEqual(tl[44].setsAfter, { us: 1, opp: 0 });
+  const msgs = timelineIssues(m).map(x => x.msg);
+  assert.ok(msgs.some(x => /依比分算是第 1 局/.test(x)), msgs.join('|'));
+  const { match, moved } = normalizeSets(m);
+  assert.equal(moved, 2);
+  assert.deepEqual(timelineIssues(match), []);
+  assert.deepEqual(match.rallies.slice(40, 42).map(r => r.set), [1, 1]);
+});
+
+test('每一局開始前改發球隊、發球順序、起始邊（setSetInfo）', () => {
+  let m = play(base2(), 'U'.repeat(21)); // 第 1 局 21-0
+  assert.equal(currentState(m).serveTeam, 'Opp', '預設第 2 局由另一隊先發');
+  m = setSetInfo(m, 2, { serveTeam: 'Us', serveOrder: { Us: ['B', 'A'], Opp: ['2', '1'] }, usSideAtStart: 'left' }, 0);
+  const st = currentState(m);
+  assert.deepEqual([st.set, st.serveTeam, st.server, st.usSide], [2, 'Us', 'B', 'left']);
+  m = play(m, 'O');
+  assert.equal(currentState(m).server, '2');
+});
+
+test('技術暫停：開始時總分已超過 21（startScore）不會在第一分觸發', () => {
+  const m = play(base2({ startScore: { set: 1, sets: { us: 0, opp: 0 }, points: { us: 15, opp: 10 } } }), 'UO');
+  assert.equal(scoreTimeline(m).some(d => d.ttoAfter), false);
+});
+
+test('匯入驗證：壞的局數、備註、起始邊、發球修正、計分設定、發球順序、開始比分、文字欄位、重複的球員代號都拒絕', () => {
+  const ok = play(base2(), 'UOU');
+  assert.equal(validateMatch(ok).ok, true);
+  const bad = [
+    (m) => { m.rallies[0].set = 0; }, (m) => { m.rallies[0].set = 1e9; }, (m) => { m.rallies[0].note = 5; },
+    (m) => { m.meta.usSideAtStart = 'up'; }, (m) => { m.sets[0].usSideAtStart = 'up'; },
+    (m) => { m.rallies[0].override = { serveTeam: 'X' }; }, (m) => { m.rallies[0].override = { serveTeam: 'Us', server: '1' }; },
+    (m) => { m.meta.scoring.setPoints = 0; }, (m) => { m.meta.scoring.bestOf = 2; }, (m) => { m.meta.scoring.cap = 5; },
+    (m) => { m.meta.scoring.switchEvery = null; m.meta.scoring.switchEvery = 'x'; }, (m) => { m.meta.scoring.ttoAt = -1; },
+    (m) => { m.sets[0].serveOrder = { Us: ['A', 'A'] }; }, (m) => { m.sets[0].serveOrder = { Us: ['A', '1'] }; },
+    (m) => { m.meta.startScore = { set: 1, sets: { us: 0, opp: 0 }, points: { us: -1, opp: 0 } }; },
+    (m) => { m.meta.title = 5; }, (m) => { m.meta.us.name = {}; }, (m) => { m.meta.opp.players[0].id = 'A'; },
+  ];
+  bad.forEach((f, i) => { const m = JSON.parse(JSON.stringify(ok)); f(m); assert.equal(validateMatch(m).ok, false, `第 ${i + 1} 種壞資料沒有被拒絕`); });
+  { const m = JSON.parse(JSON.stringify(ok)); m.version = 2; assert.match(validateMatch(m).errors.join(), /比這個程式新/, '版本 2（只比現在新一版）也要拒絕'); }
+  { const m = JSON.parse(JSON.stringify(ok)); m.meta.opp.players[0].id = 'A'; assert.match(validateMatch(m).errors.join(), /不能重複/); }
+  // 審查時能讓畫面壞掉的那一種：serveOrder 一隊是 null → 視為沒給，另一隊沿用，算得出來
+  const m = JSON.parse(JSON.stringify(ok)); m.sets[0].serveOrder = { Us: null };
+  assert.equal(validateMatch(m).ok, true);
+  assert.doesNotThrow(() => scoreTimeline(m));
+});
+
+test('CSV：公式注入防護、Score_After、比分欄位', () => {
+  let m = createMatch({ now: 0, usName: '=1+1', usPlayers: ['@SUM(A1)', '-甲'], oppName: '+對', usSideAtStart: 'left' });
+  m = addRally(m, { set: 1, winner: 'Opp', note: '=HYPERLINK("x")' }, 0);
+  const line = ralliesCsv(m).slice(1).split('\r\n')[1];
+  assert.ok(line.startsWith("1,0-0,R001,'=1+1,'@SUM(A1),,'+對,Y,"), line);
+  assert.ok(line.includes(`"'=HYPERLINK(""x"")"`), line);
+  assert.ok(!/,=|,@|,\+/.test(line), line);
+  assert.ok(line.includes(',0-1,'), 'Score_After 是這一分之後的比分');
+});
+
+test('示範與模擬：接發球輪得分率跟著指定的那一隊', () => {
+  const m = simulateMatch({ seed: 3, pSideout: { Us: 0.9, Opp: 0.3 }, details: false });
+  const s = computeStats(m);
+  assert.ok(s.sideout.Us.team.p > 0.75 && s.sideout.Opp.team.p < 0.45, `${s.sideout.Us.team.p} ${s.sideout.Opp.team.p}`);
 });

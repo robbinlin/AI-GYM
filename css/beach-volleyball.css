@@ -21,3 +21,8 @@
 .beach-volleyball-table { width: 100%; border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
 .beach-volleyball-table th, .beach-volleyball-table td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .beach-volleyball-summary { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); }
+.beach-volleyball-saved-list { list-style: none; padding: 0; display: grid; gap: 6px; }
+.beach-volleyball-saved-list li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.beach-volleyball-saved-list .btn { min-height: 44px; white-space: normal; text-align: left; }
+.beach-volleyball-setsetup .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.beach-volleyball-setsetup select { width: 100%; min-height: 40px; }

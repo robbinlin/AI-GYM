@@ -68,7 +68,8 @@ export function scoreTimeline(match) {
   function beginSet(n, keepPoints) {
     const info = setInfo(n);
     const first = info?.serveTeam ?? (prevSetFirst ? other(prevSetFirst) : 'Us');
-    const order = info?.serveOrder ? { ...defaultOrder(match), ...info.serveOrder } : (prevOrder ?? defaultOrder(match));
+    const fallback = prevOrder ?? defaultOrder(match);
+    const order = { Us: info?.serveOrder?.Us ?? fallback.Us, Opp: info?.serveOrder?.Opp ?? fallback.Opp }; // 只給一隊時，另一隊沿用
     st = { first, order, serveTeam: first, turns: { Us: 0, Opp: 0 }, server: null, turnNo: 0, over: false };
     st.server = order[first][0]; st.turns[first] = 1;
     prevSetFirst = first; prevOrder = order;
@@ -78,13 +79,13 @@ export function scoreTimeline(match) {
   }
 
   for (const r of match?.rallies ?? []) {
-    const want = r.set ?? setNo;
-    if (!started) { setNo = want; beginSet(setNo, !!start && want === (start?.set ?? 1)); started = true; }
-    else if (want > setNo) {
-      // 換局：上一局沒打完也照樣開新局（timelineIssues 會報）
-      if (!st.over) usSide = flipSide(usSide);
-      setNo = want; beginSet(setNo, false);
-    }
+    // 局數由比分推：上一局打完，下一個回合就是下一局（回合存的 set 只是紀錄，不同時 timelineIssues 會報）。
+    // 只有「精華剪輯」（edited，比分未知）時才照回合存的 set 換局。
+    if (!started) { setNo = edited ? (r.set ?? setNo) : setNo; beginSet(setNo, !!start); started = true; }
+    else if (edited) {
+      const want = r.set ?? setNo;
+      if (want > setNo) { usSide = flipSide(usSide); setNo = want; beginSet(setNo, false); }
+    } else if (st.over && !matchOver) { setNo++; beginSet(setNo, false); }
     // override：這一分的發球隊與發球者
     if (r.override?.serveTeam && TEAMS.includes(r.override.serveTeam)) {
       const t = r.override.serveTeam;
@@ -92,7 +93,9 @@ export function scoreTimeline(match) {
       const srv = r.override.server ?? null;
       if (srv) { st.server = srv; const idx = st.order[t].indexOf(srv); if (idx >= 0) st.turns[t] = idx + 1; }
     }
-    const counted = r.kind !== 'replay' && (r.winner === 'Us' || r.winner === 'Opp');
+    const scoring = r.kind !== 'replay' && (r.winner === 'Us' || r.winner === 'Opp');
+    const ignored = scoring && matchOver; // 比賽結束後還記的分：不計入比分，也不計入統計
+    const counted = scoring && !ignored;
     const before = { ...points };
     const setsBefore = { ...sets };
     const serveTeam = st.serveTeam;
@@ -108,7 +111,7 @@ export function scoreTimeline(match) {
     }
     let isSideout = false, switchAfter = false, ttoAfter = false, winnerOfSet = null;
     const sideDuring = usSide;
-    if (counted && !st.over && !matchOver) {
+    if (counted) {
       const w = r.winner;
       points[key(w)]++;
       isSideout = w !== serveTeam;
@@ -125,13 +128,13 @@ export function scoreTimeline(match) {
       } else if (!edited) {
         const every = isFinalSet(sc, setNo) ? sc.finalSwitchEvery : sc.switchEvery;
         if (every && total % every === 0) { switchAfter = true; usSide = flipSide(usSide); }
-        if (sc.ttoAt != null && !isFinalSet(sc, setNo) && !ttoDone && total >= sc.ttoAt) { ttoAfter = true; ttoDone = true; }
+        if (sc.ttoAt != null && !isFinalSet(sc, setNo) && !ttoDone && total === sc.ttoAt) { ttoAfter = true; ttoDone = true; }
       }
     }
     out.push({
-      id: r.id, set: setNo, kind: r.kind ?? 'point', counted,
+      id: r.id, set: setNo, storedSet: r.set ?? null, kind: r.kind ?? 'point', counted, ignored,
       scoreBefore: before, scoreAfter: { ...points }, setsBefore, setsAfter: { ...sets },
-      serveTeam, server, serviceTurn, isSideout, switchAfter, ttoAfter, usSide: sideDuring,
+      serveTeam, server, serviceTurn, isSideout, switchAfter, ttoAfter, usSide: sideDuring, order: { Us: [...st.order.Us], Opp: [...st.order.Opp] },
       setPointFor, matchPointFor, setOver: !!winnerOfSet, setWinner: winnerOfSet, matchOver, scoreKnown: !edited,
     });
   }
@@ -145,12 +148,13 @@ export function currentState(match) {
   if (!tl.length) {
     const info = (match?.sets ?? []).find(s => s.no === (match?.meta?.startScore?.set ?? 1));
     const first = info?.serveTeam ?? 'Us';
-    const order = info?.serveOrder ? { ...defaultOrder(match), ...info.serveOrder } : defaultOrder(match);
+    const d0 = defaultOrder(match);
+    const order = { Us: info?.serveOrder?.Us ?? d0.Us, Opp: info?.serveOrder?.Opp ?? d0.Opp };
     const p = match?.meta?.startScore?.points ?? { us: 0, opp: 0 };
     const setNo = match?.meta?.startScore?.set ?? 1;
     const every = isFinalSet(sc, setNo) ? sc.finalSwitchEvery : sc.switchEvery;
     const total = (p.us ?? 0) + (p.opp ?? 0);
-    return { set: setNo, points: { us: p.us ?? 0, opp: p.opp ?? 0 }, sets: { ...(match?.meta?.startScore?.sets ?? { us: 0, opp: 0 }) }, serveTeam: first, server: order[first][0], usSide: match?.meta?.usSideAtStart ?? null, toSwitch: every - (total % every), matchOver: false, setOver: false };
+    return { set: setNo, points: { us: p.us ?? 0, opp: p.opp ?? 0 }, sets: { us: 0, opp: 0, ...(match?.meta?.startScore?.sets ?? {}) }, serveTeam: first, server: order[first][0], order, usSide: info?.usSideAtStart ?? match?.meta?.usSideAtStart ?? null, toSwitch: every - (total % every), matchOver: false, setOver: false, scoreKnown: !match?.meta?.edited, ralliesInSet: 0 };
   }
   // 再加一個假的回合就能讀到「下一分」的發球隊與發球者
   const last = tl[tl.length - 1];
@@ -159,7 +163,7 @@ export function currentState(match) {
   const setNo = nx.set;
   const every = isFinalSet(sc, setNo) ? sc.finalSwitchEvery : sc.switchEvery;
   const total = nx.scoreBefore.us + nx.scoreBefore.opp;
-  return { set: setNo, points: nx.scoreBefore, sets: nx.setsBefore, serveTeam: nx.serveTeam, server: nx.server, usSide: nx.usSide, toSwitch: every - (total % every), matchOver: last.matchOver, setOver: last.setOver, setPointFor: nx.setPointFor, matchPointFor: nx.matchPointFor, scoreKnown: nx.scoreKnown };
+  return { set: setNo, points: nx.scoreBefore, sets: nx.setsBefore, serveTeam: nx.serveTeam, server: nx.server, order: nx.order, usSide: nx.usSide, toSwitch: every - (total % every), matchOver: last.matchOver, setOver: last.setOver, setPointFor: nx.setPointFor, matchPointFor: nx.matchPointFor, scoreKnown: nx.scoreKnown, ralliesInSet: tl.filter(d => d.set === setNo).length, lastSet: last.set, lastScore: last.scoreAfter };
 }
 
 /** 紀錄裡可能的問題（不擋操作，只提示）。回傳 [{ id, msg }] */
@@ -169,7 +173,8 @@ export function timelineIssues(match, tl = scoreTimeline(match)) {
   rallies.forEach((r, i) => {
     const d = tl[i];
     if (r.kind !== 'replay' && !r.winner && i < rallies.length - 1) issues.push({ id: r.id, msg: '這個回合還沒記得分方，後面卻已經有回合。' });
-    if (i > 0 && tl[i - 1].matchOver && d.counted) issues.push({ id: r.id, msg: '比賽已經結束，後面還有計分的回合。' });
+    if (d.ignored) issues.push({ id: r.id, msg: '比賽已經結束，這一分不計入比分與統計。' });
+    if (d.scoreKnown && d.storedSet != null && d.storedSet !== d.set) issues.push({ id: r.id, msg: `這個回合記在第 ${d.storedSet} 局，依比分算是第 ${d.set} 局（前面的回合改過，或上一局沒打完／已經結束）。` });
     if (d.counted && r.winner) {
       const recvTeam = other(d.serveTeam);
       if (r.receiver && teamOfPlayer(match, r.receiver) !== recvTeam) issues.push({ id: r.id, msg: '接發球的人不是接發球隊的球員。' });

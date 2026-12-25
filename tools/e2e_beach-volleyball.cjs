@@ -68,6 +68,8 @@ async function run(W, H) {
     await page.click(`#beach-volleyball-win-${team}`);
     if (end) await page.click(`#beach-volleyball-endtypes [data-end="${end}"]`); else await page.click('#beach-volleyball-skip');
   }
+  const ts0 = await R(() => ({ n: document.querySelector('#beach-volleyball-status').dataset.toSwitch, text: document.querySelector('#beach-volleyball-status').textContent }));
+  check(`${tag} 狀態列「再 7 分換邊」`, ts0.n === '7' && ts0.text.includes('再 7 分換邊'), JSON.stringify(ts0));
   let okSeq = true, firstBad = '', switches = [];
   for (let k = 0; k < 16; k++) {
     const st = await status();
@@ -146,17 +148,50 @@ async function run(W, H) {
   await page.waitForSelector('#view-beach-volleyball-score:not([hidden])');
   check(`${tag} JSON 載入回來比分相同`, JSON.stringify(await status()) === JSON.stringify(before));
 
-  // ---------- 第 3 局前 6 分（決勝局每 5 分換邊）：用新的一場，第 1 局 21-0、第 2 局 0-21 ----------
+  // ---------- 開新的一場不會蓋掉上一場；第 2 局開始前改發球隊；第 3 局（決勝局每 5 分換邊） ----------
   await page.click('#btn-home');
   await page.waitForSelector('#beach-volleyball-start');
   await page.click('#beach-volleyball-start');
   await page.waitForSelector('#view-beach-volleyball-score:not([hidden])');
-  for (let i = 0; i < 21; i++) await point('Us');
+  await page.click('#beach-volleyball-win-Us'); await page.click('#beach-volleyball-skip'); // 新的一場記一分就會存
+  await page.click('#btn-home');
+  await page.waitForSelector('#beach-volleyball-saved');
+  const savedN = await R(() => [...document.querySelectorAll('#beach-volleyball-saved [data-resume]')].map(b => b.textContent));
+  // 前面載入同一份 JSON 時存成另一場（同一個 id 不蓋掉），所以是 3 場：新的 1 回合＋兩場 24 回合
+  check(`${tag} 開新的一場、載入檔案都不會蓋掉舊的：裝置上 3 場，首頁只畫一次`, savedN.length === 3 && savedN[0].includes('1 個回合') && savedN.filter(t => t.includes('24 個回合')).length === 2 && (await R(() => document.querySelectorAll('.beach-volleyball-setup').length)) === 1, JSON.stringify(savedN));
+  await page.click('#beach-volleyball-saved li:nth-child(2) [data-resume]');
+  await page.waitForSelector('#view-beach-volleyball-score:not([hidden])');
+  check(`${tag} 打開舊的那一場：比分相同`, JSON.stringify(await status()) === JSON.stringify(before));
+  await page.click('#btn-home');
+  await page.locator('#beach-volleyball-saved [data-resume]', { hasText: '1 個回合' }).click(); // 打開過的會排到最前面，所以用內容找
+  await page.waitForSelector('#view-beach-volleyball-score:not([hidden])');
+  for (let i = 0; i < 20; i++) await point('Us'); // 第 1 局 21-0
+  const s2 = await status();
+  await page.selectOption('#beach-volleyball-set-first', 'Us'); // 猜邊結果：第 2 局我方先發
+  await page.selectOption('#beach-volleyball-set-us-first', 'B');
+  const s2b = await status();
+  check(`${tag} 第 2 局開始前：預設對方先發；改成我方、乙先發之後狀態列跟著變`, s2.set === 2 && s2.serve === 'Opp' && s2b.serve === 'Us' && s2b.server === 'B', `${JSON.stringify(s2)} ${JSON.stringify(s2b)}`);
   for (let i = 0; i < 21; i++) await point('Opp');
   const s3 = await status();
   let sw3 = [];
   for (let k = 0; k < 6; k++) { await point(k % 2 ? 'Opp' : 'Us'); if ((await status()).sw) sw3.push(k + 1); }
-  check(`${tag} 第 3 局：我方先發（第 2 局由對方先發）、比分 0:0、每 5 分換邊`, s3.set === 3 && s3.serve === 'Us' && s3.pts === '0 : 0' && JSON.stringify(sw3) === '[5]', `${JSON.stringify(s3)} ${JSON.stringify(sw3)}`);
+  check(`${tag} 第 3 局：由第 2 局先發的另一隊（對方）先發、比分 0:0、每 5 分換邊`, s3.set === 3 && s3.serve === 'Opp' && s3.pts === '0 : 0' && JSON.stringify(sw3) === '[5]', `${JSON.stringify(s3)} ${JSON.stringify(sw3)}`);
+
+  // ---------- 一局決勝到 3 分：比賽結束後方向鍵不記；CSV 的公式注入防護 ----------
+  await page.click('#btn-home');
+  await page.waitForSelector('#beach-volleyball-start');
+  await page.fill('#beach-volleyball-us-name', '=1+1');
+  await page.selectOption('#beach-volleyball-best-of', '1');
+  await page.fill('#beach-volleyball-final-points', '3');
+  await page.click('#beach-volleyball-start');
+  await page.waitForSelector('#view-beach-volleyball-score:not([hidden])');
+  for (let i = 0; i < 3; i++) await point('Us');
+  await page.keyboard.press('ArrowRight');
+  const ov = await R(() => ({ over: !!document.querySelector('#beach-volleyball-over'), pending: !!document.querySelector('#beach-volleyball-endtypes'), n: document.querySelectorAll('#beach-volleyball-list .beach-volleyball-rally').length, status: document.querySelector('#beach-volleyball-status').textContent }));
+  check(`${tag} 比賽結束後按方向鍵不會多記一分；狀態列寫比賽結束`, ov.over && !ov.pending && ov.n === 3 && /比賽結束/.test(ov.status), JSON.stringify(ov));
+  const [dl2] = await Promise.all([page.waitForEvent('download'), page.click('#beach-volleyball-csv')]);
+  const csv2 = fs.readFileSync(await dl2.path(), 'utf8');
+  check(`${tag} CSV：以 = 開頭的隊名前面加 '（不會變成公式）`, csv2.includes(",'=1+1,") && !csv2.includes(',=1+1,'), csv2.split('\r\n')[1]);
 
   // ---------- 示範與統計 ----------
   await page.click('#btn-home');
@@ -172,8 +207,14 @@ async function run(W, H) {
   await page.screenshot({ path: path.join(OUT, `bv_analysis_${W}.png`), fullPage: true });
   check(`${tag} 統計頁沒有橫向溢出`, (await overflow()) <= 0, String(await overflow()));
 
-  // ---------- 回首頁、切到別的運動再切回來 ----------
+  // ---------- 裝置上有打不開的紀錄（較新版本）：說明，不刪、不蓋 ----------
+  await R(() => { const ix = JSON.parse(localStorage.getItem('motionlab.beach-volleyball.matches') || '[]'); localStorage.setItem('motionlab.beach-volleyball.match.future1', JSON.stringify({ sport: 'beach-volleyball', version: 99 })); localStorage.setItem('motionlab.beach-volleyball.matches', JSON.stringify(['future1', ...ix])); });
   await page.click('#btn-home');
+  await page.waitForSelector('#beach-volleyball-start');
+  const badNote = await R(() => ({ note: document.querySelector('#beach-volleyball-bad-saved')?.textContent || '', kept: !!localStorage.getItem('motionlab.beach-volleyball.match.future1') }));
+  check(`${tag} 打不開的紀錄（較新版本）：首頁說明、資料保留`, /打不開/.test(badNote.note) && badNote.kept, JSON.stringify(badNote));
+
+  // ---------- 切到別的運動再切回來（現在在首頁） ----------
   await R(() => window.__motionlab.setSport('lift'));
   await page.waitForFunction(() => window.__motionlab.state.sport === 'lift');
   await R(() => window.__motionlab.setSport('beach-volleyball'));

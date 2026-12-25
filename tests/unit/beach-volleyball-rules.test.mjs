@@ -245,10 +245,43 @@ const MUTANTS = [
   ['得分後不換發球隊', 'st.serveTeam = w; st.turnNo++;', 'st.turnNo++;'],
   ['局分用 25', '(isFinalSet(sc, setNo) ? sc.finalSetPoints : sc.setPoints)', '(isFinalSet(sc, setNo) ? sc.finalSetPoints : 25)'],
   ['領先 1 分就結束', 'a - b >= 2', 'a - b >= 1'],
-  ['技術暫停重複觸發', '!ttoDone && total >= sc.ttoAt', 'total >= sc.ttoAt'],
+  ['技術暫停重複觸發', '!ttoDone && total === sc.ttoAt', 'total >= sc.ttoAt'],
   ['isSideout 判反', 'isSideout = w !== serveTeam;', 'isSideout = w === serveTeam;'],
   ['下一局由同一隊先發', 'prevSetFirst ? other(prevSetFirst)', 'prevSetFirst ? prevSetFirst'],
+  ['再幾分換邊算錯', 'toSwitch: every - (total % every), matchOver: last.matchOver', 'toSwitch: every - (total % every) + 1, matchOver: last.matchOver'],
+  ['精華剪輯換局時不換邊', 'if (want > setNo) { usSide = flipSide(usSide); setNo = want;', 'if (want > setNo) { setNo = want;'],
+  ['有得分方的重打也計分', "const scoring = r.kind !== 'replay' && (r.winner === 'Us' || r.winner === 'Opp');", "const scoring = (r.winner === 'Us' || r.winner === 'Opp');"],
+  ['比賽結束後的分照樣計入', 'const ignored = scoring && matchOver;', 'const ignored = false;'],
+  ['局數照存的欄位，不照比分', '} else if (st.over && !matchOver) { setNo++; beginSet(setNo, false); }', '} else if ((r.set ?? setNo) > setNo) { setNo = r.set; beginSet(setNo, false); }'],
 ];
+/** 其他會被改壞的地方（toSwitch、精華剪輯換局、重打、比賽結束後、改了前面的回合）：任何一項不對就回 true */
+function extraChecks(R) {
+  // 再幾分換邊
+  let m = base();
+  if (R.currentState(m).toSwitch !== 7) return true;
+  m = play(m, 'UUU', R);
+  if (R.currentState(m).toSwitch !== 4) return true;
+  // 精華剪輯：比分未知，局數照存的欄位；換局時我方換邊
+  let e = base({ edited: true });
+  e = addRally(e, { set: 1, winner: 'Us' }, 0); e = addRally(e, { set: 2, winner: 'Us' }, 0);
+  const et = R.scoreTimeline(e);
+  if (et[0].usSide !== 'left' || et[1].usSide !== 'right' || et[1].set !== 2) return true;
+  // 有得分方的重打不計分
+  let rp = addRally(base(), { set: 1, kind: 'replay', winner: 'Us' }, 0);
+  if (R.scoreTimeline(rp)[0].counted || R.currentState(rp).points.us !== 0) return true;
+  // 比賽結束後還記的分：不計
+  let over = play(base({ scoring: { bestOf: 1, finalSetPoints: 3 } }), 'UUU', R);
+  over = addRally(over, { set: 2, winner: 'Opp' }, 0);
+  const ot = R.scoreTimeline(over);
+  if (ot[3].counted || !ot[3].ignored || ot[3].scoreAfter.opp !== 0) return true;
+  // 改了第 1 局的局點那一分（21-19 改成對方得分 → 20-20）：之後我方連 2 分 22-20 結束第 1 局，剩下 3 分算第 2 局
+  let fl = play(base(), 'UO'.repeat(19) + 'UU' + 'UUUUU', R);
+  fl = updateRally(fl, fl.rallies[39].id, { winner: 'Opp' });
+  const ft = R.scoreTimeline(fl);
+  const lastF = ft[ft.length - 1];
+  if (!ft[41].setOver || ft[41].scoreAfter.us !== 22 || ft[41].scoreAfter.opp !== 20 || lastF.set !== 2 || lastF.scoreAfter.us !== 3 || lastF.setsAfter.us !== 1) return true;
+  return false;
+}
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bv-mut-'));
 async function loadMutant(from, to) {
   assert.ok(SRC.includes(from), `改壞的位置找不到：${from}`);
@@ -270,6 +303,7 @@ async function caught(R) {
     if (t3.find(d => d.set === 2)?.serveTeam !== 'Opp') return true;
     if (JSON.stringify(t3.filter(d => d.set === 3 && d.switchAfter).map(d => d.scoreAfter.us + d.scoreAfter.opp)) !== '[5,10,15,20,25]') return true;
     for (let s = 1; s <= 40; s++) if (properties(randomMatch(s), R).length) return true;
+    if (extraChecks(R)) return true;
   } catch { return true; }
   return false;
 }

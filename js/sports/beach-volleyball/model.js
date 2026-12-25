@@ -1,6 +1,6 @@
 // 沙灘排球的記分表資料模型（docs/beach-volleyball/SPEC.md 4.1、5.4）。純函式，Node 可直接測。
 // 比分、發球者、換邊不存，由 rules.js 重算。這裡只管資料的形狀、驗證與編輯（每個編輯都回傳新的 match，不改原物件）。
-import { DEFAULT_SCORING, other, teamOfPlayer } from './rules.js';
+import { DEFAULT_SCORING, other, scoreTimeline } from './rules.js';
 
 export const SPORT = 'beach-volleyball';
 export const VERSION = 1;
@@ -88,29 +88,55 @@ export function validateMatch(obj) {
   if (!isNum(obj.version)) errors.push('缺少版本號。');
   else if (obj.version > VERSION) errors.push(`紀錄的版本（${obj.version}）比這個程式新，請更新後再開。`);
   const m = obj.meta;
+  const ids = { Us: [], Opp: [] };
+  const intIn = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
   if (!m || typeof m !== 'object') errors.push('缺少比賽資訊（meta）。');
   else {
-    for (const t of ['us', 'opp']) {
+    for (const k of ['title', 'date', 'event', 'venue']) if (!nullable(m[k], isStr)) errors.push(`比賽資訊 ${k} 要是文字。`);
+    for (const [t, T] of [['us', 'Us'], ['opp', 'Opp']]) {
       const team = m[t];
-      if (!team || !Array.isArray(team.players) || team.players.length !== 2 || !team.players.every(p => p && isStr(p.id) && isStr(p.name ?? ''))) errors.push(`${t === 'us' ? '我方' : '對方'}要剛好兩位球員。`);
+      if (!team || !nullable(team.name, isStr) || !Array.isArray(team.players) || team.players.length !== 2 || !team.players.every(p => p && isStr(p.id) && p.id && nullable(p.name, isStr))) errors.push(`${t === 'us' ? '我方' : '對方'}要剛好兩位球員。`);
+      else ids[T] = team.players.map(p => p.id);
     }
-    if (m.scoring) {
+    const all = [...ids.Us, ...ids.Opp];
+    if (new Set(all).size !== all.length) errors.push('四位球員的代號不能重複。');
+    if (m.scoring != null) {
       const s = m.scoring;
-      for (const k of ['setPoints', 'finalSetPoints', 'bestOf', 'switchEvery', 'finalSwitchEvery']) if (s[k] != null && !(isNum(s[k]) && s[k] >= 1)) errors.push(`計分設定 ${k} 不對。`);
-      if (s.cap != null && !isNum(s.cap)) errors.push('計分設定 cap 不對。');
+      if (typeof s !== 'object') errors.push('計分設定不對。');
+      else {
+        for (const k of ['setPoints', 'finalSetPoints', 'switchEvery', 'finalSwitchEvery']) if (s[k] != null && !intIn(s[k], 1, 99)) errors.push(`計分設定 ${k} 不對。`);
+        if (s.bestOf != null && !(intIn(s.bestOf, 1, 9) && s.bestOf % 2 === 1)) errors.push('局數要是 1、3、5 這類奇數。');
+        const sp = Math.max(s.setPoints ?? 21, s.finalSetPoints ?? 15);
+        if (s.cap != null && !(intIn(s.cap, 1, 199) && s.cap >= sp)) errors.push('計分設定 cap（封頂）要是不小於局分的整數。');
+        if (s.ttoAt != null && !intIn(s.ttoAt, 1, 199)) errors.push('計分設定 ttoAt 不對。');
+      }
     }
     if (m.usSideAtStart != null && !SIDES.includes(m.usSideAtStart)) errors.push('我方一開始的位置不對。');
+    if (m.startScore != null) {
+      const ss = m.startScore;
+      const ok = ss && typeof ss === 'object' && intIn(ss.set, 1, 9) && ss.sets && intIn(ss.sets.us ?? 0, 0, 9) && intIn(ss.sets.opp ?? 0, 0, 9) && ss.points && intIn(ss.points.us ?? 0, 0, 199) && intIn(ss.points.opp ?? 0, 0, 199);
+      if (!ok) errors.push('開始時的比分（startScore）不對。');
+    }
+    if (m.edited != null && typeof m.edited !== 'boolean') errors.push('精華剪輯的標記不對。');
   }
+  const okId = (team, v) => ids[team].includes(v);
+  const goodTeamOrder = (t, o) => o == null || (Array.isArray(o) && o.length === 2 && o.every(v => okId(t, v)) && o[0] !== o[1]);
+  const goodOrder = (so) => typeof so === 'object' && goodTeamOrder('Us', so.Us) && goodTeamOrder('Opp', so.Opp);
   if (!Array.isArray(obj.sets)) errors.push('缺少各局資訊（sets）。');
-  else for (const s of obj.sets) if (!s || !isNum(s.no) || (s.serveTeam != null && !['Us', 'Opp'].includes(s.serveTeam))) { errors.push('各局資訊有誤。'); break; }
+  else for (const s of obj.sets) {
+    const bad = !s || typeof s !== 'object' || !intIn(s.no, 1, 9) || (s.serveTeam != null && !['Us', 'Opp'].includes(s.serveTeam))
+      || (s.usSideAtStart != null && !SIDES.includes(s.usSideAtStart))
+      || (s.serveOrder != null && !goodOrder(s.serveOrder));
+    if (bad) { errors.push('各局資訊（發球隊、發球順序、起始邊）有誤。'); break; }
+  }
   if (!Array.isArray(obj.rallies)) errors.push('缺少回合（rallies）。');
   else {
-    const ids = new Set();
+    const rid = new Set();
     obj.rallies.forEach((r, i) => {
       const where = `第 ${i + 1} 個回合`;
       if (!r || typeof r !== 'object') { errors.push(`${where}不是物件。`); return; }
-      if (!isStr(r.id) || ids.has(r.id)) errors.push(`${where}的編號重複或缺少。`); ids.add(r.id);
-      if (!isNum(r.set) || r.set < 1) errors.push(`${where}的局數不對。`);
+      if (!isStr(r.id) || rid.has(r.id)) errors.push(`${where}的編號重複或缺少。`); rid.add(r.id);
+      if (!intIn(r.set, 1, 9)) errors.push(`${where}的局數不對。`);
       if (!['point', 'replay'].includes(r.kind ?? 'point')) errors.push(`${where}的種類不對。`);
       if (!nullable(r.winner, v => v === 'Us' || v === 'Opp')) errors.push(`${where}的得分方不對。`);
       if (!nullable(r.endType, v => END_TYPE_IDS.includes(v))) errors.push(`${where}的結束方式不對。`);
@@ -119,11 +145,24 @@ export function validateMatch(obj) {
       if (!nullable(r.serveKind, v => SERVE_KINDS.includes(v))) errors.push(`${where}的發球方式不對。`);
       if (!nullable(r.tStart, isNum) || !nullable(r.tEnd, isNum)) errors.push(`${where}的時間不對。`);
       if (!nullable(r.note, isStr)) errors.push(`${where}的備註不對。`);
-      for (const k of ['receiver', 'attacker']) if (r[k] != null && !teamOfPlayer(obj, r[k])) errors.push(`${where}的 ${k} 不是這場的球員。`);
-      if (r.override != null && !(typeof r.override === 'object' && ['Us', 'Opp'].includes(r.override.serveTeam))) errors.push(`${where}的發球修正不對。`);
+      if (!nullable(r.touches, v => intIn(v, 0, 99))) errors.push(`${where}的觸球數不對。`);
+      for (const k of ['receiver', 'attacker']) if (r[k] != null && !(okId('Us', r[k]) || okId('Opp', r[k]))) errors.push(`${where}的 ${k} 不是這場的球員。`);
+      if (r.override != null && !(typeof r.override === 'object' && ['Us', 'Opp'].includes(r.override.serveTeam) && (r.override.server == null || okId(r.override.serveTeam, r.override.server)))) errors.push(`${where}的發球修正不對。`);
     });
   }
+  if (!errors.length) {
+    // 最後一關：真的算一次，算不出來的檔案不收（避免載入後畫面壞掉）
+    try { scoreTimeline(obj); } catch (e) { errors.push(`這份紀錄算不出比分：${e.message}`); }
+  }
   return errors.length ? { ok: false, errors, match: null } : { ok: true, errors: [], match: obj };
+}
+
+/** 讓每個回合存的局數和依比分推出的一致（改了前面的回合之後呼叫）。回傳 { match, moved }：moved＝改了幾個回合的局數。 */
+export function normalizeSets(match) {
+  const tl = scoreTimeline(match);
+  let moved = 0;
+  const rallies = match.rallies.map((r, i) => { if (tl[i].scoreKnown && tl[i].set !== r.set) { moved++; return { ...r, set: tl[i].set }; } return r; });
+  return { match: moved ? { ...match, rallies } : match, moved };
 }
 
 /** 球員顯示名稱 */
