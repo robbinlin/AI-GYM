@@ -29,7 +29,8 @@ test('登記表：既有四個運動看得到、id 不改；規劃中的運動�
   const vis = visibleSports().map(s => s.id);
   for (const id of ['lift', 'tennis', 'volleyball', 'badminton']) { assert.ok(vis.includes(id), id); assert.notEqual(getSport(id).status, 'planned'); }
   const planned = ['fitness', 'rowing', 'sprint', 'baseball', 'basketball', 'golf', 'table-tennis', 'soft-tennis', 'pickleball', 'beach-volleyball', 'taekwondo', 'archery', 'soccer', 'swimming', 'aerial'];
-  for (const id of planned) { const m = getSport(id); assert.ok(m, id); assert.equal(m.status, 'planned', id); assert.ok(!vis.includes(id), id); assert.equal(isVisible(m), false); }
+  // 運動上線時只改自己的 manifest（planned → beta）：這裡只要求登記了，且看不看得到和狀態一致
+  for (const id of planned) { const m = getSport(id); assert.ok(m, id); assert.ok(['planned', 'beta', 'ready'].includes(m.status), id); assert.equal(vis.includes(id), m.status !== 'planned', id); assert.equal(isVisible(m), m.status !== 'planned', id); }
   assert.equal(SPORTS.length, 4 + planned.length);
   // 重量、臥推、硬舉是重量訓練裡的動作，不是另外的運動
   for (const id of ['weightlifting', 'bench', 'deadlift', 'squat-sport']) assert.equal(getSport(id), null);
