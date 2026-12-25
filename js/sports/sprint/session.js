@@ -8,6 +8,8 @@ import { detectContacts } from './contacts.js';
 import { buildSteps, fpsTier, lowerConf } from './steps.js';
 import { detectStart } from './start.js';
 
+// 3 個標記隱含的偏轉超過這個角度、又沒有身高時，步長信心為低
+export const YAW_LOW_DEG = 10;
 export const SESSION_DEFAULTS = {
   minPosePct: 0.7,        // 找到人的影格 < 70%（從進入到離開畫面）→ 拒絕
   smallH: 160,            // H < 160 像素 → 警告、信心最高為中
@@ -136,7 +138,7 @@ export function analyzeSprint(frames, opts = {}) {
   for (const c of contacts) c.xM = toM ? toM(c.xPx) : null;
   const edited = !!(ed.remove?.length || ed.add?.length || (ed.shift && Object.keys(ed.shift).length));
   const nC = contacts.length;
-  if (nC < P.minContacts) return refuse('few_contacts', REFUSE.few_contacts(nC), { quality, view, ground, contacts: contacts.map(c => ({ ...c, tOff: show.contactTimes ? c.tOff : null })), start: null, dirSign, det: opts.tier === 'full' ? det : null, hip: { t, xPx: Array.from(hipX) } });
+  if (nC < P.minContacts) return refuse('few_contacts', REFUSE.few_contacts(nC), { quality, view, ground, contacts: contacts.map(c => ({ ...c, tOff: show.contactTimes && footsOk && tier.contact ? c.tOff : null })), start: null, dirSign, det: opts.tier === 'full' ? det : null, hip: { t, xPx: Array.from(hipX) } });
   // 信心
   let timeConf = 'high';
   if (camMoving) timeConf = 'low';
@@ -144,6 +146,12 @@ export function analyzeSprint(frames, opts = {}) {
   let lengthConf = groundOk ? ground.lengthConf : null;
   if (H < P.smallH && lengthConf) lengthConf = lowerConf(lengthConf, 'medium');
   if (!footsOk && lengthConf) lengthConf = 'low';
+  // 3 個標記隱含的鏡頭偏轉 > 10°、又沒有填身高可以交叉檢查：分不出是鏡頭偏了還是距離填錯（填錯 10% 確認之後步長可錯 40%），步長信心為低（第二輪審查）
+  const yawImp = ground?.ok ? ground.impliedYawDeg : null;
+  if (lengthConf && Number.isFinite(yawImp) && Math.abs(yawImp) > YAW_LOW_DEG && !(opts.heightM > 0)) {
+    lengthConf = 'low';
+    problems.push({ id: 'yaw_noheight', text: `標記表示鏡頭偏了約 ${Math.abs(yawImp).toFixed(0)}°，又沒有填身高可以交叉檢查：分不出是鏡頭真的偏了還是距離填錯，步長信心為低。` });
+  }
   // 身高的合理性檢查
   if (groundOk && opts.heightM > 0) {
     // 身體各節的長度加總（踝–膝＋膝–髖＋髖–肩＋肩–鼻，兩腿平均）：跑步時前傾、膝彎也不會變短（「腳踝到鼻子」的高度會）。

@@ -155,3 +155,42 @@ test('sprint 審查 16：manifest 維持 planned（規格 9.3：沒有合用的�
   assert.deepEqual(calls, ['短跑起跑還在開發中。', '短跑起跑還在開發中。', '短跑起跑還在開發中。']);
   assert.deepEqual(views, []);
 });
+
+test('sprint 第二輪：身高下限 0.85 是有作用的（比值約 0.82 時要警告）', () => {
+  const ok = run({}).r;
+  const h = STATURE_M * ok.quality.heightRatio / 0.82;   // 讓比值變成約 0.82：在 0.78–0.85 之間
+  const r = run({}, { heightM: h }).r;
+  assert.ok(r.quality.heightRatio > 0.80 && r.quality.heightRatio < 0.84, String(r.quality.heightRatio));
+  assert.ok(r.quality.problems.some(p => p.id === 'height') && r.quality.lengthConf === 'low');
+  const r2 = run({}, { heightM: STATURE_M * ok.quality.heightRatio / 0.95 }).r;
+  assert.ok(!r2.quality.problems.some(p => p.id === 'height'));
+});
+test('sprint 第二輪：只有「隱含偏轉 > 4°」成立（各段比例尺差 < 4%）時也要確認', () => {
+  const G = buildGround(mk({ markers: [0, 1, 2], yawDeg: 7 }), 1280);
+  assert.ok(G.ok && G.segDiff <= 0.04 && Math.abs(G.impliedYawDeg) > 4, JSON.stringify({ seg: G.segDiff, yaw: G.impliedYawDeg }));
+  assert.equal(G.needsConfirm, true);
+  assert.ok(G.warnings.some(w => w.id === 'proj'));
+  const G3 = buildGround(mk({ markers: [0, 1, 2], yawDeg: 3 }), 1280);
+  assert.ok(!G3.needsConfirm);
+});
+test('sprint 第二輪：只有 2 次著地被拒絕時，結果裡也沒有離地時刻（上線分級與 < 100 fps）', () => {
+  const d = synthSprint({ mode: 'fly', steps: 2 });   // 上線分級一律是途中模式
+  const rel = analyzeSprint(d.frames, { markers: d.markers, width: d.width });
+  assert.equal(rel.refused?.id, 'few_contacts');
+  assert.ok(rel.contacts.length >= 1 && rel.contacts.every(c => c.tOff === null));
+  const d60 = synthSprint({ steps: 2, fps: 60 });
+  const low = analyzeSprint(d60.frames, { markers: d60.markers, width: d60.width, tier: 'full' });
+  assert.ok(low.refused?.id === 'few_contacts' && low.contacts.every(c => c.tOff === null));
+});
+test('sprint 第二輪：3 個標記隱含偏轉 > 10° 又沒有身高 → 步長信心低；有身高 → 照身高檢查', () => {
+  const d = synthSprint({});
+  const bad = d.markers.map((p, i) => ({ ...p, m: i === 2 ? 5.5 : p.m }));   // 填錯 10%（確認之後）
+  const r = analyzeSprint(d.frames, { markers: bad, width: d.width, tier: 'full' });
+  assert.ok(Math.abs(r.ground.impliedYawDeg) > 10 && r.quality.lengthConf === 'low' && r.quality.problems.some(p => p.id === 'yaw_noheight'));
+  assert.ok(r.steps.every(s => s.conf.length === 'low'));
+  const y8 = synthSprint({ yawDeg: 8 });
+  const r8 = analyzeSprint(y8.frames, { markers: y8.markers, width: y8.width, tier: 'full' });
+  assert.ok(r8.quality.lengthConf === 'medium' && !r8.quality.problems.some(p => p.id === 'yaw_noheight'));
+  const withH = analyzeSprint(d.frames, { markers: bad, width: d.width, tier: 'full', heightM: STATURE_M });
+  assert.ok(!withH.quality.problems.some(p => p.id === 'yaw_noheight'));
+});

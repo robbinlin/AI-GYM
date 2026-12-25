@@ -430,6 +430,7 @@ export function createSport(ctx) {
     add('跑者高度', Number.isFinite(q.H) ? `${fx(q.H, 0)} 像素（腳踝到鼻子）` : '—');
     add('鏡頭', q.camera?.known ? (q.camera.moving ? '有移動' : '固定') : st.meta.demo ? '（模擬資料）' : '量不到');
     add('比例尺', r.ground ? `${r.ground.kind === 'proj3' ? '3 個以上標記（投影變換）' : '2 個標記'}${r.ground.ok ? '' : '：對不起來，不採用'}` : '沒有標記');
+    if (r.ground?.ok && Number.isFinite(r.ground.impliedYawDeg)) add('標記隱含的鏡頭偏轉', `約 ${Math.abs(r.ground.impliedYawDeg).toFixed(0)}°${r.ground.needsConfirm ? '（你在標記時確認過）' : ''}`);
     if (r.quality?.heightRatio) add('身高檢查', `用標記換算的腳踝到鼻子 ÷ 身高 ＝ ${fx(r.quality.heightRatio)}`);
     if (Number.isFinite(q.swaps)) add('左右腳標籤對調', `${q.swaps} 格（已依位置重新配對）`);
     els.quality.append(h('div', { class: 'card-head' }, h('h2', {}, '資料品質')), kv);
