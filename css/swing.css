@@ -1,0 +1,37 @@
+/* 三個揮擊運動（棒壘球、籃球投籃、高爾夫）共用的樣式：由各運動的 <id>-main.js 第一次進入時載入。
+   每條規則都以 .swing- 開頭的類別當範圍；顏色只用 css/app.css 的設計變數。檢查：node tools/check_sport_css.mjs */
+.swing-view { display: grid; gap: 14px; }
+.swing-badge { font-size: 12px; color: var(--warn); border: 1px solid var(--warn); border-radius: 99px; padding: 2px 10px; white-space: nowrap; }
+.swing-sumline { margin: 6px 0 0; font-size: 14px; line-height: 1.6; }
+.swing-inline { margin-left: 6px; }
+.swing-confirm-stage { position: relative; width: 100%; max-height: 60vh; display: flex; justify-content: center; background: var(--bg); border-radius: 10px; overflow: hidden; }
+.swing-confirm-canvas { max-width: 100%; max-height: 60vh; height: auto; display: block; }
+.swing-confirm-kv { margin-top: 10px; }
+.swing-rep-check { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.swing-player { width: 100%; min-width: 0; }
+.swing-events { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.swing-events .chip:disabled { opacity: 0.45; cursor: default; }
+.swing-evctl { align-items: center; }
+.swing-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.swing-table th, .swing-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.swing-table thead th { color: var(--muted); font-weight: 400; font-size: 12px; white-space: nowrap; }
+.swing-table tbody tr { cursor: pointer; }
+.swing-table tbody tr:hover, .swing-table tbody tr.on { background: var(--panel-2); }
+.swing-table tbody tr.on th { color: var(--cyan); }
+.swing-table .swing-na td.mono { color: var(--muted); font-family: var(--font-body); }
+.swing-table td.mono { white-space: nowrap; }
+.swing-chart { min-height: 190px; }
+.swing-extra:empty { display: none; }
+.swing-extra { margin-bottom: 10px; }
+.swing-made { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.swing-made .btn[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
+.swing-homenote { margin-top: 10px; }
+.swing-tips ol { padding-left: 20px; margin: 0; }
+.swing-tips li + li { margin-top: 4px; }
+@media (max-width: 480px) {
+  .swing-table th, .swing-table td { padding: 6px 5px; font-size: 12.5px; }
+  .swing-table td.mono { white-space: normal; }
+}
+.swing-summary select { width: auto; min-width: 88px; }
+.swing-wide { flex-basis: 100%; margin: 4px 0 0; }
+.swing-unv { display: block; color: var(--muted); font-size: 11px; font-weight: 400; margin-top: 2px; }

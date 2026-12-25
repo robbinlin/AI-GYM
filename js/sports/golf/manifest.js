@@ -1,14 +1,15 @@
-// 高爾夫（規劃中）。規格：docs/swing-sports/SPEC.md。平台登記表的樁檔，之後歸這個運動的工程師（docs/PLATFORM.md 第 4 節）。
+// 高爾夫揮桿。規格：docs/swing-sports/SPEC.md 9.7；測試報告：docs/swing-sports/TEST_REPORT.md。
+// 已通過出貨門檻（只給數字），狀態為 beta
 // 三個揮擊運動（棒壘球、籃球投籃、高爾夫）共用 js/sports/swing/、js/app/swing-*.js、css/swing.css。
-// 上線前把 status 改成 'beta'，並補上 home 的文字。只有資料，不 import 任何會碰 DOM 的模組。
+// 只有資料，不 import 任何會碰 DOM 的模組。
 export default {
   id: 'golf',
   name: '高爾夫',
   group: 'other',
   order: 10,
-  status: 'planned',
+  status: 'beta',
   home: {
-    title: ['高爾夫（開發中）'],
+    title: ['用手機拍一段高爾夫揮桿，看', { em: '節奏' }, '和', { em: '身體的轉動與移動' }],
     lead: null,
     file: { label: '選擇或拍攝影片' },
     demo: true,
