@@ -9,7 +9,12 @@ const key = (t) => (t === 'Us' ? 'us' : 'opp');
 const FLIP = { left: 'right', right: 'left', near: 'far', far: 'near' };
 export const flipSide = (s) => (s ? FLIP[s] ?? null : null);
 
-export function scoringOf(match) { return { ...DEFAULT_SCORING, ...(match?.meta?.scoring || {}) }; }
+export function scoringOf(match) {
+  // 只有局分、局數、換邊這幾項：null／undefined 一律用預設值（驗證已經拒絕這種檔案，這裡是第二道保護）；cap、ttoAt 的 null 是「沒有」
+  const s = { ...DEFAULT_SCORING };
+  for (const [k, v] of Object.entries(match?.meta?.scoring || {})) if (v != null || k === 'cap' || k === 'ttoAt') s[k] = v;
+  return s;
+}
 /** 第 setNo 局（從 1 起）是不是決勝局 */
 export const isFinalSet = (sc, setNo) => setNo >= sc.bestOf;
 /** 第 setNo 局的局分 */

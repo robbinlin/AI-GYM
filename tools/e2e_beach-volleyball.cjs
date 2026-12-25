@@ -214,6 +214,17 @@ async function run(W, H) {
   const badNote = await R(() => ({ note: document.querySelector('#beach-volleyball-bad-saved')?.textContent || '', kept: !!localStorage.getItem('motionlab.beach-volleyball.match.future1') }));
   check(`${tag} 打不開的紀錄（較新版本）：首頁說明、資料保留`, /打不開/.test(badNote.note) && badNote.kept, JSON.stringify(badNote));
 
+  // ---------- 沒有 id 的紀錄：載入或從第一版的存檔搬過來時換新 id，不會不見 ----------
+  const noId = JSON.parse(json); delete noId.id; noId.meta.title = '沒有編號的檔案';
+  await page.setInputFiles('#beach-volleyball-load', { name: 'noid.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(noId)) });
+  await page.waitForSelector('#view-beach-volleyball-score:not([hidden])');
+  const legacy = JSON.parse(json); legacy.id = 5; legacy.meta.title = '第一版的存檔';
+  await R((t) => localStorage.setItem('motionlab.beach-volleyball.match.current', t), JSON.stringify(legacy));
+  await page.reload();
+  await page.waitForSelector('#beach-volleyball-saved');
+  const ids = await R(() => ({ list: [...document.querySelectorAll('#beach-volleyball-saved [data-resume]')].map(b => b.textContent), legacyLeft: localStorage.getItem('motionlab.beach-volleyball.match.current'), index: JSON.parse(localStorage.getItem('motionlab.beach-volleyball.matches')) }));
+  check(`${tag} 沒有 id 的檔案與第一版的存檔（id 是數字）都換新 id 列出來，舊格子搬好才刪`, ids.list.some(t => t.includes('沒有編號的檔案')) && ids.list.some(t => t.includes('第一版的存檔')) && ids.legacyLeft === null && ids.index.every(x => typeof x === 'string' && x), JSON.stringify(ids).slice(0, 300));
+
   // ---------- 切到別的運動再切回來（現在在首頁） ----------
   await R(() => window.__motionlab.setSport('lift'));
   await page.waitForFunction(() => window.__motionlab.state.sport === 'lift');

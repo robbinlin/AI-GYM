@@ -104,8 +104,9 @@ export function validateMatch(obj) {
       const s = m.scoring;
       if (typeof s !== 'object') errors.push('計分設定不對。');
       else {
-        for (const k of ['setPoints', 'finalSetPoints', 'switchEvery', 'finalSwitchEvery']) if (s[k] != null && !intIn(s[k], 1, 99)) errors.push(`計分設定 ${k} 不對。`);
-        if (s.bestOf != null && !(intIn(s.bestOf, 1, 9) && s.bestOf % 2 === 1)) errors.push('局數要是 1、3、5 這類奇數。');
+        // 有寫就要是數字（null、文字都不收；沒寫才用預設值）。cap、ttoAt 的 null 是「沒有」的意思，可以
+        for (const k of ['setPoints', 'finalSetPoints', 'switchEvery', 'finalSwitchEvery']) if (k in s && !intIn(s[k], 1, 99)) errors.push(`計分設定 ${k} 不對。`);
+        if ('bestOf' in s && !(intIn(s.bestOf, 1, 9) && s.bestOf % 2 === 1)) errors.push('局數要是 1、3、5 這類奇數。');
         const sp = Math.max(s.setPoints ?? 21, s.finalSetPoints ?? 15);
         if (s.cap != null && !(intIn(s.cap, 1, 199) && s.cap >= sp)) errors.push('計分設定 cap（封頂）要是不小於局分的整數。');
         if (s.ttoAt != null && !intIn(s.ttoAt, 1, 199)) errors.push('計分設定 ttoAt 不對。');
@@ -155,6 +156,15 @@ export function validateMatch(obj) {
     try { scoreTimeline(obj); } catch (e) { errors.push(`這份紀錄算不出比分：${e.message}`); }
   }
   return errors.length ? { ok: false, errors, match: null } : { ok: true, errors: [], match: obj };
+}
+
+/** 紀錄的 id 不是可用的字串（沒有、數字、空字串、怪字元）或已經被用掉時，換一個新的；其他不動。存檔以 id 當鍵，沒有 id 的紀錄存了會找不回來。 */
+export function withValidId(match, taken = [], now = Date.now()) {
+  const ok = typeof match.id === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(match.id);
+  if (ok && !taken.includes(match.id)) return match;
+  let id = ok ? `${match.id}-${now.toString(36)}` : `bv-${now.toString(36)}-${(seq++).toString(36)}`;
+  while (taken.includes(id)) id += 'x';
+  return { ...match, id };
 }
 
 /** 讓每個回合存的局數和依比分推出的一致（改了前面的回合之後呼叫）。回傳 { match, moved }：moved＝改了幾個回合的局數。 */

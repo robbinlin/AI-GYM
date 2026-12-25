@@ -1,11 +1,11 @@
 // 沙灘排球功能 A：統計、選項過濾、匯出、驗證、示範資料（docs/beach-volleyball/SPEC.md 8.1 最後一段）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMatch, addRally, validateMatch, endTypeOptions, updateRally, deleteRally, insertRally, normalizeSets, setSetInfo } from '../../js/sports/beach-volleyball/model.js';
+import { createMatch, addRally, validateMatch, endTypeOptions, updateRally, deleteRally, insertRally, normalizeSets, setSetInfo, withValidId } from '../../js/sports/beach-volleyball/model.js';
 import { computeStats } from '../../js/sports/beach-volleyball/stats.js';
 import { ralliesCsv, matchJson, parseMatchJson, summaryText, RALLY_FIELDS, RALLY_EXTRA_FIELDS } from '../../js/sports/beach-volleyball/export.js';
 import { makeDemoMatch, simulateMatch } from '../../js/sports/beach-volleyball/demo.js';
-import { scoreTimeline, timelineIssues, currentState } from '../../js/sports/beach-volleyball/rules.js';
+import { scoreTimeline, timelineIssues, currentState, scoringOf } from '../../js/sports/beach-volleyball/rules.js';
 import { checkLandmarks, landmarks, inCourt, sideOf, COURT } from '../../js/sports/beach-volleyball/court.js';
 
 function small() {
@@ -221,4 +221,58 @@ test('示範與模擬：接發球輪得分率跟著指定的那一隊', () => {
   const m = simulateMatch({ seed: 3, pSideout: { Us: 0.9, Opp: 0.3 }, details: false });
   const s = computeStats(m);
   assert.ok(s.sideout.Us.team.p > 0.75 && s.sideout.Opp.team.p < 0.45, `${s.sideout.Us.team.p} ${s.sideout.Opp.team.p}`);
+});
+
+// ---------------- 第 2 輪審查之後加的 ----------------
+test('沒有可用 id 的紀錄：換一個新的 id（不拒絕、不丟掉）；撞到裝置上的 id 也換', () => {
+  const m = play(base2(), 'UO');
+  for (const bad of [undefined, null, 5, '', 'a b', '../x']) {
+    const x = { ...m, id: bad };
+    assert.equal(validateMatch(x).ok, true, `id=${String(bad)} 的紀錄照樣可以載入`);
+    const y = withValidId(x, []);
+    assert.equal(typeof y.id, 'string'); assert.match(y.id, /^[A-Za-z0-9_.-]{1,80}$/);
+    assert.deepEqual(y.rallies, m.rallies);
+  }
+  assert.equal(withValidId(m, []), m, '可用而且沒撞到：原物件不動');
+  const z = withValidId(m, [m.id]);
+  assert.notEqual(z.id, m.id); assert.ok(z.id.startsWith(m.id));
+  assert.notEqual(withValidId({ ...m, id: 5 }, [], 1).id, withValidId({ ...m, id: 5 }, [], 1).id, '同一毫秒換兩次也不會一樣');
+});
+
+test('計分設定：有寫就要是數字（null、文字拒絕）；cap、ttoAt 的 null 是「沒有」', () => {
+  const ok = play(base2(), 'UOU');
+  for (const k of ['setPoints', 'finalSetPoints', 'bestOf', 'switchEvery', 'finalSwitchEvery']) {
+    for (const v of [null, '21', NaN]) {
+      const m = JSON.parse(JSON.stringify(ok)); m.meta.scoring[k] = v;
+      if (Number.isNaN(v)) m.meta.scoring[k] = 'NaN';
+      assert.equal(validateMatch(m).ok, false, `${k}=${String(v)} 應該拒絕`);
+    }
+  }
+  const m = JSON.parse(JSON.stringify(ok)); m.meta.scoring.cap = null; m.meta.scoring.ttoAt = null;
+  assert.equal(validateMatch(m).ok, true);
+  // 第二道保護：就算沒經過驗證，null 也用預設值
+  const sc = scoringOf({ meta: { scoring: { setPoints: null, switchEvery: null, cap: null, ttoAt: null } } });
+  assert.deepEqual([sc.setPoints, sc.switchEvery, sc.cap, sc.ttoAt], [21, 7, null, null]);
+});
+
+test('CSV 防護：- Tab CR 開頭也加 \'；接發球的人也有防護', () => {
+  let m = createMatch({ now: 0, usName: '-2+3', usPlayers: ['\t甲', '\r乙'], oppPlayers: ['=1號', '2 號'], usSideAtStart: 'left' });
+  m = addRally(m, { set: 1, winner: 'Opp', receiver: '1', note: '-備註' }, 0);
+  m = addRally(m, { set: 1, winner: 'Us', receiver: 'B' }, 0);
+  const csv = ralliesCsv(m);
+  assert.ok(csv.includes(",'-2+3,"), 'Serve_Team 的 -');
+  assert.ok(csv.includes(",'\t甲,"), 'Server 的 Tab');
+  assert.ok(csv.includes(",'=1號,"), 'Receiver 的 =');
+  assert.ok(csv.includes(`"'\r乙"`), 'Receiver 的 CR（含 CR 的格子要加引號）');
+  assert.ok(csv.includes(",'-備註"), 'Note 的 -');
+});
+
+test('normalizeSets：精華剪輯（比分未知）時不改存的局數', () => {
+  let m = createMatch({ now: 0, edited: true, usSideAtStart: 'left' });
+  for (const set of [1, 1, 2, 2, 3]) m = addRally(m, { set, winner: 'Us' }, 0);
+  m = updateRally(m, m.rallies[1].id, { winner: 'Opp' });
+  const { match, moved } = normalizeSets(m);
+  assert.equal(moved, 0);
+  assert.deepEqual(match.rallies.map(r => r.set), [1, 1, 2, 2, 3]);
+  assert.deepEqual(scoreTimeline(match).map(d => d.set), [1, 1, 2, 2, 3]);
 });

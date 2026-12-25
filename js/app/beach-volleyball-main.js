@@ -6,7 +6,7 @@
 // 存檔：每一場一個鍵（motionlab.beach-volleyball.match.<id>）加一個索引，開新的一場或載入檔案不會蓋掉舊的。對著影片標記（選影片）與功能 B（自動追蹤）還沒做，見 docs/beach-volleyball/TEST_REPORT.md。
 import { h } from './shared/dom.js';
 import { saveFile } from './shared/share.js';
-import { createMatch, addRally, updateRally, deleteRally, insertRally, setSetInfo, normalizeSets, endTypeOptions, playerName, teamName, validateMatch, ATTACK_KINDS, ATTACK_DIRS } from '../sports/beach-volleyball/model.js';
+import { createMatch, addRally, updateRally, deleteRally, insertRally, setSetInfo, normalizeSets, withValidId, endTypeOptions, playerName, teamName, validateMatch, ATTACK_KINDS, ATTACK_DIRS } from '../sports/beach-volleyball/model.js';
 import { scoreTimeline, currentState, timelineIssues } from '../sports/beach-volleyball/rules.js';
 import { computeStats } from '../sports/beach-volleyball/stats.js';
 import { ralliesCsv, matchJson, parseMatchJson, summaryText } from '../sports/beach-volleyball/export.js';
@@ -35,9 +35,12 @@ export function createSport(ctx) {
     try {
       const t = localStorage.getItem(LEGACY_KEY);
       if (!t) return;
-      const m = JSON.parse(t);
-      if (m && typeof m.id === 'string' && !readIndex().includes(m.id)) { localStorage.setItem(matchKey(m.id), t); writeIndex([m.id, ...readIndex()]); }
-      localStorage.removeItem(LEGACY_KEY);
+      let m = JSON.parse(t);
+      if (!m || typeof m !== 'object') return; // 不是紀錄：留著，不刪
+      m = withValidId(m, readIndex()); // 沒有 id 或 id 撞到：換一個新的，不丟掉
+      localStorage.setItem(matchKey(m.id), JSON.stringify(m));
+      writeIndex([m.id, ...readIndex().filter(x => x !== m.id)]);
+      if (localStorage.getItem(matchKey(m.id)) && readIndex().includes(m.id)) localStorage.removeItem(LEGACY_KEY); // 確定搬好了才刪舊的
     } catch { /* 搬不動就留著，不刪 */ }
   }
   function persist() {
@@ -132,9 +135,7 @@ export function createSport(ctx) {
     const r = parseMatchJson(await file.text());
     if (!r.ok) { ctx.homeError('這個檔案不能載入：' + r.errors.slice(0, 3).join(' ')); return; }
     ctx.homeError('');
-    let m = r.match;
-    if (readIndex().includes(m.id)) m = { ...m, id: `${m.id}-${Date.now().toString(36)}` }; // 同一個 id 已經在裝置上：存成另一場，不蓋掉
-    openMatch(m, false);
+    openMatch(withValidId(r.match, readIndex()), false); // 沒有 id、或同一個 id 已經在裝置上：存成新的一場，不蓋掉、不丟掉
   }
   function openMatch(m, demo) {
     state.match = m; state.demo = demo; state.undo = []; state.pending = null; state.filter = {}; state.lastMsg = '';
