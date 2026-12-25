@@ -1,3 +1,102 @@
-/* 匹克球的樣式（樁檔）。第一次切到這個運動時才載入。
-   每條規則都要以 [id^="view-pickleball-"]、#sport-home[data-sport="pickleball"]、#pickleball- 或 .pickleball- 開頭當範圍；顏色只用 css/app.css 的設計變數。
+/* 匹克球的樣式（比賽標記）。這個檔和 css/soft-tennis.css 只差前綴（tests/unit/pickleball-kit.test.mjs 檢查），
+   每條規則都以 #sport-home[data-sport="pickleball"]、[id^="view-pickleball-"]、#pickleball- 或 .pickleball- 開頭；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
+.pickleball-home { margin-top: 8px; }
+.pickleball-home-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.pickleball-saved { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.pickleball-saved-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); }
+.pickleball-saved-main { display: grid; min-width: 0; }
+.pickleball-saved-main b { overflow-wrap: anywhere; }
+.pickleball-saved-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.pickleball-saved-btns .btn, .pickleball-toolbar .btn, .pickleball-rally-btns .btn, .pickleball-shot-btns .btn, .pickleball-end-row .btn, .pickleball-ed-head .btn, .pickleball-special .btn, .pickleball-drill-list .btn, .pickleball-exports .btn, .pickleball-stopwatch .btn, .pickleball-video .btn { min-height: 44px; }
+.pickleball-setup h2 { margin-top: 6px; }
+.pickleball-setup-btns { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.pickleball-midstart { margin-top: 14px; }
+.pickleball-midstart > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--muted); }
+
+.pickleball-tagwrap { display: grid; gap: 12px; }
+.pickleball-tagtop, .pickleball-videohost, .pickleball-tagbottom { display: grid; gap: 12px; min-width: 0; }
+.pickleball-scorebar { position: sticky; top: 0; z-index: 3; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 12px; display: grid; gap: 4px; }
+.pickleball-sb-top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.pickleball-sb-call { font: 700 22px/1.2 var(--font-mono); color: var(--cyan); }
+.pickleball-sb-game { color: var(--muted); font-size: 13px; }
+.pickleball-sb-lines { display: grid; font-size: 13.5px; }
+.pickleball-sb-games { font-size: 12.5px; color: var(--muted); }
+.pickleball-sb-flags { display: flex; gap: 6px; flex-wrap: wrap; }
+.pickleball-flag { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 0 9px; font-size: 12.5px; }
+.pickleball-demo-tag { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 0 8px; font-size: 12px; margin-left: 8px; }
+.pickleball-video { display: grid; gap: 4px; }
+.pickleball-video-el { width: 100%; max-height: 52vh; background: var(--bg); border-radius: 10px; border: 1px solid var(--line); }
+.pickleball-stopwatch { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pickleball-sw-time { font: 700 20px/1 var(--font-mono); min-width: 5.5em; }
+
+.pickleball-editor { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; min-width: 0; }
+.pickleball-ed-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.pickleball-shots { display: flex; flex-wrap: wrap; gap: 6px; }
+.pickleball-shots .chip { min-height: 44px; }
+.pickleball-shot-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.pickleball-shot-ed { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.pickleball-ed-sub { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-weight: 600; }
+.pickleball-choices { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pickleball-choices-l { flex-basis: 100%; font-size: 12.5px; color: var(--muted); }
+.pickleball-choice { appearance: none; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); border-radius: 9px; padding: 6px 10px; min-height: 44px; font: 500 14px/1.3 var(--font-body); cursor: pointer; }
+.pickleball-choice.pickleball-on { border-color: var(--cyan); color: var(--cyan); background: var(--panel-2); }
+.pickleball-choice.pickleball-on.pickleball-auto { border-style: dashed; }
+.pickleball-court-wrap { display: grid; gap: 6px; }
+.pickleball-court { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(6, 44px); gap: 3px; max-width: 320px; width: 100%; }
+.pickleball-cell { appearance: none; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--muted); font: 600 13px/1 var(--font-mono); cursor: pointer; min-width: 0; }
+.pickleball-cell.pickleball-opp { background: var(--panel-2); }
+.pickleball-cell.pickleball-net-above { box-shadow: 0 4px 0 -1px var(--text); }
+.pickleball-cell.pickleball-start { border-color: var(--coral); color: var(--coral); }
+.pickleball-cell.pickleball-endz { border-color: var(--cyan); color: var(--cyan); }
+.pickleball-special { display: flex; gap: 8px; flex-wrap: wrap; }
+.pickleball-end { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.pickleball-end-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.pickleball-win { flex: 1 1 120px; }
+.pickleball-win.pickleball-on { border-color: var(--cyan); color: var(--cyan); }
+.pickleball-win kbd { margin-left: 6px; font: 400 11px/1 var(--font-mono); color: var(--muted); }
+.pickleball-end-detail { display: grid; gap: 8px; }
+.pickleball-notes { margin: 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
+.pickleball-issues { font-size: 13px; color: var(--muted); }
+.pickleball-issues > summary, .pickleball-keys > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+.pickleball-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.pickleball-list h3 { margin-top: 4px; }
+.pickleball-rallies { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.pickleball-rally { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 10px; padding: 4px 6px; background: var(--panel); }
+.pickleball-rally.pickleball-cur { border-color: var(--cyan); }
+.pickleball-rally-main { appearance: none; background: transparent; border: 0; color: var(--text); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; text-align: left; min-height: 44px; cursor: pointer; font: inherit; padding: 4px; flex: 1 1 200px; min-width: 0; }
+.pickleball-r-call { font-family: var(--font-mono); color: var(--cyan); }
+.pickleball-rally-btns { display: flex; gap: 6px; }
+
+.pickleball-analysis { display: grid; gap: 12px; min-width: 0; }
+.pickleball-filters .field.inline select { min-height: 44px; }
+.pickleball-sections { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.pickleball-sec { display: grid; gap: 6px; align-content: start; }
+.pickleball-sec h3 { margin: 0 0 4px; color: var(--text); }
+.pickleball-stat { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; border-bottom: 1px dashed var(--line); padding: 3px 0; flex-wrap: wrap; }
+.pickleball-stat-l { color: var(--muted); }
+.pickleball-stat-v { font-family: var(--font-mono); }
+.pickleball-stat-v small { color: var(--warn); margin-left: 6px; }
+.pickleball-num { appearance: none; background: transparent; border: 0; border-bottom: 1px dotted var(--cyan); color: var(--cyan); font: inherit; cursor: pointer; padding: 0 4px; min-height: 32px; min-width: 32px; }
+.pickleball-tablewrap { overflow-x: auto; max-width: 100%; }
+.pickleball-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.pickleball-table th, .pickleball-table td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+.pickleball-table th { color: var(--muted); font-weight: 500; }
+.pickleball-table .pickleball-stat { border: 0; padding: 0; }
+.pickleball-chart { width: 100%; min-height: 170px; }
+.pickleball-heat-wrap { display: grid; gap: 4px; }
+.pickleball-heat { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; max-width: 300px; }
+.pickleball-heat-cell { appearance: none; border: 1px solid var(--line-2); border-radius: 6px; color: var(--text); min-height: 52px; display: grid; place-items: center; font: inherit; cursor: pointer; padding: 2px; }
+.pickleball-heat-cell small { color: var(--text); font-size: 11px; }
+.pickleball-heat-cell:disabled { cursor: default; opacity: 0.7; }
+.pickleball-drill { display: grid; gap: 6px; }
+.pickleball-drill-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.pickleball-textout textarea { width: 100%; }
+.pickleball-swing-note { color: var(--muted); }
+
+@media (min-width: 900px) {
+  .pickleball-tagwrap { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; }
+  .pickleball-tagtop { grid-column: 1; grid-row: 1; }
+  .pickleball-videohost { grid-column: 1; grid-row: 2; }
+  .pickleball-tagbottom { grid-column: 2; grid-row: 1 / span 3; }
+}

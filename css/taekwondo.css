@@ -1,3 +1,97 @@
-/* 跆拳道的樣式（樁檔）。第一次切到這個運動時才載入。
-   每條規則都要以 [id^="view-taekwondo-"]、#sport-home[data-sport="taekwondo"]、#taekwondo- 或 .taekwondo- 開頭當範圍；顏色只用 css/app.css 的設計變數。
-   檢查：node tools/check_sport_css.mjs */
+/* 跆拳道的樣式（比賽標記）。每條規則都以 #sport-home[data-sport="taekwondo"]、[id^="view-taekwondo-"]、#taekwondo- 或 .taekwondo- 開頭；顏色只用 css/app.css 的設計變數。
+   青方用 --s2、紅方用 --s1（圖表序列色，已在深色底驗證）；另外一定有文字（青方／紅方）與左右位置，不只靠顏色。檢查：node tools/check_sport_css.mjs */
+.taekwondo-home { margin-top: 8px; }
+.taekwondo-home-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.taekwondo-saved { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.taekwondo-saved-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); }
+.taekwondo-saved-main { display: grid; min-width: 0; }
+.taekwondo-saved-main b { overflow-wrap: anywhere; }
+.taekwondo-saved-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.taekwondo-saved-btns .btn, .taekwondo-toolbar .btn, .taekwondo-round-btns .btn, .taekwondo-other .btn, .taekwondo-editor .btn, .taekwondo-drill-list .btn, .taekwondo-exports .btn, .taekwondo-video .btn, .taekwondo-stopwatch .btn, .taekwondo-early .btn, .taekwondo-decision .btn { min-height: 44px; }
+.taekwondo-disclaimer { font-size: 12.5px; color: var(--warn); border-top: 1px solid var(--line); margin: 16px 0 0; padding-top: 8px; }
+.taekwondo-kick-note { color: var(--muted); }
+.taekwondo-setup-btns { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+
+.taekwondo-wrap { display: grid; gap: 12px; }
+.taekwondo-top, .taekwondo-vhost, .taekwondo-bottom { display: grid; gap: 12px; min-width: 0; }
+.taekwondo-scorebar { position: sticky; top: 0; z-index: 3; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 12px; display: grid; gap: 6px; }
+.taekwondo-sb-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; }
+.taekwondo-clock { font-family: var(--font-mono); color: var(--muted); font-size: 13px; }
+.taekwondo-sb-score { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.taekwondo-sb-side { border-radius: 10px; padding: 6px 10px; display: grid; border: 2px solid var(--line-2); min-width: 0; }
+.taekwondo-sb-side.taekwondo-side-chung { border-color: var(--s2); }
+.taekwondo-sb-side.taekwondo-side-hong { border-color: var(--s1); text-align: right; }
+.taekwondo-sb-name { font-size: 13px; overflow-wrap: anywhere; }
+.taekwondo-sb-pts { font: 700 34px/1.1 var(--font-mono); }
+.taekwondo-sb-gj { font-size: 12.5px; color: var(--muted); }
+.taekwondo-sb-line { font-size: 13px; color: var(--muted); }
+.taekwondo-sb-warn { color: var(--warn); font-size: 13px; }
+.taekwondo-sb-over { color: var(--good); font-size: 13.5px; font-weight: 600; }
+.taekwondo-demo-tag { border: 1px solid var(--warn); color: var(--warn); border-radius: 99px; padding: 0 8px; font-size: 12px; margin-left: 8px; }
+.taekwondo-video { display: grid; gap: 4px; }
+.taekwondo-video-el { width: 100%; max-height: 50vh; background: var(--bg); border-radius: 10px; border: 1px solid var(--line); }
+.taekwondo-timeline { position: relative; padding-top: 12px; }
+.taekwondo-ticks { position: absolute; inset: 0 8px auto 8px; height: 12px; }
+.taekwondo-tick { position: absolute; width: 3px; height: 10px; border-radius: 2px; }
+.taekwondo-tick.taekwondo-tick-chung { background: var(--s2); top: 0; }
+.taekwondo-tick.taekwondo-tick-hong { background: var(--s1); top: 2px; height: 8px; }
+.taekwondo-seek { width: 100%; }
+.taekwondo-stopwatch { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.taekwondo-sw-time { font: 700 20px/1 var(--font-mono); min-width: 5.5em; }
+
+.taekwondo-rounds, .taekwondo-quick { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 8px; }
+.taekwondo-round-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.taekwondo-round-btns .field.inline select { min-height: 44px; }
+.taekwondo-decision { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.taekwondo-decision p { flex-basis: 100%; margin: 0; color: var(--warn); }
+.taekwondo-early > summary, .taekwondo-other > summary, .taekwondo-issues > summary, .taekwondo-keys > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--muted); }
+.taekwondo-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.taekwondo-col { display: grid; gap: 6px; align-content: start; border-radius: 10px; padding: 6px; border: 2px solid var(--line-2); min-width: 0; }
+.taekwondo-col.taekwondo-side-chung { border-color: var(--s2); }
+.taekwondo-col.taekwondo-side-hong { border-color: var(--s1); }
+.taekwondo-col-head { font-weight: 700; font-size: 13.5px; text-align: center; overflow-wrap: anywhere; }
+.taekwondo-q { min-height: 52px; padding: 6px 4px; font-size: 15px; display: flex; justify-content: center; gap: 6px; white-space: normal; }
+.taekwondo-q kbd { font: 400 11px/1 var(--font-mono); color: var(--muted); align-self: center; }
+.taekwondo-q-gj { border-style: dashed; }
+.taekwondo-other .transport input[type="number"] { width: 5em; min-height: 44px; }
+.taekwondo-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.taekwondo-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.taekwondo-ev { border: 1px solid var(--line); border-left-width: 5px; border-radius: 10px; background: var(--panel); padding: 2px 6px; }
+.taekwondo-ev.taekwondo-side-chung { border-left-color: var(--s2); }
+.taekwondo-ev.taekwondo-side-hong { border-left-color: var(--s1); }
+.taekwondo-ev.taekwondo-ignored { opacity: 0.65; }
+.taekwondo-ev.taekwondo-cur { border-color: var(--cyan); }
+.taekwondo-ev-main { appearance: none; background: transparent; border: 0; color: var(--text); font: inherit; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; text-align: left; width: 100%; min-height: 44px; cursor: pointer; padding: 4px; }
+.taekwondo-ev-side { font-weight: 600; }
+.taekwondo-ev-pts { font-family: var(--font-mono); color: var(--cyan); }
+.taekwondo-ev-flag { color: var(--warn); font-size: 12px; }
+.taekwondo-editor { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); padding: 6px 2px 8px; }
+.taekwondo-editor .transport { grid-column: 1 / -1; }
+
+.taekwondo-analysis { display: grid; gap: 12px; min-width: 0; }
+.taekwondo-analysis .field.inline select { min-height: 44px; }
+.taekwondo-sections { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.taekwondo-sec { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.taekwondo-sec h3 { margin: 0 0 4px; color: var(--text); }
+.taekwondo-sec h4 { margin: 6px 0 0; font-size: 13.5px; }
+.taekwondo-sec p { margin: 0; font-size: 13.5px; }
+.taekwondo-stat { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; border-bottom: 1px dashed var(--line); padding: 3px 0; flex-wrap: wrap; }
+.taekwondo-stat-v { font-family: var(--font-mono); }
+.taekwondo-stat-v small { color: var(--warn); margin-left: 6px; }
+.taekwondo-num { appearance: none; background: transparent; border: 0; border-bottom: 1px dotted var(--cyan); color: var(--cyan); font: inherit; cursor: pointer; padding: 0 4px; min-height: 32px; min-width: 32px; }
+.taekwondo-tablewrap { overflow-x: auto; max-width: 100%; }
+.taekwondo-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.taekwondo-table th, .taekwondo-table td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+.taekwondo-table th { color: var(--muted); font-weight: 500; }
+.taekwondo-table .taekwondo-stat { border: 0; padding: 0; }
+.taekwondo-chart { width: 100%; min-height: 170px; }
+.taekwondo-drill { display: grid; gap: 6px; }
+.taekwondo-drill-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.taekwondo-textout textarea { width: 100%; }
+
+@media (min-width: 900px) {
+  .taekwondo-wrap { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; }
+  .taekwondo-top { grid-column: 1; grid-row: 1; }
+  .taekwondo-vhost { grid-column: 1; grid-row: 2; }
+  .taekwondo-bottom { grid-column: 2; grid-row: 1 / span 3; }
+}
