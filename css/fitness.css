@@ -1,3 +1,99 @@
-/* 體能檢測的樣式（樁檔）。第一次切到這個運動時才載入。
-   每條規則都要以 [id^="view-fitness-"]、#sport-home[data-sport="fitness"]、#fitness- 或 .fitness- 開頭當範圍；顏色只用 css/app.css 的設計變數。
+/* 體能檢測的樣式。第一次切到這個運動時才載入。
+   每條規則都以 [id^="view-fitness-"]、#sport-home[data-sport="fitness"]、#fitness- 或 .fitness- 開頭當範圍；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
+
+.fitness-card h2 { margin-top: 0; }
+
+/* 首頁：測驗選擇（400 px 寬每列 3 顆） */
+.fitness-tests { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fitness-test-btn { min-height: 44px; white-space: nowrap; padding-left: 4px; padding-right: 4px; }
+.fitness-test-btn[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); box-shadow: inset 0 0 0 1px var(--cyan); }
+@media (min-width: 720px) { .fitness-tests { grid-template-columns: repeat(5, 1fr); } }
+.fitness-what { margin: 10px 0 0; color: var(--muted); }
+.fitness-what b { color: var(--text); font-weight: 600; }
+.fitness-start { flex-wrap: wrap; }
+.fitness-disabled { opacity: 0.45; pointer-events: none; }
+.fitness-check-row { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.fitness-check-row input { width: 22px; height: 22px; }
+.fitness-guide-dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 8px; }
+.fitness-guide-dl dt { color: var(--muted); }
+.fitness-guide-dl dd { margin: 0; }
+.fitness-guide-list { margin: 0; padding-left: 1.2em; }
+.fitness-hist-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.fitness-hist-row { display: grid; grid-template-columns: 1fr auto auto; grid-template-areas: "date val del" "meta meta del"; gap: 0 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.fitness-hist-date { grid-area: date; color: var(--muted); font-size: 13px; }
+.fitness-hist-val { grid-area: val; font-weight: 600; }
+.fitness-hist-meta { grid-area: meta; color: var(--muted); font-size: 13px; }
+.fitness-hist-row .btn { grid-area: del; min-height: 44px; }
+.fitness-disclaimer { margin: 4px 4px 16px; }
+
+/* 確認畫面 */
+.fitness-confirm-stage { position: relative; width: 100%; max-height: 70vh; margin: 8px 0; background: var(--panel-2); border-radius: 10px; overflow: hidden; }
+.fitness-confirm-canvas { display: block; width: 100%; height: 100%; object-fit: contain; touch-action: none; cursor: crosshair; }
+
+/* 結果頁：大數字 */
+.fitness-big { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 4px; }
+.fitness-big-num { font-family: var(--font-display); font-size: 64px; line-height: 1; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.fitness-big-unit { font-size: 20px; color: var(--muted); }
+.fitness-head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 6px; }
+.fitness-head-label { font-weight: 600; }
+.fitness-attempts { color: var(--muted); }
+.fitness-conf-high { border-color: var(--good); color: var(--good); }
+.fitness-conf-medium { border-color: var(--warn); color: var(--warn); }
+.fitness-conf-low { border-color: var(--bad); color: var(--bad); }
+.fitness-edited, .fitness-edited-tag { border-color: var(--violet); color: var(--violet); }
+.fitness-explain { color: var(--muted); margin: 6px 0 0; }
+
+/* 回放與時間軸 */
+.fitness-player { width: 100%; }
+.fitness-tl { position: relative; height: 64px; margin: 10px 2px 6px; touch-action: none; }
+.fitness-tl-track { position: absolute; left: 0; right: 0; top: 44px; height: 4px; border-radius: 2px; background: var(--line-2); }
+.fitness-tl-band { position: absolute; top: 38px; height: 16px; background: var(--cyan); opacity: 0.18; border-radius: 4px; }
+.fitness-tl-phase { position: absolute; top: 36px; width: 2px; height: 20px; background: var(--muted); opacity: 0.6; }
+.fitness-tick { position: absolute; top: 30px; width: 16px; height: 34px; margin-left: -8px; padding: 0; border: 0; border-radius: 4px; cursor: pointer; background: transparent; }
+.fitness-tick::after { content: ""; position: absolute; left: 5px; top: 6px; width: 6px; height: 22px; border-radius: 3px; background: var(--muted); }
+.fitness-tick-v::after { background: var(--good); }
+.fitness-tick-x::after { background: var(--coral); }
+.fitness-tick-n::after { background: var(--cyan); }
+.fitness-tick.out::after { opacity: 0.35; }
+.fitness-tick:focus-visible { outline: 2px solid var(--cyan); }
+/* 起訖標記：把手在上排（可以拖曳），往下的線不擋刻度 */
+.fitness-tl-marker { position: absolute; top: 0; width: 40px; height: 28px; margin-left: -20px; padding: 0; border: 0; background: transparent; cursor: ew-resize; touch-action: none; }
+.fitness-tl-marker::after { content: ""; position: absolute; left: 12px; top: 4px; width: 16px; height: 18px; border-radius: 4px; background: var(--violet); }
+.fitness-tl-marker.fixed { pointer-events: none; opacity: 0.6; }
+.fitness-tl-marker:focus-visible { outline: 2px solid var(--cyan); }
+.fitness-tl-line { position: absolute; top: 22px; width: 2px; height: 40px; margin-left: -1px; background: var(--violet); pointer-events: none; }
+.fitness-tl-now { position: absolute; top: 26px; width: 2px; height: 36px; margin-left: -1px; background: var(--text); opacity: 0.7; pointer-events: none; }
+.fitness-timing { display: grid; gap: 6px; margin: 4px 0; }
+.fitness-timing-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fitness-timing-row .btn { min-height: 44px; }
+
+/* 每一下的清單 */
+.fitness-reps { list-style: none; margin: 0; padding: 0; }
+.fitness-rep { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.fitness-rep.out { opacity: 0.6; }
+.fitness-rep.fitness-row-on { background: var(--panel-2); }
+.fitness-rep.fitness-row-sel { box-shadow: inset 3px 0 0 var(--violet); padding-left: 8px; }
+.fitness-rep-t { min-height: 44px; font-variant-numeric: tabular-nums; }
+.fitness-chip-v { border-color: var(--good); color: var(--good); }
+.fitness-chip-x { border-color: var(--coral); color: var(--coral); }
+.fitness-reason { color: var(--coral); }
+.fitness-vals { color: var(--muted); font-size: 13px; }
+.fitness-rep-acts { display: flex; gap: 6px; margin-left: auto; }
+.fitness-rep-acts .btn { min-height: 44px; }
+.fitness-warn { margin: 6px 0 0; padding-left: 1.2em; }
+.fitness-warn li { margin-bottom: 4px; }
+.fitness-copybox { width: 100%; margin-top: 8px; font-family: var(--font-mono); font-size: 13px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px; }
+.fitness-notes ul { margin: 0; padding-left: 1.2em; }
+
+/* 即時計次 */
+.fitness-live-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: var(--panel-2); border-radius: 10px; overflow: hidden; }
+.fitness-live-stage.mirror .fitness-live-video, .fitness-live-stage.mirror .fitness-live-overlay { transform: scaleX(-1); }
+.fitness-live-video, .fitness-live-overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.fitness-live-num { font-family: var(--font-display); font-size: 72px; line-height: 1.05; margin: 8px 0 0; text-align: center; font-variant-numeric: tabular-nums; }
+.fitness-live-sub { text-align: center; color: var(--muted); margin: 0; min-height: 1.6em; }
+.fitness-live-msg { min-height: 1.6em; }
+.fitness-live-log { margin: 6px 0; padding-left: 1.4em; max-height: 220px; overflow-y: auto; }
+.fitness-live-log .good { color: var(--good); }
+.fitness-live-log .bad { color: var(--coral); }
+.fitness-unverified { display: block; font-size: 11px; line-height: 1; color: var(--warn); }
