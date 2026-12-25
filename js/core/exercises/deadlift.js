@@ -21,22 +21,44 @@ export const THRESHOLDS = {
 
 const fmt = (v, d = 0) => (fin(v) ? v.toFixed(d) : '–');
 
-/** 切分：沿用 detectReps；中途停住又再拉的兩段併成一下，並量出停住多久、離地時刻、兩下之間在地上停多久。 */
+/**
+ * 切分：每一下的起訖點、平均速度、次數都和舊版 detectReps 相同（存下的負荷–速度紀錄才比得起來；第 2 輪審查 R2-1）。
+ * 中途停住又再拉：舊版只把「停住之後那一段」算成一下（或兩段都太短而不算）。這裡另外用合併兩段的切分找出停住的那一下，
+ * 標在舊版對應的那一下上（hitch、hitchSec、hitchWhole＝整下的起訖點與平均速度，只另存、不進負荷–速度曲線）；
+ * 舊版沒有算到的那一下（兩段都太短）記在 reps.unmatchedHitches（不列舉的屬性），只做說明，不改次數與速度。
+ */
 function segment(k, opts = {}) {
-  const reps = detectReps(k, { minRomM: opts.minRomM ?? 0.15, mergeHitch: { maxGapSec: 0.4, minRiseM: 0.15 } });
+  const minRomM = opts.minRomM ?? 0.15;
+  const reps = detectReps(k, { minRomM });
+  const merged = detectReps(k, { minRomM, mergeHitch: { maxGapSec: 0.4, minRiseM: 0.15 } }).filter(m => m.hitch);
   const w = Math.max(1, Math.round(0.1 / k.dt));
-  for (const r of reps) refineBounds(r, k);
-  for (const r of reps) {
-    const y0 = k.y[r.iStart];
+  const hitchRun = (i0, i1, y0, rom) => {
     let run = 0, best = 0;
-    for (let i = r.iStart; i <= r.iEnd; i++) {
-      const f = (k.y[i] - y0) / r.rom;
+    for (let i = i0; i <= i1; i++) {
+      const f = (k.y[i] - y0) / rom;
       if (f >= 0.2 && f <= 0.9 && k.vy[i] < 0) { run += k.dt; if (run > best) best = run; } else run = 0;
     }
-    r.hitchSec = best;
-    // 離地：向心段內 y 第一次超過起點 1 cm，且之後 0.1 秒內 vy 都 > 0.03 m/s
-    r.tLift = r.tStart;
-    for (let i = r.iStart; i <= r.iEnd; i++) {
+    return best;
+  };
+  for (const r of reps) refineBounds(r, k);
+  for (const r of reps) { r.hitchSec = hitchRun(r.iStart, r.iEnd, k.y[r.iStart], r.rom); r.hitchWhole = null; }
+  const unmatched = [];
+  for (const m of merged) {
+    const sec = hitchRun(m.iStart, m.iEnd, k.y[m.iStart], m.rom);
+    if (!(sec > 0)) continue;   // 合併了，但中間沒有真的往下掉：不算停住（舊版的那一下照舊）
+    // 舊版的對應：停住之後那一段（終點相同、起點在停住之後）
+    const r = reps.find(x => x.iEnd === m.iEnd && x.iStart > m.iStart);
+    const whole = { tStart: m.tStart, tEnd: m.tEnd, duration: m.duration, rom: m.rom, mv: m.mv, tStop: m.hitch.tStart, tGo: m.hitch.tEnd, iStart: m.iStart };
+    if (r) { r.hitch = m.hitch; r.hitchSec = sec; r.hitchWhole = whole; }
+    else unmatched.push({ ...whole, hitchSec: sec });
+  }
+  Object.defineProperty(reps, 'unmatchedHitches', { value: unmatched, enumerable: false });
+  for (const r of reps) {
+    // 離地：向心段內 y 第一次超過起點 1 cm，且之後 0.1 秒內 vy 都 > 0.03 m/s（中途停住的那一下從整下的起點算）
+    const i0 = r.hitchWhole ? r.hitchWhole.iStart : r.iStart;
+    const y0 = k.y[i0];
+    r.tLift = k.t[i0];
+    for (let i = i0; i <= r.iEnd; i++) {
       if (k.y[i] - y0 <= 0.01) continue;
       let ok = true;
       for (let j = i; j <= Math.min(r.iEnd, i + w); j++) if (!(k.vy[j] > 0.03)) { ok = false; break; }
@@ -77,7 +99,9 @@ function refineBounds(r, k) {
 }
 
 /** 每一下的姿勢指標：沿用深蹲的 repPoseMetrics（髖先起、槓鈴相對足中），另加起槓、過膝、鎖定、飄離。 */
-function poseMetrics(series, reps, opts = {}) {
+function poseMetrics(series, reps0, opts = {}) {
+  // 中途停住的那一下：姿勢指標（起槓、髖先起、飄離）用整下的起訖點算（速度照舊版只算停住之後的那一段）
+  const reps = reps0.map(r => (r.hitchWhole ? { ...r, tStart: r.hitchWhole.tStart, iStart: r.hitchWhole.iStart, rom: r.hitchWhole.rom } : r));
   const base = repPoseMetrics(series, reps, opts.bar && opts.pxPerM ? { bar: opts.bar, pxPerM: opts.pxPerM } : {});
   const { t } = series, fc = series.facing;
   const k = opts.k;
@@ -220,6 +244,10 @@ export function numbersDiagnose(reps, pose, ctx = {}) {
   const G = gatesOf(pose, ctx);
   d.warnings = d.warnings.filter(w => w.id !== 'module');
   d.warnings.push(...G.warnings);
+  const hit = reps.filter(r => r.hitchWhole);
+  if (hit.length) d.warnings.push({ id: 'hitch_note', title: '中途停頓', text: `第 ${hit.map(r => r.index).join('、')} 下中途停住又再拉。和舊版相同，這一下的平均速度與時間只算停住之後的那一段；整下（從地上到鎖定）的數字另外列在 CSV（hitch_whole_*），不進負荷–速度曲線。` });
+  const un = reps.unmatchedHitches || [];
+  if (un.length) d.warnings.push({ id: 'hitch_unmatched', title: '中途停頓', text: `另有 ${un.length} 下中途停住又再拉，停住前後兩段都太短，和舊版一樣沒有算成一下（不在次數與速度裡）。` });
   d.warnings.push({ id: 'numbers_only', title: '只給數字', text: '硬舉的姿勢判讀還沒有用足夠的真實影片驗證，這一版只顯示量到的數字（參考值），不給姿勢好壞的判讀。' });
   d.judged = { pose: G.poseOK, path: G.pathOK, visShare: G.visShare };
   return d;
@@ -238,10 +266,10 @@ export function shownPose(p, judged) {
 function csv(res) {
   const f = (v, d = 1) => (fin(v) ? v.toFixed(d) : '');
   const header = ['t_lift_s', 'hip_start_deg', 'knee_start_deg', 'trunk_start_deg', 'bar_vs_midfoot_start_cm', 'hip_lead', 'knee_pass_rom_pct', 'bar_drift_cm', 'lock_hip_deg', 'lock_knee_deg', 'lock_lean_deg', 'hitch_s', 'floor_pause_s'];
-  header.push('t_start_refined_s', 't_end_refined_s', 'mean_velocity_refined_m_s');
+  header.push('t_start_refined_s', 't_end_refined_s', 'mean_velocity_refined_m_s', 'hitch_whole_t_start_s', 'hitch_whole_duration_s', 'hitch_whole_mean_velocity_m_s');
   const rows = res.reps.map((r, i) => {
     const p = shownPose(res.poseReps?.[i], res.diag?.judged);
-    return [f(r.tLift, 2), f(p?.hipStart), f(p?.kneeStart), f(p?.trunkStart), f(p?.barVsFootStartCm), f(p?.hipLead, 3), f(p?.romAtKneePct, 0), f(p?.barDriftCm), f(p?.lockHip), f(p?.lockKnee), f(p?.lockLean), f(r.hitchSec, 2), f(r.floorPause, 2), f(r.tStartRefined, 2), f(r.tEndRefined, 2), f(r.mvRefined, 3)];
+    return [f(r.tLift, 2), f(p?.hipStart), f(p?.kneeStart), f(p?.trunkStart), f(p?.barVsFootStartCm), f(p?.hipLead, 3), f(p?.romAtKneePct, 0), f(p?.barDriftCm), f(p?.lockHip), f(p?.lockKnee), f(p?.lockLean), f(r.hitchSec, 2), f(r.floorPause, 2), f(r.tStartRefined, 2), f(r.tEndRefined, 2), f(r.mvRefined, 3), f(r.hitchWhole?.tStart, 2), f(r.hitchWhole?.duration, 2), f(r.hitchWhole?.mv, 3)];
   });
   return { header, rows };
 }

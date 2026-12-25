@@ -29,7 +29,7 @@ export function renderDeadliftCard(host, { res, seek }) {
     ['往前飄離', (r, i) => fx(p(i).barDriftCm, 1), 'cm'],
     ['鎖定 髖／膝', (r, i) => `${fx(p(i).lockHip, 0)}／${fx(p(i).lockKnee, 0)}`, '°'],
     ['鎖定軀幹', (r, i) => fx(p(i).lockLean, 0), '°'],
-    ['中途停住', r => (r.hitchSec > 0.08 ? fx(r.hitchSec, 2) + ' s' : '—')],
+    ['中途停頓', r => (r.hitchWhole ? `停 ${fx(r.hitchSec, 2)} s` : '—')],
     ['地上停留', r => fx(r.floorPause, 1), 's'],
   ];
   card.append(table(cols, res.reps, (i) => seek?.(res.reps[i].tStart - 0.2)));
@@ -37,7 +37,9 @@ export function renderDeadliftCard(host, { res, seek }) {
   notes.push('起槓姿勢取離地前 0.1 秒的中位數；髖先起＝起槓前 40% 時間內，髖上升占全程的比例減去肩上升的比例。鎖定取到頂後 0.3 秒內的最大值，軀幹負值是後仰。');
   notes.push('這些數字還沒有參考範圍，不要拿來判斷動作好壞：公開影片裡動作看起來正常的示範者，髖先起也有 0.4–0.6，站直時的 2D 膝角也只有 162–171°。');
   if (judged && !judged.pose) notes.push('這次姿勢的數字拿掉了（「—」）：拍攝角度偏離側面、靠鏡頭那側的腿看不清楚、沒有姿勢資料，或勾選了相撲站姿，原因寫在最上面的提醒。');
-  if (judged && judged.pose && !judged.path) notes.push('鏡頭的移動無法補償（或角度偏），往前飄離的數字拿掉了（「—」）。');
+  if (judged && judged.pose && !judged.path) notes.push(res.hasBar ? '鏡頭的移動無法補償，往前飄離的數字拿掉了（「—」）。' : '這次沒有追蹤到槓片，往前飄離的數字拿掉了（「—」）。');
+  const hit = res.reps.filter(r => r.hitchWhole);
+  if (hit.length) notes.push(`第 ${hit.map(r => r.index).join('、')} 下中途停頓：和舊版相同，平均速度與時間只算停住之後那一段；整下的數字在 CSV（hitch_whole_*），不進負荷–速度曲線。`);
   card.append(h('p', { class: 'fine', text: notes.join(' ') }));
   host.append(card);
 }

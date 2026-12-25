@@ -82,11 +82,12 @@ function readSettings() {
 (function restoreSettings() {
   const s = loadSettings();
   for (const [k, v] of Object.entries(s)) { const elx = form.elements[k]; if (elx && v != null && v !== '' && elx.type !== 'checkbox') elx.value = v; }
-  if (form.elements.sumo) form.elements.sumo.checked = s.sumo === 'on';
+  // 相撲站姿不從存檔還原：每一支新影片預設不勾（第 2 輪審查 R2-5），要用時再勾
+  if (form.elements.sumo) form.elements.sumo.checked = false;
   // 舊設定裡的動作如果已經不在選單上（例如上線分級改成不上線），退回背蹲舉
   const sel = form.elements.exercise;
   if (sel && s.exercise && ![...sel.options].some(o => o.value === s.exercise)) sel.value = 'squat';
-  form.addEventListener('change', () => { const f = new FormData(form); const o = {}; for (const [k, v] of f.entries()) if (k !== 'loadKg') o[k] = v; saveSettings(o); });
+  form.addEventListener('change', () => { const f = new FormData(form); const o = {}; for (const [k, v] of f.entries()) if (k !== 'loadKg' && k !== 'sumo') o[k] = v; saveSettings(o); });
   form.addEventListener('submit', e => e.preventDefault());
 })();
 // 垂直跳不用槓鈴：收起重量與槓片欄位，換成拍攝提示
@@ -101,7 +102,7 @@ function applyExercise() {
 }
 form.addEventListener('change', applyExercise);
 
-function currentSettings() { return { ...readSettings(), ...(state.override || {}) }; }
+function currentSettings() { return { ...readSettings(), ...(state.sumoThis ? { sumo: true } : {}), ...(state.override || {}) }; }
 window.addEventListener('motionlab:sport', applyExercise);   // 換運動時：錄垂直跳的按鈕只在重量訓練出現
 
 // ---------- 上傳與對位 ----------
@@ -116,6 +117,9 @@ async function loadAnalyze() {
 async function analyzeLiftFile(file, over = null, recording = null) {
   state.demo = false;
   state.override = over; state.recording = recording; state.recordingFile = recording ? file : null;
+  // 相撲站姿只用在這一支影片：記下來給這次分析用，然後取消勾選，下一支影片要再勾
+  state.sumoThis = !!readSettings().sumo;
+  if (form.elements.sumo) form.elements.sumo.checked = false;
   const settings = currentSettings();
   show('work');
   $('#work-title').textContent = '準備中';

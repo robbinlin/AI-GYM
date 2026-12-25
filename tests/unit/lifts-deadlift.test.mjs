@@ -37,7 +37,7 @@ for (const fps of [30, 60]) {
 
 // 平均速度的定義和舊版相同（review F1）：存下的負荷–速度紀錄不能因為換版而變。
 // 修正後的起訖點另外存（tStartRefined／tEndRefined／mvRefined），不取代 mv。準確度見 docs/lifts/TEST_REPORT.md（兩種合成剖面都量過）。
-test('硬舉的平均速度、時間、峰值、行程和舊版的切分逐位相同（沒有中途停住時）', () => {
+test('硬舉的平均速度、時間、峰值、行程和舊版的切分逐位相同', () => {
   const legacy = { module: legacyOf(MODULES.deadlift) };
   const cases = [synthBarRaw('deadlift', 30), synthBarRaw('deadlift', 60), (() => { const r = makeDemoRaw(); r.settings.exercise = 'deadlift'; return r; })(), makeDeadliftRaw({ fps: 30, reps: set({}) }).raw];
   for (const raw of cases) {
@@ -154,4 +154,27 @@ test('只給數字：勾選相撲站姿 → 姿勢數字拿掉並說明；勾選
   assert.equal(res.diag.judged.pose, false);
   assert.ok(res.diag.warnings.some(w => w.id === 'sumo'));
   assert.equal(EXERCISES.deadlift.capabilities.sumo, true);
+});
+
+// 第 2 輪審查 R2-1：中途停住的那一下，次數、平均速度、速度流失也要和舊版相同；整下的數字只另存
+test('中途停住：次數、每下平均速度、速度流失和舊版相同；停住的那一下標出來，整下的數字另存在 hitchWhole', () => {
+  const legacy = { module: legacyOf(MODULES.deadlift) };
+  for (const [fps, seed] of [[30, 11], [30, 5], [60, 11], [60, 77]]) {
+    const { raw } = makeDeadliftRaw({ fps, seed });
+    for (const mod of [SHIP, M]) {
+      const a = computeResults(raw, mod), b = computeResults(raw, legacy);
+      assert.equal(a.reps.length, b.reps.length, `${fps}/${seed}`);
+      a.reps.forEach((r, i) => { for (const k of ['tStart', 'tEnd', 'duration', 'mv', 'mpv', 'pv', 'rom']) assert.equal(r[k], b.reps[i][k], `${fps}/${seed} ${k} rep ${i + 1}`); });
+      assert.deepEqual(a.summary, b.summary);
+      const h = a.reps[4];
+      assert.ok(h.hitchWhole && h.hitchSec > 0.08, `${fps}/${seed} hitch marked`);
+      assert.ok(h.hitchWhole.mv < h.mv && h.hitchWhole.tStart < h.tStart && h.hitchWhole.tEnd === h.tEnd);
+      assert.ok(a.reps.slice(0, 4).every(r => !r.hitchWhole));
+    }
+    const res = computeResults(raw, SHIP);
+    assert.ok(res.diag.warnings.some(w => w.id === 'hitch_note' && w.text.includes('第 5 下')));
+    const row = repsToCsv(res).trim().split('\n').filter(l => !l.startsWith('#'));
+    const head = row[0].split(','), last = row[row.length - 1].split(',');
+    assert.ok(Number(last[head.indexOf('hitch_whole_mean_velocity_m_s')]) > 0);
+  }
 });
