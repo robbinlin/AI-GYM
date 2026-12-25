@@ -1,3 +1,23 @@
-/* 沙灘排球的樣式（樁檔）。第一次切到這個運動時才載入。
+/* 沙灘排球的樣式。第一次切到這個運動時才載入。
    每條規則都要以 [id^="view-beach-volleyball-"]、#sport-home[data-sport="beach-volleyball"]、#beach-volleyball- 或 .beach-volleyball- 開頭當範圍；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
+.beach-volleyball-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+.beach-volleyball-row > .btn { min-height: 44px; }
+.beach-volleyball-setup .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.beach-volleyball-setup input, .beach-volleyball-setup select { width: 100%; min-height: 40px; }
+.beach-volleyball-score { display: flex; align-items: baseline; justify-content: center; gap: 14px; font-size: 18px; }
+.beach-volleyball-score strong { font-size: 40px; font-variant-numeric: tabular-nums; color: var(--cyan); }
+.beach-volleyball-team { min-width: 0; overflow-wrap: anywhere; }
+.beach-volleyball-meta { text-align: center; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.beach-volleyball-big { flex: 1 1 140px; min-height: 64px; font-size: 18px; }
+.beach-volleyball-pending .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.beach-volleyball-pending select { width: 100%; min-height: 40px; }
+.beach-volleyball-switch { font-weight: 700; color: var(--coral); }
+.beach-volleyball-list { padding-left: 1.4em; display: grid; gap: 6px; }
+.beach-volleyball-rally { overflow-wrap: anywhere; }
+.beach-volleyball-rally-score { font-variant-numeric: tabular-nums; color: var(--muted); }
+.beach-volleyball-rally-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
+.beach-volleyball-issue { color: var(--warn); }
+.beach-volleyball-table { width: 100%; border-collapse: collapse; font-size: 14px; display: block; overflow-x: auto; }
+.beach-volleyball-table th, .beach-volleyball-table td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.beach-volleyball-summary { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); }
