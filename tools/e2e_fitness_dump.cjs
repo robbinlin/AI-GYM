@@ -24,7 +24,7 @@ const path = require('path');
       const r = await page.evaluate(async ([u, o]) => {
         const blob = await (await fetch(u)).blob();
         const file = new File([blob], u.split('/').pop(), { type: blob.type || 'video/mp4' });
-        const { runPosePass } = await import('/js/app/shared/pose-pass.js');
+        const { runPosePass } = await import(new URL('js/app/shared/pose-pass.js', location.href).href);
         const res = await runPosePass(file, o);
         URL.revokeObjectURL(res.url);
         const r2 = (v, d) => Math.round(v * 10 ** d) / 10 ** d;

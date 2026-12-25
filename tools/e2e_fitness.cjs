@@ -116,9 +116,9 @@ async function run(W, H) {
   // ---------- 紀錄：重新整理後還在、刪除、CSV ----------
   // 模擬資料不能存，所以直接用紀錄模組存一筆「不是模擬」的分析結果（同一個頁面、同一個 localStorage）
   const seeded = await R(page, async () => {
-    const { createFitnessHistory } = await import('/js/app/fitness-store.js');
-    const { synthSts } = await import('/js/sports/fitness/synth.js');
-    const { analyze } = await import('/js/sports/fitness/index.js');
+    const { createFitnessHistory } = await import(new URL('js/app/fitness-store.js', location.href).href);
+    const { synthSts } = await import(new URL('js/sports/fitness/synth.js', location.href).href);
+    const { analyze } = await import(new URL('js/sports/fitness/index.js', location.href).href);
     const s = synthSts({});
     return createFitnessHistory().save(analyze('sts30', s.frames, { width: s.width, height: s.height }), { model: 'full' }).ok;
   });
@@ -149,7 +149,7 @@ async function run(W, H) {
   await page.goto(BASE + '?sport=fitness');
   await page.waitForSelector('[data-fitness-test]');
   const shown = await R(page, () => [...document.querySelectorAll('[data-fitness-test]')].map(b => b.dataset.fitnessTest));
-  const gates = await R(page, async () => (await import('/js/sports/fitness/gates.js')).GATES);
+  const gates = await R(page, async () => (await import(new URL('js/sports/fitness/gates.js', location.href).href)).GATES);
   const expect = ['sts30', 'tug', 'sls', 'pushup', 'pullup'].filter(t => gates[t].level !== 'hidden');
   check(`${tag} 一般網址：只列出通過驗證的測驗（${expect.join('、')}）`, shown.join() === expect.join(), shown.join());
   // 分級寫死（審查第一輪 12）：改了 gates.js 卻沒改報告，這裡會失敗
