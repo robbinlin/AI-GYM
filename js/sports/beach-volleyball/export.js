@@ -8,6 +8,9 @@ export const RALLY_FIELDS = ['Set', 'Score_Before', 'Rally_ID', 'Serve_Team', 'S
 export const RALLY_EXTRA_FIELDS = ['Score_After', 'Set_Point', 'Match_Point', 'Start_Time', 'End_Time', 'Source', 'Note'];
 const SIDE_NAME = { left: '左', right: '右', near: '近端', far: '遠端' };
 const yn = (b) => (b ? 'Y' : 'N');
+/** 試算表公式注入防護：使用者輸入的文字若以 = + - @ Tab CR 開頭，前面加一個 '，Excel／Numbers 就當成文字。
+ *  只用在名稱、備註這類使用者打的字；比分、時間等程式產生的欄位不經過這裡。共用的 csvCell 沒有這個防護（見 PLATFORM_REQUESTS.md）。 */
+export const safeText = (v) => { const t = v == null ? '' : String(v); return /^[=+\-@\t\r]/.test(t) ? `'${t}` : t; };
 const sc = (s, known) => (known ? `${s.us}-${s.opp}` : '');
 const t2 = (v) => (v == null ? '' : v.toFixed(2));
 
@@ -17,14 +20,14 @@ export function rallyRows(match) {
     const d = tl[i];
     return {
       Set: d.set, Score_Before: sc(d.scoreBefore, d.scoreKnown), Rally_ID: r.id,
-      Serve_Team: teamName(match, d.serveTeam), Server: d.server ? playerName(match, d.server) : '', Receiver: r.receiver ? playerName(match, r.receiver) : '',
-      Winner: r.kind === 'replay' ? '重打' : teamName(match, r.winner), Sideout: d.counted ? yn(d.isSideout) : '', End_Type: r.endType ?? '',
-      Attacker: r.attacker ? playerName(match, r.attacker) : '', Attack_Kind: r.attackKind ?? '', Attack_Dir: r.attackDir ?? '', Serve_Kind: r.serveKind ?? '',
+      Serve_Team: safeText(teamName(match, d.serveTeam)), Server: d.server ? safeText(playerName(match, d.server)) : '', Receiver: r.receiver ? safeText(playerName(match, r.receiver)) : '',
+      Winner: r.kind === 'replay' ? '重打' : safeText(teamName(match, r.winner)), Sideout: d.counted ? yn(d.isSideout) : '', End_Type: r.endType ?? '',
+      Attacker: r.attacker ? safeText(playerName(match, r.attacker)) : '', Attack_Kind: r.attackKind ?? '', Attack_Dir: r.attackDir ?? '', Serve_Kind: r.serveKind ?? '',
       Us_Side: SIDE_NAME[d.usSide] ?? '', Switch_After: yn(d.switchAfter),
       Duration_Sec: r.tStart != null && r.tEnd != null ? (r.tEnd - r.tStart).toFixed(1) : '',
-      Score_After: sc(d.scoreAfter, d.scoreKnown), Set_Point: d.setPointFor ? teamName(match, d.setPointFor === 'both' ? 'Us' : d.setPointFor) : '',
-      Match_Point: d.matchPointFor ? teamName(match, d.matchPointFor === 'both' ? 'Us' : d.matchPointFor) : '',
-      Start_Time: t2(r.tStart), End_Time: t2(r.tEnd), Source: r.auto ? '自動' : '人工', Note: r.note ?? '',
+      Score_After: sc(d.scoreAfter, d.scoreKnown), Set_Point: d.setPointFor ? (d.setPointFor === 'both' ? '雙方' : safeText(teamName(match, d.setPointFor))) : '',
+      Match_Point: d.matchPointFor ? (d.matchPointFor === 'both' ? '雙方' : safeText(teamName(match, d.matchPointFor))) : '',
+      Start_Time: t2(r.tStart), End_Time: t2(r.tEnd), Source: r.auto ? '自動' : '人工', Note: safeText(r.note ?? ''),
     };
   });
 }
