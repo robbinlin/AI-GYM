@@ -1,19 +1,18 @@
-// 桌球（規劃中）。規格：docs/table-tennis/SPEC.md。平台登記表的樁檔，之後歸這個運動的工程師（docs/PLATFORM.md 第 4 節）。
-// 上線前把 status 改成 'beta'，並補上 home 的文字。只有資料，不 import 任何會碰 DOM 的模組。
+// 桌球。規格：docs/table-tennis/SPEC.md。只有資料，不 import 任何會碰 DOM 的模組。
 export default {
   id: 'table-tennis',
   name: '桌球',
   group: 'racket',
   order: 30,
-  status: 'planned',
+  status: 'beta',
   home: {
-    title: ['桌球（開發中）'],
-    lead: null,
-    file: { label: '選擇或拍攝影片' },
+    title: ['桌球：', { em: '比賽標記' }, '自動推比分與發球輪轉，', { em: '揮拍分析' }, '看手腕速度與穩定度'],
+    lead: '旋轉、落點與技術是標記者的判讀，不是自動判定。',
+    file: null,
     demo: true,
-    backLabel: '分析另一支影片',
+    backLabel: '回桌球首頁',
   },
-  uses: { pose: true, personDetector: false, points: false, audio: true, viewer3d: false, camera: false, history: true, share: false },
+  uses: { pose: true, personDetector: false, points: true, audio: true, viewer3d: false, camera: false, history: true, share: false },
   css: 'css/table-tennis.css',
   load: () => import('../../app/table-tennis-main.js'),
 };
