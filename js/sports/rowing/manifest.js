@@ -1,5 +1,5 @@
-// 划船機（規劃中）。規格：docs/rowing/SPEC.md。平台登記表的樁檔，之後歸這個運動的工程師（docs/PLATFORM.md 第 4 節）。
-// 上線前把 status 改成 'beta'，並補上 home 的文字。只有資料，不 import 任何會碰 DOM 的模組。
+// 划船機（已完成、暫不開放：沒有合用的真實影片，照規格 9.3 維持 planned；e2e 會在測試時把它改成 beta）。規格：docs/rowing/SPEC.md；驗證結果：docs/rowing/TEST_REPORT.md（只給數字，順序與觀察不顯示）。
+// 只有資料，不 import 任何會碰 DOM 的模組。
 export default {
   id: 'rowing',
   name: '划船機',
@@ -7,8 +7,8 @@ export default {
   order: 20,
   status: 'planned',
   home: {
-    title: ['划船機（開發中）'],
-    lead: null,
+    title: ['用手機從側面拍一段划船機，看', { em: '槳頻' }, '、', { em: '拉回比' }, '和每一槳的變化'],
+    lead: '划船機：量槳數、槳頻、拉槳與回槳的時間比和行程；功率與配速請看機器的螢幕。',
     file: { label: '選擇或拍攝影片' },
     demo: true,
     backLabel: '分析另一支影片',

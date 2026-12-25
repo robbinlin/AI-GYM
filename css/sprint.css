@@ -1,3 +1,32 @@
-/* 短跑起跑的樣式（樁檔）。第一次切到這個運動時才載入。
+/* 短跑起跑的樣式。第一次切到這個運動時才載入。
    每條規則都要以 [id^="view-sprint-"]、#sport-home[data-sport="sprint"]、#sprint- 或 .sprint- 開頭當範圍；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
+.sprint-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.sprint-head h1 { margin: 0; font-size: 22px; }
+.sprint-badge { font-size: 12px; color: var(--cyan); border: 1px solid var(--cyan); border-radius: 99px; padding: 1px 9px; }
+.sprint-notices { display: grid; gap: 8px; }
+.sprint-notices:empty { display: none; }
+.sprint-bands { position: relative; height: 30px; margin: 8px 6px 0; border-bottom: 1px solid var(--line); background: var(--panel-2); border-radius: 6px; }
+.sprint-band { position: absolute; top: 4px; height: 22px; min-width: 6px; appearance: none; border: 0; padding: 0; border-radius: 4px; background: var(--good); opacity: 0.7; cursor: pointer; }
+.sprint-band.on { opacity: 1; outline: 2px solid var(--cyan); }
+.sprint-cursor { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: 0.7; pointer-events: none; }
+.sprint-scroll { max-width: 100%; }
+.sprint-table td, .sprint-table th { white-space: nowrap; }
+.sprint-table .sprint-notes { white-space: normal; min-width: 160px; font-size: 12px; color: var(--muted); }
+.sprint-c-medium td { background: var(--panel-2); }
+.sprint-c-low td { background: var(--line); }
+.sprint-dash { appearance: none; background: transparent; border: 0; color: var(--muted); min-width: 36px; min-height: 36px; cursor: help; font: inherit; text-decoration: underline dotted; }
+.sprint-edit-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.sprint-edit-row .btn { min-height: 44px; }
+.sprint-chart-title { font-size: 14px; margin: 12px 0 4px; color: var(--muted); }
+.sprint-list { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+.sprint-start-list, .sprint-split-list { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
+.sprint-dists { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top: 12px; }
+.sprint-settings h2, .sprint-hist + h2 { margin: 0; font-size: 17px; }
+.sprint-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.sprint-hist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.sprint-hist li .btn { margin-left: auto; min-height: 44px; }
+.sprint-hist-date { font-family: var(--font-mono); color: var(--muted); font-size: 12.5px; }
+.sprint-actions .btn { min-height: 44px; }
+.sprint-limits-mini summary { cursor: pointer; color: var(--muted); font-size: 13px; min-height: 40px; display: flex; align-items: center; }
+#sprint-calib-info h2 { font-size: 17px; margin: 0 0 8px; }

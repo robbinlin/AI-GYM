@@ -1,3 +1,39 @@
-/* 划船機的樣式（樁檔）。第一次切到這個運動時才載入。
+/* 划船機的樣式。第一次切到這個運動時才載入。
    每條規則都要以 [id^="view-rowing-"]、#sport-home[data-sport="rowing"]、#rowing- 或 .rowing- 開頭當範圍；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
+.rowing-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.rowing-head h1 { margin: 0; font-size: 22px; }
+.rowing-badge { font-size: 12px; color: var(--cyan); border: 1px solid var(--cyan); border-radius: 99px; padding: 1px 9px; }
+.rowing-notices { display: grid; gap: 8px; }
+.rowing-notices:empty { display: none; }
+.rowing-marks { position: relative; height: 46px; margin: 6px 6px 0; border-bottom: 1px solid var(--line); }
+.rowing-mark { position: absolute; top: 1px; transform: translateX(-50%); appearance: none; background: transparent; border: 0; padding: 0; width: 14px; height: 21px; font-size: 12px; line-height: 21px; cursor: pointer; }
+/* 入水點在上排、結束點在下排，窄螢幕上 20 槳也不會互相蓋住；主要的操作是下面 ≥ 44 px 的「上一槳／下一槳」 */
+.rowing-mark-catch { color: var(--coral); }
+.rowing-mark-finish { color: var(--cyan); top: 23px; }
+.rowing-mark:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.rowing-mark-cursor { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: 0.7; transform: translateX(-1px); pointer-events: none; }
+.rowing-jump { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
+.rowing-jump .btn { min-height: 44px; }
+.rowing-jump-info { flex: 1 1 100%; }
+.rowing-chart { margin-bottom: 8px; }
+.rowing-chart-title { font-size: 14px; margin: 12px 0 4px; color: var(--muted); }
+.rowing-ref { color: var(--muted); white-space: nowrap; }
+.rowing-scroll { max-width: 100%; }
+.rowing-stroke-table td, .rowing-stroke-table th { white-space: nowrap; }
+.rowing-stroke-table .btn { min-height: 36px; }
+.rowing-excluded td, .rowing-excluded th { opacity: 0.5; text-decoration: line-through; }
+.rowing-excluded td:last-child { opacity: 1; text-decoration: none; }
+.rowing-seq-fig { margin: 8px 0 0; }
+.rowing-seq-fig figcaption { font-size: 13px; color: var(--muted); }
+.rowing-seq-svg { width: 100%; max-width: 520px; height: auto; display: block; }
+.rowing-grid { stroke: var(--line); stroke-width: 1; }
+.rowing-tick { fill: var(--muted); font-size: 11px; }
+.rowing-tips { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
+.rowing-guide summary h2 { margin: 0; font-size: 17px; }
+.rowing-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rowing-hist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.rowing-hist li .btn { margin-left: auto; min-height: 44px; }
+.rowing-hist-date { font-family: var(--font-mono); color: var(--muted); font-size: 12.5px; }
+.rowing-settings h2 { margin: 0; font-size: 17px; }
+.rowing-actions .btn { min-height: 44px; }
