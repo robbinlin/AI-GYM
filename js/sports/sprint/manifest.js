@@ -1,5 +1,5 @@
-// 短跑起跑（規劃中）。規格：docs/sprint/SPEC.md。平台登記表的樁檔，之後歸這個運動的工程師（docs/PLATFORM.md 第 4 節）。
-// 上線前把 status 改成 'beta'，並補上 home 的文字。只有資料，不 import 任何會碰 DOM 的模組。
+// 短跑起跑（已完成、暫不開放：沒有合用的真實影片，照規格 9.3 維持 planned；e2e 會在測試時把它改成 beta）。規格：docs/sprint/SPEC.md；驗證結果：docs/sprint/TEST_REPORT.md（觸地時間與起跑卡不顯示）。
+// 只有資料，不 import 任何會碰 DOM 的模組。
 export default {
   id: 'sprint',
   name: '短跑起跑',
@@ -7,8 +7,8 @@ export default {
   order: 10,
   status: 'planned',
   home: {
-    title: ['短跑起跑（開發中）'],
-    lead: null,
+    title: ['固定鏡頭從側面拍一段短跑，看每一步的', { em: '步頻' }, '和', { em: '步長' }],
+    lead: '短跑：地上放兩個以上量過距離的標記，分析畫面裡的幾步；不是電子計時。',
     file: { label: '選擇或拍攝影片' },
     demo: true,
     backLabel: '分析另一支影片',
