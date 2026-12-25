@@ -67,6 +67,16 @@ async function run(W, H) {
   await page.click('#sprint-steps .sprint-dash');
   const why = await R(() => document.querySelector('#sprint-why').textContent);
   check(`${tag} 點「—」→ 說明原因`, /還沒有用真實高幀率影片驗證/.test(why), why);
+  // 審查第 1、3、15 項：上線分級的結果頁在任何地方都拿不到觸地時間（手動修正卡沒有離地時刻、時間軸區段等寬）、沒有著地角度；步長／速度／分段有「只用合成資料驗證過」
+  const gate = await R(() => {
+    const v = document.querySelector('#view-sprint-result');
+    const widths = [...v.querySelectorAll('.sprint-band')].map(b => b.style.width);
+    return { edit: v.querySelector('#sprint-edit').textContent, offBtn: !!v.querySelector('[data-edit="off+"]'), widths: [...new Set(widths)], heads: [...v.querySelectorAll('#sprint-steps thead th')].map(t => t.textContent).join('|'),
+      lenNote: v.querySelector('#sprint-length-note')?.textContent || '', splitNote: v.querySelector('#sprint-splits-note')?.textContent || '', lenTile: v.querySelector('[data-tile="length"] .n')?.textContent || '',
+      speedChart: [...v.querySelectorAll('.sprint-chart-title')].map(e => e.textContent).find(t => t.includes('速度')) || '', res: JSON.stringify(window.__motionlab.state.sprint.res.contacts.map(c => c.tOff)) };
+  });
+  check(`${tag} 上線分級：手動修正卡沒有「離地」、時間軸區段等寬、結果裡沒有離地時刻`, !/離地/.test(gate.edit) && !gate.offBtn && gate.widths.length === 1 && /^\[(null,?)+\]$/.test(gate.res), JSON.stringify(gate));
+  check(`${tag} 上線分級：逐步表沒有著地角度欄；步長、速度、分段都標「只用合成資料驗證過」`, !/小腿角|軀幹角/.test(gate.heads) && /只用合成資料驗證過/.test(gate.lenNote) && /只用合成資料驗證過/.test(gate.splitNote) && /只用合成資料驗證過/.test(gate.lenTile) && /只用合成資料驗證過/.test(gate.speedChart), JSON.stringify(gate));
   check(`${tag} 結果頁沒有水平捲動（逐步表在自己的容器裡捲）`, (await overflow()) <= 0, String(await overflow()));
   await page.screenshot({ path: path.join(OUT, `sprint_demo_${W}.png`), fullPage: true });
 
@@ -88,6 +98,8 @@ async function run(W, H) {
   if (dl) { const p = path.join(OUT, `sprint_${W}.csv`); await dl.saveAs(p); csv = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r\n/); }
   const nSteps = await R(() => window.__motionlab.state.sprint.res.steps.length);
   check(`${tag} CSV：表頭＋每步一列＋分段 3 列（途中模式沒有起跑事件）`, csv && csv.length === 1 + nSteps + 3 && csv[0].startsWith('列,種類'), csv ? `${csv.length} 列` : '沒有下載');
+  { const head = csv ? csv[0].split(',') : []; const rows = csv ? csv.slice(1).map(l => l.split(',')).filter(c => c[1] === '步') : [];
+    check(`${tag} CSV（上線分級）：離地、觸地、騰空、著地角度欄都是空的`, rows.length > 0 && rows.every(c => ['離地_秒', '觸地_秒', '騰空_秒', '著地小腿角', '著地軀幹角'].every(k => c[head.indexOf(k)] === '')), csv ? csv[1] : ''); }
   // 存到紀錄
   await page.click('#sprint-save');
   await page.goto(`${URL0}?sport=sprint`);
@@ -100,7 +112,7 @@ async function run(W, H) {
     const m = await import(new URL('js/sports/sprint/synth.js', location.href).href);
     const d = m.synthSprint(o);
     const mk = meta.markers === 'none' ? null : meta.markers === 'two' ? [d.markers[0], d.markers[2]] : meta.markers === 'wrong' ? d.markers.map((p, i) => ({ ...p, m: i === 2 ? 4 : p.m })) : d.markers;
-    const s = window.__motionlab.state.sprint.loadFrames(d.frames, { markers: mk, tier: meta.tier, mode: meta.mode ?? 'start', width: d.width, height: d.height, heightM: 1.8 });
+    const s = window.__motionlab.state.sprint.loadFrames(d.frames, { markers: mk, tier: meta.tier, mode: meta.mode ?? 'start', width: d.width, height: d.height, heightM: m.STATURE_M });
     await new Promise(r => setTimeout(r, 150));
     const v = document.querySelector('#view-sprint-result');
     return { ...s, startCard: !v.querySelector('#sprint-start').hidden, contactCells: [...v.querySelectorAll('#sprint-steps tbody tr')].map(tr => tr.children[2].textContent), lenCells: [...v.querySelectorAll('#sprint-steps tbody tr')].map(tr => tr.children[4].textContent), problems: [...v.querySelectorAll('[data-problem]')].map(p => p.dataset.problem), why: (() => { const b = v.querySelector('#sprint-steps .sprint-dash'); return b ? b.dataset.why : null; })() };

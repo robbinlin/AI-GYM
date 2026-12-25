@@ -48,16 +48,19 @@ export function buildSteps(contacts, ctx) {
       if (Math.max(out(a.xM), out(b.xM)) > P.extrapFrac * spanLen) { lenConf = 'low'; notes.push('extrapolated'); }
     }
     if (notes.includes('swap_or_miss')) lenConf = lenConf && 'low';
+    // 這一步的著地點沒有沿跑的方向前進（例如姿勢模型跳到旁邊的人）：|Δx| 沒有意義，步長與速度不給、時間信心低（審查第 10 項）
+    const backwards = Number.isFinite(a.xPx) && Number.isFinite(b.xPx) && (b.xPx - a.xPx) * (ctx.dirSign || 1) <= 0;
+    if (backwards) { timeConf = 'low'; if (!notes.includes('order')) notes.push('order'); }
     const ang = ctx.angleAt ? ctx.angleAt(a.tTouch, a.track) : {};
     steps.push({
       index: i + 1, tTouch: a.tTouch, track: a.track,
       contactSec: tier.contact ? contactSec : null, flightSec: tier.contact ? flightSec : null,
       contactRaw: contactSec, flightRaw: flightSec,
       stepSec: tier.step ? stepSec : null, stepRaw: stepSec, freq: tier.step ? 1 / stepSec : null,
-      lengthM: hasLen ? lengthM : null, speed: hasLen && tier.step ? lengthM / stepSec : null,
+      lengthM: hasLen && !backwards ? lengthM : null, speed: hasLen && !backwards && tier.step ? lengthM / stepSec : null,
       shinAtTouch: ang.shin ?? null, trunkAtTouch: ang.trunk ?? null,
       touchAheadOfHipM: hasLen && ctx.hipXM ? (a.xM - ctx.hipXM(a.tTouch)) * (ctx.dirSign || 1) : null,
-      conf: { time: lower(timeConf, tier.contact ? tier.contact : tier.step ? tier.step : 'low'), contact: tier.contact ? lower(timeConf, tier.contact) : null, length: lenConf },
+      conf: { time: lower(timeConf, tier.contact ? tier.contact : tier.step ? tier.step : 'low'), contact: tier.contact ? lower(timeConf, tier.contact) : null, length: backwards ? null : lenConf },
       notes,
     });
   }

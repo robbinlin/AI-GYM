@@ -354,7 +354,7 @@ export function createSport(ctx) {
         h('td', {}, h('button', { type: 'button', class: 'btn small ghost', 'data-del': String(s.index), 'aria-label': s.excluded ? `復原第 ${s.index} 槳` : `刪除第 ${s.index} 槳` }, s.excluded ? '復原' : '刪除'))));
     }
     els.table.append(h('div', { class: 'table-wrap rowing-scroll' }, h('table', { class: 'rowing-stroke-table' },
-      h('thead', {}, h('tr', {}, ...['槳', '入水點（秒）', '槳頻', '拉回比', '行程', '入水軀幹', '結束軀幹', '信心', ''].map(t => h('th', { scope: 'col' }, t)))), tb)));
+      h('thead', {}, h('tr', {}, ...['槳', '入水點（秒）', '槳頻', '拉回比', '行程', '入水軀幹（參考值）', '結束軀幹（參考值）', '信心', ''].map(t => h('th', { scope: 'col' }, t)))), tb)));
   }
   function renderSeq(r) {
     els.seq.textContent = '';
@@ -426,8 +426,8 @@ export function createSport(ctx) {
         const vert = (a, len) => { g.strokeStyle = colors.ref; g.setLineDash([5, 5]); g.lineWidth = 1.5; g.beginPath(); g.moveTo(a[0] * k, a[1] * k); g.lineTo(a[0] * k, (a[1] - len) * k); g.stroke(); g.setLineDash([]); };
         const label = (a, text) => { g.font = '600 12px system-ui, sans-serif'; const w = g.measureText(text).width + 10; g.fillStyle = colors.panel; g.fillRect(a[0] * k + 8, a[1] * k - 20, w, 18); g.fillStyle = colors.text; g.fillText(text, a[0] * k + 13, a[1] * k - 7); };
         const deg = (a, b) => Math.atan2((b[0] - a[0]) * fwd, a[1] - b[1]) * 180 / Math.PI;
-        if (r.series.ankleOk && seg(A, K, 0.3)) { vert(A, Math.hypot(K[0] - A[0], K[1] - A[1])); label(K, `小腿 ${sg(deg(A, K))}°`); }
-        if (seg(P, S, 0.3)) { vert(P, Math.hypot(S[0] - P[0], S[1] - P[1])); label(S, `軀幹 ${sg(deg(P, S))}°`); }
+        if (r.series.ankleOk && seg(A, K, 0.3)) { vert(A, Math.hypot(K[0] - A[0], K[1] - A[1])); label(K, `小腿 ${sg(deg(A, K))}°（參考值）`); }
+        if (seg(P, S, 0.3)) { vert(P, Math.hypot(S[0] - P[0], S[1] - P[1])); label(S, `軀幹 ${sg(deg(P, S))}°（參考值）`); }
       },
     });
     els.playerSub.textContent = st.meta.videoUrl ? `${fx(st.meta.width, 0)}×${fx(st.meta.height, 0)}` : '模擬資料（沒有影片）';

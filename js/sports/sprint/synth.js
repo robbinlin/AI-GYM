@@ -5,6 +5,8 @@
 import { rng } from '../shared/rng.js';
 
 export const BODY = { thigh: 0.46, shin: 0.45, foot: 0.21, torso: 0.55, head: 0.24, upper: 0.30, fore: 0.28 };
+// 這個合成跑者相當於多高的人：節段長度加總（踝–膝＋膝–髖＋髖–肩＋肩–鼻 ≈ 0.45＋0.46＋0.55＋0.27 m）÷ 一般人體比例 0.89
+export const STATURE_M = 1.94;
 const D2R = Math.PI / 180;
 const smooth = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
 
@@ -29,10 +31,13 @@ export function synthSprint(o = {}) {
   const xStart = -0.55 * dir, vFly = o.vFly ?? 8.5, xFly0 = o.xFly0 ?? -2.6 * dir;
   const hipX = (t) => {
     if (mode === 'fly') return xFly0 + dir * vFly * t;
-    const s = Math.max(0, t - t0);
+    const s0 = Math.max(0, t - t0);
+    // accelRamp > 0：加速度不是一開始就跳到最大，而是在 r 秒內線性增加（第一輪審查第 5 項的情境；預設 0）
+    const r = o.accelRamp ?? 0;
+    const s = r > 0 ? Math.sqrt(2 * (s0 < r ? s0 ** 3 / (6 * r) : r * r / 6 + (r / 2) * (s0 - r) + (s0 - r) ** 2 / 2)) : s0;
     return xStart + dir * vmax * (s - tau * (1 - Math.exp(-s / tau)));
   };
-  const hipV = (t) => (mode === 'fly' ? vFly : t < t0 ? 0 : vmax * (1 - Math.exp(-(t - t0) / tau)));
+  const hipV = (t) => (mode === 'fly' ? vFly : t < t0 ? 0 : Math.abs(hipX(t + 1e-4) - hipX(t - 1e-4)) / 2e-4);
   const hipY = (t) => (mode === 'fly' ? 0.95 : 0.56 + 0.38 * (1 - Math.exp(-Math.max(0, t - t0) / 0.55)));
   const trunkDeg = (t) => (mode === 'fly' ? 12 : 12 + 60 * Math.exp(-Math.max(0, t - t0) / 0.45));
   // ---- 觸地表 ----
@@ -70,9 +75,11 @@ export function synthSprint(o = {}) {
         if (b.t0 > 1e8) { const dt = t - a.t1; const x = a.toe + dir * hipV(t) * 1.6 * dt; return { toe: [x, 0.25 * Math.min(1, dt / 0.1)], heel: [x - dir * BODY.foot, 0.3], ground: false }; }
         const u = (t - a.t1) / (b.t0 - a.t1);
         const x = a.toe + (b.toe - a.toe) * smooth(u);
-        const hmax = 0.22 + 0.1 * Math.min(1, Math.abs(b.toe - a.toe) / 2);
+        const hmax = (0.22 + 0.1 * Math.min(1, Math.abs(b.toe - a.toe) / 2)) * (o.swingScale ?? 1);
         const y0 = a.kind === 'block' ? 0.06 : 0;
-        const y = (y0 * (1 - u)) + hmax * Math.sin(Math.PI * u);
+        // landingCurv（0–1）：著地前的下降從「等速」（sin）漸漸變成「著地時垂直速度為 0」（sin²）（第一輪審查第 5 項的情境；預設 0）
+        const sn = Math.sin(Math.PI * u), cv = o.landingCurv ?? 0;
+        const y = (y0 * (1 - u)) + hmax * ((1 - cv) * sn + cv * sn * sn);
         return { toe: [x, y], heel: [x - dir * BODY.foot, y + 0.07 * Math.sin(Math.PI * u) + 0.035 * (1 - Math.sin(Math.PI * u))], ground: false };
       }
     }
@@ -154,7 +161,11 @@ export function synthSprint(o = {}) {
   const tRef = mode === 'start' ? t0 : splits[0]?.tAbs;
   for (const s of splits) s.t = s.tAbs != null && tRef != null ? s.tAbs - tRef : null;
   const truth = {
-    contacts: contacts.map(c => ({ ...c, xM: c.toe * dir })), H: Hpx,
+    contacts: contacts.map(c => {
+      // 著地那一刻的小腿角（膝在踝的前方＝跑的方向為正）與軀幹角（往前傾為正），用世界座標算
+      const ft = footAt(c.foot, c.tTouch), ank = [ft.heel[0] + dir * 0.05, Math.max(ft.heel[1], ft.toe[1]) + 0.075], kn = kneeOf([hipX(c.tTouch), hipY(c.tTouch)], ank);
+      return { ...c, xM: c.toe * dir, shinDeg: Math.atan2((kn[0] - ank[0]) * dir, kn[1] - ank[1]) / D2R, trunkDeg: trunkDeg(c.tTouch) };
+    }), H: Hpx,
     start: mode === 'start' ? { tFirstMove: t0, tRearOff, tFrontOff, clearanceSec: tFrontOff - t0, firstStepM: Math.abs(contacts[0].toe - blockFront.toe), vAtClear: hipV(tFrontOff) } : null,
     splits, hipX, hipV,
   };

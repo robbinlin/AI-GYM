@@ -18,7 +18,7 @@ export const SESSION_DEFAULTS = {
   footVisMin: 0.5,        // 腳的可見度 < 0.5 的影格 > 40% → 不給觸地／騰空
   footVisBadPct: 0.4,
   minContacts: 3,
-  heightRange: [0.78, 1.0],   // 規格寫 0.85–1.0；跑步時身體前傾、膝彎，合成資料在標記完全正確時就量到 0.82–0.89，所以下限放寬（見 SPEC 12）
+  heightRange: [0.85, 1.0],   // 節段長度加總 ÷ 身高（規格 5.3 的範圍；改用不受前傾影響的節段長度，見 SPEC 12）
   freqRange: [2, 6.5],    // 步頻不合理 → 提示影片速度
 };
 
@@ -26,11 +26,12 @@ export const SESSION_DEFAULTS = {
  * 上線分級（docs/sprint/TEST_REPORT.md；規格 9.3 逐項）：沒有合用的公開影片，所以
  *   contactTimes：false —— 觸地／騰空時間不顯示（「找不到高幀率的合用影片 → 這兩欄不顯示，不論使用者的幀率多高」）
  *   startCard：false —— 起跑卡不顯示、模式選單只留「途中的幾步」（「沒有合用影片 → 起跑卡不顯示」）
- *   lengthNote：步長固定加註「只用合成資料驗證過」
+ *   angles：false —— 著地時的小腿角、軀幹角不顯示（連合成的已知答案測試都只在測試入口；沒有任何真實驗證）
+ *   lengthNote：步長、速度、分段固定加註「只用合成資料驗證過」
  * 測試入口（analyzeSprint 的 opts.tier = 'full'）全部打開，給單元測試與 e2e 檢查畫面。
  */
-export const RELEASE = { contactTimes: false, startCard: false, lengthNote: true };
-export const TIER_FULL = { contactTimes: true, startCard: true, lengthNote: true };
+export const RELEASE = { contactTimes: false, startCard: false, angles: false, lengthNote: true };
+export const TIER_FULL = { contactTimes: true, startCard: true, angles: true, lengthNote: true };
 
 export const REFUSE = {
   no_frames: '影片裡沒有可以分析的畫面。',
@@ -101,7 +102,7 @@ export function analyzeSprint(frames, opts = {}) {
   // 腳的可見度
   const footVis = frames.filter(f => f.lm && Math.max(f.lm[LM.ltoe][3], f.lm[LM.rtoe][3]) >= P.footVisMin).length / Math.max(1, iv.length);
   const footsOk = 1 - footVis <= P.footVisBadPct;
-  if (!footsOk) problems.push({ id: 'feet', text: '腳常常看不清楚：不給觸地與騰空時間，步長的信心為低。' });
+  if (!footsOk) problems.push({ id: 'feet', text: show.contactTimes ? '腳常常看不清楚：不給觸地與騰空時間，步長的信心為低。' : '腳常常看不清楚：步長的信心為低。' });
   // 平滑的髖、肩
   const hipX = cleanS(hipRaw, fpsEff, 0.1, H * 0.05);
   const shRaw = frames.map(f => (f.lm ? (f.lm[LM.lsh][0] + f.lm[LM.rsh][0]) / 2 : NaN));
@@ -135,7 +136,7 @@ export function analyzeSprint(frames, opts = {}) {
   for (const c of contacts) c.xM = toM ? toM(c.xPx) : null;
   const edited = !!(ed.remove?.length || ed.add?.length || (ed.shift && Object.keys(ed.shift).length));
   const nC = contacts.length;
-  if (nC < P.minContacts) return refuse('few_contacts', REFUSE.few_contacts(nC), { quality, view, ground, contacts, start: null, dirSign, det, hip: { t, xPx: Array.from(hipX) } });
+  if (nC < P.minContacts) return refuse('few_contacts', REFUSE.few_contacts(nC), { quality, view, ground, contacts: contacts.map(c => ({ ...c, tOff: show.contactTimes ? c.tOff : null })), start: null, dirSign, det: opts.tier === 'full' ? det : null, hip: { t, xPx: Array.from(hipX) } });
   // 信心
   let timeConf = 'high';
   if (camMoving) timeConf = 'low';
@@ -145,11 +146,20 @@ export function analyzeSprint(frames, opts = {}) {
   if (!footsOk && lengthConf) lengthConf = 'low';
   // 身高的合理性檢查
   if (groundOk && opts.heightM > 0) {
-    // 每一格用跑者所在位置的局部比例尺（3 點以上是投影變換的斜率）把「腳踝到鼻子」換成公尺，取第 90 百分位
+    // 身體各節的長度加總（踝–膝＋膝–髖＋髖–肩＋肩–鼻，兩腿平均）：跑步時前傾、膝彎也不會變短（「腳踝到鼻子」的高度會）。
+    // 一般人體比例約為身高的 0.89 倍；每格用跑者所在位置的局部比例尺換成公尺，取中位數（第一輪審查第 4b 項：恢復規格的 0.85 下限）
     const hm = [];
-    frames.forEach((f, i) => { if (!f.lm || !Number.isFinite(hipX[i])) return; const px = Math.max(f.lm[LM.lank][1], f.lm[LM.rank][1]) - f.lm[LM.nose][1]; const mpp = Math.abs(ground.toMeters(hipX[i] + 0.5) - ground.toMeters(hipX[i] - 0.5)); if (px > 0 && mpp > 0) hm.push(px * mpp); });
-    hm.sort((a, b) => a - b);
-    const r = (hm.length ? hm[Math.floor(hm.length * 0.9)] : H * ground.mPerPxMid) / opts.heightM;
+    const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+    const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+    frames.forEach((f, i) => {
+      const l = f.lm; if (!l || !Number.isFinite(hipX[i])) return;
+      const leg = (dist(l[LM.lank], l[LM.lkn]) + dist(l[LM.lkn], l[LM.lhip]) + dist(l[LM.rank], l[LM.rkn]) + dist(l[LM.rkn], l[LM.rhip])) / 2;
+      const sh = mid(l[LM.lsh], l[LM.rsh]), hp = mid(l[LM.lhip], l[LM.rhip]);
+      const px = leg + dist(hp, sh) + dist(sh, l[LM.nose]);
+      const mpp = Math.abs(ground.toMeters(hipX[i] + 0.5) - ground.toMeters(hipX[i] - 0.5));
+      if (px > 0 && mpp > 0) hm.push(px * mpp);
+    });
+    const r = (hm.length ? median(hm) : H * ground.mPerPxMid) / opts.heightM;
     quality.heightRatio = r;
     if (r < P.heightRange[0] || r > P.heightRange[1]) { problems.push({ id: 'height', text: '標記的距離或位置可能填錯，或跑者不在標記那條線上（用標記換算的身高和你填的差很多）。步長信心為低。' }); lengthConf = 'low'; }
   }
@@ -166,13 +176,22 @@ export function analyzeSprint(frames, opts = {}) {
   };
   const built = buildSteps(contacts, { fpsEff, ground: groundOk ? ground : null, cameraMoving: camMoving, lengthConf, timeConf, angleAt, hipXM: hipM ? (tt) => lerpT(t, hipM, tt) : null, dirSign });
   let steps = built.steps;
-  if (!footsOk || !show.contactTimes) for (const s of steps) { s.contactSec = null; s.flightSec = null; s.conf.contact = null; }
+  // 不給的數字在結果裡就拿掉（不只是畫面不畫）：離地時刻、原始的觸地／騰空時間、低幀率時單步的時間（審查第 1 項）
+  const giveContact = show.contactTimes && footsOk && !!tier.contact;
+  if (!giveContact) {
+    for (const s of steps) { s.contactSec = null; s.flightSec = null; s.conf.contact = null; s.contactRaw = null; s.flightRaw = null; }
+    for (const c of contacts) c.tOff = null;
+  }
+  if (!tier.step) for (const s of steps) s.stepRaw = null;
+  if (!show.angles) for (const s of steps) { s.shinAtTouch = null; s.trunkAtTouch = null; }
   // 步頻的合理性（影片速度選錯）
   const summary = { ...built.summary };
-  if (!show.contactTimes || !footsOk) { summary.contactMean = NaN; summary.flightMean = NaN; summary.contactMeanConf = null; }
+  if (!giveContact) { summary.contactMean = NaN; summary.flightMean = NaN; summary.contactMeanConf = null; }
   if (Number.isFinite(summary.freqMean) && (summary.freqMean > P.freqRange[1] || summary.freqMean < P.freqRange[0])) problems.push({ id: 'freq', text: `步頻 ${summary.freqMean.toFixed(1)} 步／秒不合理，請確認「影片速度」有沒有選對。` });
-  if (!tier.step) problems.push({ id: 'fps_step', text: `有效幀率 ${fpsEff.toFixed(0)} fps：只給平均步頻（由頭尾兩次著地算）與步長；單步的步頻、觸地與騰空時間要 50／100 fps 以上。` });
-  else if (!tier.contact) problems.push({ id: 'fps_contact', text: `有效幀率 ${fpsEff.toFixed(0)} fps：單步的觸地與騰空時間要 100 fps 以上，這次不給（只給平均，低信心）。` });
+  // 文字照實際給不給：觸地／騰空時間在上線分級裡不論幀率都不顯示（審查第 9 項）
+  if (!tier.step) problems.push({ id: 'fps_step', text: `有效幀率 ${fpsEff.toFixed(0)} fps：只給平均步頻（由頭尾兩次著地算）與步長；單步的步頻要 50 fps 以上。` });
+  if (!show.contactTimes) problems.push({ id: 'contact_hidden', text: '觸地與騰空時間暫時不顯示（還沒有用真實的高幀率影片驗證過）。' });
+  else if (!tier.contact) problems.push({ id: 'fps_contact', text: `有效幀率 ${fpsEff.toFixed(0)} fps：單步的觸地與騰空時間要 100 fps 以上，這次不給。` });
   if (contacts.some(c => c.notes.includes('swap_or_miss'))) problems.push({ id: 'swap', text: '有幾步可能左右腳對調或漏了一步（表上標出），請看回放確認。' });
   // 起跑事件的其他數字
   if (start) {
@@ -198,11 +217,11 @@ export function analyzeSprint(frames, opts = {}) {
   summary.clearanceSec = start?.clearanceSec ?? null;
   summary.lastSplit = splits.filter(s => s.t != null).pop() || null;
   return {
-    ok: true, refused: null, mode, show, view, ground, dirSign, contacts, steps, start: show.startCard ? start : null, startRaw: start, splits,
+    ok: true, refused: null, mode, show, view, ground, dirSign, contacts, steps, start: show.startCard ? start : null, splits,
     hip: { t, xPx: Array.from(hipX), xM: hipM, v: vM ? Array.from(vM) : null },
     summary, edited,
-    quality: { ...quality, timeConf, lengthConf, footsOk, tier, cameraMoving: camMoving, groundOk },
-    det,
+    quality: { ...quality, timeConf, lengthConf, footsOk, tier, cameraMoving: camMoving, groundOk, giveContact },
+    det: opts.tier === 'full' ? det : null,
   };
 }
 

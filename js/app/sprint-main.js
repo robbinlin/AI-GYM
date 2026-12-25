@@ -12,9 +12,10 @@ import { loadVideo, seekFrame } from './frames.js';
 import { summarizeCamera } from '../core/camera.js';
 import { analyzeSprint, sprintCsv, summaryText, historyRecord, RELEASE } from '../sports/sprint/session.js';
 import { buildGround } from '../sports/sprint/ground.js';
-import { demoSprint } from '../sports/sprint/synth.js';
+import { demoSprint, STATURE_M } from '../sports/sprint/synth.js';
 
 const MAX_SIDE = 1280;
+const MAX_REAL_SEC = 12;
 const DEF_DISTS = { 2: [0, 5], 3: [0, 2.5, 5], 4: [0, 2.5, 5, 7.5] };
 const CONF = { high: '高', medium: '中', low: '低' };
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -23,7 +24,7 @@ const LIMITS = [
   '鏡頭不能動：不能跟拍、不能平移。偵測到鏡頭移動就不給步長與速度。',
   '看得到的範圍很短：只能分析畫面裡的 3–6 步，量不到最高速度，也不是 30 m／60 m 的成績。',
   '標記要放在跑者跑的那條線上：跑者每偏 0.5 公尺，距離就差約「0.5 ÷ 鏡頭距離」（鏡頭 8 公尺時約 6%）。',
-  '觸地時間需要高幀率：有效幀率 100 fps 以下不給單步的觸地與騰空時間。',
+  '觸地時間需要高幀率：有效幀率 100 fps 以下不給單步的觸地與騰空時間（目前不論幀率都還不顯示，等真實影片驗證）。',
   '左右腳不分：側面看時常把左右腳對調，所以只報「第幾步」。',
   '不是電子計時：起點是影片裡的第一個動作，不是鳴槍；時間不能和電子計時成績直接比較。',
 ];
@@ -208,6 +209,7 @@ export function createSport(ctx) {
       await seekFrame(v, Math.min(0.1 * slow, (v.duration || 1) / 2), { settle: 300 });
       const c = document.createElement('canvas'); c.width = W; c.height = H;
       c.getContext('2d').drawImage(v, 0, 0, W, H);
+      c.duration = v.duration;
       v.removeAttribute('src'); try { v.load(); } catch { /* 忽略 */ }
       return c;
     } finally { URL.revokeObjectURL(url); }
@@ -246,12 +248,30 @@ export function createSport(ctx) {
     const s = settings();
     let canvas;
     try { canvas = await firstFrameCanvas(file, s.slow); } catch (e) { ctx.show('home'); ctx.homeError(e?.message || '影片讀取失敗。'); return; }
+    // 片長上限：畫面裡只有幾步，12 秒（真實時間）足夠；240 fps 的慢動作檔每格都要跑一次姿勢模型（第一輪審查第 12 項）
+    let end = null;
+    if (Number.isFinite(canvas.duration) && canvas.duration / s.slow > MAX_REAL_SEC) {
+      if (!window.confirm(`影片換算成真實時間約 ${Math.round(canvas.duration / s.slow)} 秒。只分析前 ${MAX_REAL_SEC} 秒？`)) { ctx.show('home'); return; }
+      end = MAX_REAL_SEC * s.slow;
+    }
     let markers = null, initial;
     for (;;) {
       try { markers = await calibrate(canvas, s, initial); } catch { ctx.show('home'); return; }
       if (!markers) break;
       const G = showGround(markers, canvas.width);
-      if (G.ok) break;
+      if (G.ok && !G.needsConfirm) break;
+      if (G.ok && G.needsConfirm) {
+        // 3 個標記、隱含鏡頭偏轉：分不出是鏡頭真的偏了還是距離填錯，要使用者確認（第一輪審查第 4 項）
+        const go = await new Promise((res) => {
+          const b0 = h('button', { type: 'button', class: 'btn primary', id: 'sprint-confirm' }, '鏡頭確實偏了，繼續');
+          const b1 = h('button', { type: 'button', class: 'btn', id: 'sprint-redo' }, '重新點標記');
+          b0.addEventListener('click', () => res(true)); b1.addEventListener('click', () => res(false));
+          els.calibInfo.append(h('div', { class: 'actions' }, b0, b1));
+        });
+        if (go) break;
+        initial = markers;
+        continue;
+      }
       // 不合格：重點或跳過
       const again = await new Promise((res) => {
         const b1 = h('button', { type: 'button', class: 'btn primary', id: 'sprint-redo' }, '重新點標記');
@@ -267,7 +287,7 @@ export function createSport(ctx) {
     const t0 = performance.now();
     let pass;
     try {
-      pass = await runPosePass(file, { model: s.model, slow: s.slow, maxSide: MAX_SIDE, signal: abort.signal, onStatus: (x) => ctx.setStatus(x),
+      pass = await runPosePass(file, { model: s.model, slow: s.slow, maxSide: MAX_SIDE, end, signal: abort.signal, onStatus: (x) => ctx.setStatus(x),
         onProgress: (p) => { ctx.setProgress(p); const el = (performance.now() - t0) / 1000; if (p > 0.05) ctx.setStatus(`逐格分析姿勢… 約剩 ${ctx.fmtEta(el / p * (1 - p))}`); } });
     } catch (e) { st.busy = false; if (e?.name === 'AbortError') return; console.error(e); ctx.show('home'); ctx.homeError(e?.message || '影片讀取失敗。'); return; }
     st.busy = false;
@@ -279,7 +299,7 @@ export function createSport(ctx) {
   }
   function startDemo() {
     const d = demoSprint();
-    load(d.frames, { width: d.width, height: d.height, videoUrl: null, slow: 1, demo: true }, { mode: settings().mode, markers: d.markers, heightM: 1.8, width: d.width });
+    load(d.frames, { width: d.width, height: d.height, videoUrl: null, slow: 1, demo: true }, { mode: settings().mode, markers: d.markers, heightM: STATURE_M, width: d.width });
   }
   /** 測試入口（e2e）：直接把影格與標記餵給結果頁。meta：{ width, height, markers, mode, tier, heightM, demo, cam } */
   function loadFrames(frames, meta = {}) {
@@ -358,22 +378,23 @@ export function createSport(ctx) {
         cell(s.contactSec, 3, 'contact', s), cell(s.flightSec, 3, 'contact', s),
         h('td', { class: confCls(s.conf.length) + ' mono' }, s.lengthM != null ? fx(s.lengthM) : '—'),
         cell(s.freq, 2, 'freq', s), s.speed != null ? h('td', { class: 'mono' }, fx(s.speed)) : cell(null, 0, s.lengthM == null ? 'length' : 'freq', s),
-        cell(s.shinAtTouch, 0, 'shin', s, '°'), cell(s.trunkAtTouch, 0, 'shin', s, '°'),
+        r.show.angles ? cell(s.shinAtTouch, 0, 'shin', s, '°') : null, r.show.angles ? cell(s.trunkAtTouch, 0, 'shin', s, '°') : null,
         h('td', { class: 'sprint-notes' }, s.notes.map(n => NOTE_TEXT[n]).filter(Boolean).join('；'))));
     }
     els.table.append(h('div', { class: 'table-wrap sprint-scroll' }, h('table', { class: 'sprint-table' },
-      h('thead', {}, h('tr', {}, ...['步', '著地（秒）', '觸地（秒）', '騰空（秒）', '步長（m）', '步頻', '速度（m/s）', '著地小腿角', '著地軀幹角', '備註'].map(t => h('th', { scope: 'col' }, t)))), tb)),
+      h('thead', {}, h('tr', {}, ...['步', '著地（秒）', '觸地（秒）', '騰空（秒）', '步長（m）', '步頻', '速度（m/s）', ...(r.show.angles ? ['著地小腿角（參考值）', '著地軀幹角（參考值）'] : []), '備註'].map(t => h('th', { scope: 'col' }, t)))), tb)),
     h('p', { class: 'fine', id: 'sprint-why', role: 'status', hidden: true }),
-    h('p', { class: 'fine' }, '底色表示時間的信心（深＝低）。加速過程中，觸地時間通常一步比一步短、步長一步比一步長。步長是腳尖到腳尖；', r.show.lengthNote ? '步長只用合成資料驗證過，準確度取決於你的標記有沒有放在跑的那條線上。' : ''));
+    h('p', { class: 'fine' }, '底色表示時間的信心（深＝低）。加速過程中，觸地時間通常一步比一步短、步長一步比一步長。步長是腳尖到腳尖；', r.show.lengthNote ? h('span', { id: 'sprint-length-note' }, '步長與速度只用合成資料驗證過，準確度取決於你的標記有沒有放在跑的那條線上。') : ''));
   }
   function renderEdit(r) {
     els.edit.textContent = '';
     const c = r.contacts[st.sel];
     els.edit.append(h('div', { class: 'card-head' }, h('h2', {}, '手動修正'), h('span', { class: 'sub' }, c ? `第 ${st.sel + 1} 次著地（點時間軸的區段可以換）` : '')),
-      c ? h('p', { class: 'fine' }, `著地 ${fx(c.tTouch, 3)} 秒、離地 ${fx(c.tOff, 3)} 秒${c.edited ? '（已修改）' : ''}`) : null,
+      // 觸地時間不給的時候（上線分級、幀率不夠、腳看不清楚），離地時刻也不顯示、不能調（不然相減就得到被隱藏的觸地時間，審查第 1 項）
+      c ? h('p', { class: 'fine', id: 'sprint-edit-times' }, `著地 ${fx(c.tTouch, 3)} 秒${c.tOff != null ? `、離地 ${fx(c.tOff, 3)} 秒` : ''}${c.edited ? '（已修改）' : ''}`) : null,
       h('div', { class: 'sprint-edit-row' },
         h('button', { type: 'button', class: 'btn small', 'data-edit': 'touch-' }, '著地 −1 格'), h('button', { type: 'button', class: 'btn small', 'data-edit': 'touch+' }, '著地 +1 格'),
-        h('button', { type: 'button', class: 'btn small', 'data-edit': 'off-' }, '離地 −1 格'), h('button', { type: 'button', class: 'btn small', 'data-edit': 'off+' }, '離地 +1 格'),
+        c?.tOff != null ? h('button', { type: 'button', class: 'btn small', 'data-edit': 'off-' }, '離地 −1 格') : null, c?.tOff != null ? h('button', { type: 'button', class: 'btn small', 'data-edit': 'off+' }, '離地 +1 格') : null,
         h('button', { type: 'button', class: 'btn small ghost', 'data-edit': 'remove' }, '刪除這次著地'),
         h('button', { type: 'button', class: 'btn small ghost', 'data-edit': 'add' }, '在目前時間新增一次著地')));
   }
@@ -388,7 +409,7 @@ export function createSport(ctx) {
     if (r.hip.xM && r.hip.v) {
       const xs = [], ys = [];
       for (let i = 0; i < r.hip.t.length; i += Math.max(1, Math.round(r.quality.fpsEff / 30))) if (Number.isFinite(r.hip.xM[i]) && Number.isFinite(r.hip.v[i])) { xs.push(r.hip.xM[i]); ys.push(r.hip.v[i]); }
-      add('speed', '髖的水平速度對位置', (host) => lineChart(host, { height: 170, series: [{ name: '速度', color: css('--s2'), x: xs, y: ys }], yLabel: 'm/s', xLabel: '位置（m）', fmt: (v) => v.toFixed(2) }));
+      add('speed', r.show.lengthNote ? '髖的水平速度對位置（只用合成資料驗證過）' : '髖的水平速度對位置', (host) => lineChart(host, { height: 170, series: [{ name: '速度', color: css('--s2'), x: xs, y: ys }], yLabel: 'm/s', xLabel: '位置（m）', fmt: (v) => v.toFixed(2) }));
     }
     if (!els.charts.querySelector('.sprint-chart')) els.charts.append(h('p', { class: 'fine' }, '這次沒有可以畫的逐步數字。'));
   }
@@ -397,7 +418,7 @@ export function createSport(ctx) {
     els.splits.append(h('div', { class: 'card-head' }, h('h2', {}, '分段時間'), h('span', { class: 'sub' }, '以髖通過標記為準')));
     if (!r.splits.length) { els.splits.append(h('p', { class: 'fine' }, r.quality.cameraMoving ? '鏡頭有移動，不給分段。' : '沒有地面標記，不給分段。')); return; }
     els.splits.append(h('ul', { class: 'sprint-split-list' }, r.splits.map(s => h('li', { 'data-split': String(s.m) }, `${s.m} m：${s.t != null ? fx(s.t) + ' 秒' : '沒有通過'}`))),
-      h('p', { class: 'fine' }, r.mode === 'start' ? '起點是第一個動作，不等於電子計時。' : '從髖通過第一個標記開始算。'));
+      h('p', { class: 'fine', id: 'sprint-splits-note' }, (r.mode === 'start' ? '起點是第一個動作，不等於電子計時。' : '從髖通過第一個標記開始算。') + (r.show.lengthNote ? '分段時間只用合成資料驗證過。' : '')));
   }
   function renderQuality(r) {
     const q = r.quality || {};
@@ -443,7 +464,8 @@ export function createSport(ctx) {
     const t0 = st.frames[0].t, t1 = st.frames[st.frames.length - 1].t, pos = (tt) => (tt - t0) / Math.max(1e-6, t1 - t0) * 100;
     els.cursor = h('i', { class: 'sprint-cursor', 'aria-hidden': 'true' });
     els.bands.append(els.cursor);
-    if (r.ok) r.contacts.forEach((c, i) => els.bands.append(h('button', { type: 'button', class: 'sprint-band' + (i === st.sel ? ' on' : ''), 'data-contact': String(i), style: { left: pos(c.tTouch).toFixed(3) + '%', width: Math.max(0.6, pos(c.tOff) - pos(c.tTouch)).toFixed(3) + '%' }, 'aria-label': `第 ${i + 1} 次著地（${fx(c.tTouch, 3)} 秒）` })));
+    // 沒有離地時刻（觸地時間不給）時，區段畫成固定寬度的刻度，不洩漏觸地時間（審查第 1 項）
+    if (r.ok) r.contacts.forEach((c, i) => els.bands.append(h('button', { type: 'button', class: 'sprint-band' + (i === st.sel ? ' on' : ''), 'data-contact': String(i), style: { left: pos(c.tTouch).toFixed(3) + '%', width: (c.tOff != null ? Math.max(0.6, pos(c.tOff) - pos(c.tTouch)) : 1).toFixed(3) + '%' }, 'aria-label': `第 ${i + 1} 次著地（${fx(c.tTouch, 3)} 秒）` })));
     unsub = player.onTime((tt) => { if (els.cursor) els.cursor.style.left = pos(tt).toFixed(3) + '%'; });
   }
   function cleanupPlayer(keepUrl = false) {

@@ -117,9 +117,15 @@ export function analyzeRowing(frames, opts = {}) {
   if (view.level === 'ok' && conf === 'high') conf = 'medium';
   if (view.level === 'poor' || !series.ankleOk || !series.wristOk) conf = conf === 'high' ? 'medium' : conf;
   if (view.level === 'poor') conf = 'low';
+  // 上線分級「只給數字」：順序指標與觀察在這裡就拿掉（不只是畫面不畫），CSV、紀錄、測試入口的狀態都拿不到（審查第 2、15 項）
+  let diagOut = diag;
+  if (tier !== 'full') {
+    for (const s of all) { s.seq = null; s.rec = null; }
+    diagOut = { main: [], notes: [], good: [], warnings: diag.warnings };
+  }
   return {
     ok: true, refused: null, tier,
-    view, dir: series.dir, scale, series, strokes: all, summary, diag,
+    view, dir: series.dir, scale, series, strokes: all, summary, diag: diagOut,
     quality: { ...quality, conf, seqAllowed, anglesAllowed: view.level !== 'poor', excludedCount: excluded.size },
     edited: excluded.size > 0,
   };
@@ -163,20 +169,29 @@ export function toggleStroke(frames, opts, index) {
 }
 
 const f1 = (v, d = 2) => (Number.isFinite(v) ? Number(v.toFixed(d)) : '');
-export const CSV_FIELDS = ['槳', '入水點_秒', '結束點_秒', '下一個入水點_秒', '拉槳_秒', '回槳_秒', '拉回比_1比', '槳頻_次每分', '行程_腿長倍數', '行程_公分', '入水小腿角', '入水軀幹角', '入水膝角', '入水髖角', '結束軀幹角', '結束膝角', '結束肘角', '把手高度', '腿_t10', '腿_t90', '背_t10', '背_t90', '手_t10', '手_t90', '背在腿50', '手在腿50', '座椅領先', '手過膝時膝角', '信心', '排除', '已手動修改'];
+const ANGLE_COLS = ['入水小腿角', '入水軀幹角', '入水膝角', '入水髖角', '結束軀幹角', '結束膝角', '結束肘角'];
+const SEQ_COLS = ['腿_t10', '腿_t90', '背_t10', '背_t90', '手_t10', '手_t90', '背在腿50', '手在腿50', '座椅領先', '手過膝時膝角'];
+/** CSV 的欄位：角度一律標「_參考值」（沒有和人工量測比對過）；「只給數字」的分級沒有順序欄位。 */
+export function csvFields(tier = RELEASE_TIER) {
+  return ['槳', '入水點_秒', '結束點_秒', '下一個入水點_秒', '拉槳_秒', '回槳_秒', '拉回比_1比', '槳頻_次每分', '行程_腿長倍數', '行程_公分',
+    ...ANGLE_COLS.map(c => c + '_參考值'), '把手高度', ...(tier === 'full' ? SEQ_COLS : []), '信心', '排除', '已手動修改'];
+}
+export const CSV_FIELDS = csvFields(RELEASE_TIER);
 /** 每槳一列的 CSV（Excel 打得開的 UTF-8 加 BOM）。 */
 export function strokesCsv(res) {
+  const ang = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k + '_參考值', v]));
   const rows = res.strokes.map(s => ({
     '槳': s.index, '入水點_秒': f1(s.tCatch, 3), '結束點_秒': f1(s.tFinish, 3), '下一個入水點_秒': f1(s.tNextCatch, 3),
     '拉槳_秒': f1(s.driveSec, 3), '回槳_秒': f1(s.recoverySec, 3), '拉回比_1比': f1(s.ratio), '槳頻_次每分': f1(s.spm, 1),
     '行程_腿長倍數': f1(s.length), '行程_公分': f1(s.lengthCm ?? NaN, 0),
-    '入水小腿角': f1(s.catch.shin, 1), '入水軀幹角': f1(s.catch.trunk, 1), '入水膝角': f1(s.catch.knee, 1), '入水髖角': f1(s.catch.hip, 1),
-    '結束軀幹角': f1(s.finish.trunk, 1), '結束膝角': f1(s.finish.knee, 1), '結束肘角': f1(s.finish.elbow, 1), '把手高度': f1(s.finish.handleHeight),
+    ...ang({ '入水小腿角': f1(s.catch.shin, 1), '入水軀幹角': f1(s.catch.trunk, 1), '入水膝角': f1(s.catch.knee, 1), '入水髖角': f1(s.catch.hip, 1),
+      '結束軀幹角': f1(s.finish.trunk, 1), '結束膝角': f1(s.finish.knee, 1), '結束肘角': f1(s.finish.elbow, 1) }),
+    '把手高度': f1(s.finish.handleHeight),
     '腿_t10': f1(s.seq?.legs?.[0]), '腿_t90': f1(s.seq?.legs?.[1]), '背_t10': f1(s.seq?.back?.[0]), '背_t90': f1(s.seq?.back?.[1]), '手_t10': f1(s.seq?.arms?.[0]), '手_t90': f1(s.seq?.arms?.[1]),
     '背在腿50': f1(s.seq?.backAtLegs50 ?? NaN), '手在腿50': f1(s.seq?.armsAtLegs50 ?? NaN), '座椅領先': f1(s.seq?.seatLead ?? NaN), '手過膝時膝角': f1(s.rec?.kneeAtHandsPass ?? NaN, 1),
     '信心': { high: '高', medium: '中', low: '低' }[s.conf], '排除': s.excluded ? '是' : '', '已手動修改': s.edited ? '是' : '',
   }));
-  return toCsv(CSV_FIELDS, rows);
+  return toCsv(csvFields(res.tier), rows);
 }
 
 const fx = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d) : '—');

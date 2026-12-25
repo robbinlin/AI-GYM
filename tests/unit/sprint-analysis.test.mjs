@@ -1,12 +1,12 @@
 // 短跑起跑：合成跑者的已知答案測試（docs/sprint/SPEC.md 8.1；聲音〔選做〕沒有做）。所有數字都是合成資料，不是真實影片。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { synthSprint, demoSprint } from '../../js/sports/sprint/synth.js';
+import { synthSprint, demoSprint, STATURE_M } from '../../js/sports/sprint/synth.js';
 import { buildGround } from '../../js/sports/sprint/ground.js';
 import { analyzeSprint, sprintCsv, CSV_FIELDS, summaryText, historyRecord, RELEASE } from '../../js/sports/sprint/session.js';
 import { summarizeCamera } from '../../js/core/camera.js';
 
-const run = (o = {}, a = {}) => { const d = synthSprint(o); return { d, r: analyzeSprint(d.frames, { mode: o.mode ?? 'start', markers: a.noMarkers ? null : (a.markers ?? d.markers), width: d.width, heightM: 1.8, tier: 'full', ...a, cam: a.cam ? summarizeCamera(d.cam) : null }) }; };
+const run = (o = {}, a = {}) => { const d = synthSprint(o); return { d, r: analyzeSprint(d.frames, { mode: o.mode ?? 'start', markers: a.noMarkers ? null : (a.markers ?? d.markers), width: d.width, heightM: STATURE_M, tier: 'full', ...a, cam: a.cam ? summarizeCamera(d.cam) : null }) }; };
 /** 地面上 X 公尺處（貼地）在畫面上的 x。 */
 const xOf = (o, X) => synthSprint({ ...o, markers: [X], noiseFrac: 0, steps: 2 }).markers[0].x;
 

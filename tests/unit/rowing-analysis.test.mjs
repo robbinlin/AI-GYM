@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { synthRowing, progInv, shinForLength, kneeForShin, demoRowing, STROKE_DEFAULTS } from '../../js/sports/rowing/synth.js';
-import { analyzeRowing, toggleStroke, strokesCsv, CSV_FIELDS, summaryText, historyRecord, RELEASE_TIER } from '../../js/sports/rowing/session.js';
+import { analyzeRowing, toggleStroke, strokesCsv, csvFields, summaryText, historyRecord, RELEASE_TIER } from '../../js/sports/rowing/session.js';
 import { THRESHOLDS } from '../../js/sports/rowing/diagnose.js';
 
 const FULL = { tier: 'full' };
@@ -166,7 +166,9 @@ test('rowing：人只出現一半的影格 → 拒絕', () => {
 });
 test('rowing：腳踝看不清楚 → 原點改用膝，小腿角、拉回比、行程不給，槳數與槳頻照給', () => {
   const r = analyzeRowing(synthRowing({ strokes: 12, vis: { ank: 0.3 } }).frames, FULL);
-  assert.ok(r.ok); assert.equal(r.strokes.length, 12);
+  // 合成影片從回槳中段開始；改用膝當原點時，開頭到第一個入水點的下降不到一個突出量，
+  // 第一個入水點不能確認（審查第 8 項的修正：一段的第一個谷要先有確認過的下降），所以少算第一槳
+  assert.ok(r.ok); assert.ok(r.strokes.length === 11 || r.strokes.length === 12, String(r.strokes.length));
   assert.equal(r.series.origin, 'knee');
   assert.ok(Math.abs(r.summary.spmMean - 24) < 0.3);
   assert.ok(r.strokes.every(s => !Number.isFinite(s.catch.shin) && !Number.isFinite(s.length) && !Number.isFinite(s.ratio)));
@@ -241,8 +243,8 @@ test('rowing：CSV 每槳一列、欄位正確；摘要文字與紀錄', () => {
   const r = analyzeRowing(synthRowing({ strokes: 10 }).frames, FULL);
   const csv = strokesCsv(r).replace(/^\uFEFF/, '').trim().split('\r\n');
   assert.equal(csv.length, 1 + r.strokes.length);
-  assert.equal(csv[0], CSV_FIELDS.join(','));
-  assert.equal(csv[1].split(',').length, CSV_FIELDS.length);
+  assert.equal(csv[0], csvFields('full').join(','));
+  assert.equal(csv[1].split(',').length, csvFields('full').length);
   assert.match(summaryText(r, { demo: true }), /槳數 10/);
   const h = historyRecord(r, { slow: 1 });
   assert.equal(h.summary.count, 10); assert.ok(h.summary.spmMean > 23 && h.summary.spmMean < 25);

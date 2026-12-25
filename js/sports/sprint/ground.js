@@ -7,7 +7,23 @@ export const GROUND_DEFAULTS = {
   residualCm: 5,         // 投影變換代回去的最大誤差 > 5 cm → 不給步長
   minSpanFrac: 0.25,     // 兩標記的像素距離 < 畫面寬的 25% → 警告、步長信心低
   maxAngleDeg: 6,        // 標記連線相對水平 > 6° → 警告、步長信心降一級
+  maxYawDeg: 15,         // 3 點：標記隱含的鏡頭偏轉在任何合理的視角下都 > 15° → 判定對不起來（SPEC 12.2）
+  confirmYawDeg: 4,      // 3 點：隱含的偏轉 > 4°（或各段比例尺差 > 4%）→ 要使用者確認、步長信心最高為中
+  fovRange: [50, 80],    // 手機主鏡頭錄影時的水平視角（度）大約的範圍；不知道確切的值，所以整個範圍都試
 };
+
+/** 局部比例尺比值（第一個標記 ÷ 最後一個）：針孔相機偏轉 ψ 時，dm/dx ∝ cos²θ ÷ cos²(θ + ψ)，θ 是標記相對光軸的角度。 */
+export function scaleRatio(x1, x2, width, fovDeg, psiDeg) {
+  const f = (width / 2) / Math.tan(fovDeg / 2 * Math.PI / 180), cx = width / 2, p = psiDeg * Math.PI / 180;
+  const t1 = Math.atan((x1 - cx) / f), t2 = Math.atan((x2 - cx) / f);
+  return (Math.cos(t1) ** 2 / Math.cos(t1 + p) ** 2) / (Math.cos(t2) ** 2 / Math.cos(t2 + p) ** 2);
+}
+/** 由觀察到的比例尺比值反推鏡頭偏轉（度）；找不到夠接近的解（任何 |ψ| ≤ 45° 都做不出這個比值）時回傳 NaN。 */
+export function impliedYaw(x1, x2, width, fovDeg, ratio) {
+  let best = NaN, err = Infinity;
+  for (let d = -45; d <= 45; d += 0.25) { const e = Math.abs(Math.log(scaleRatio(x1, x2, width, fovDeg, d)) - Math.log(ratio)); if (e < err) { err = e; best = d; } }
+  return err < 0.02 ? best : NaN;
+}
 
 /** 解 3×3 線性方程（高斯消去，部分選主元）。 */
 function solve3(A, b) {
@@ -60,7 +76,8 @@ export function buildGround(markers, width, o = {}) {
   const mPerPxH = (last.m - first.m) / Math.abs(last.x - first.x);
   const lin = (x) => first.m + (x - first.x) * sign * mPerPxH;
   if (pts.length === 2) {
-    warnings.push({ id: 'two', level: 'info', text: '只有兩個標記，無法檢查鏡頭有沒有對正；步長可能有 3–5% 的誤差。' });
+    warnings.push({ id: 'two', level: 'info', text: '只有兩個標記，無法檢查鏡頭有沒有對正、距離有沒有填錯；步長可能有 3–5% 的誤差（步長信心最高為中）。' });
+    if (lengthConf === 'high') lengthConf = 'medium';
     return { ok: true, kind: 'scale2', toMeters: lin, groundY, mPerPxMid: mPerPxH, angleDeg: sc.angleDeg, residualCm: null, consistent: null, warnings, lengthConf, span: [first.m, last.m] };
   }
   // 3 點以上：各段的比例尺一致性與投影變換
@@ -74,23 +91,26 @@ export function buildGround(markers, width, o = {}) {
   if (!fit) return implausibleFail(out, Math.max(...pts.map(p => Math.abs(lin(p.x) - p.m))) * 100);
   // 4 點以上：最小平方的投影變換代回各標記的最大誤差
   if (pts.length > 3) out.residualCm = Math.max(...pts.map(p => Math.abs(fit(p.x) - p.m))) * 100;
-  // 3 點時投影變換一定剛好通過三點（誤差 0），填錯距離只會變成「不合理的近大遠小」：
-  // 比較頭尾兩個標記的局部比例尺（公尺／像素）比值，和 1 倍鏡頭（水平視角約 65°）偏轉 ±15° 以內最多能造成的比值
-  const f = (width / 2) / Math.tan(32.5 * Math.PI / 180), cx = width / 2;
-  const th = (x) => Math.atan((x - cx) / f);
-  let bound = 1;
-  for (let d = -15; d <= 15; d += 0.5) { const p = d * Math.PI / 180; const r = (Math.cos(th(first.x) + p) / Math.cos(th(last.x) + p)) ** 2; bound = Math.max(bound, r, 1 / r); }
+  // 3 點時投影變換一定剛好通過三點（誤差 0）：填錯距離和鏡頭偏轉分不開，只能看「隱含的偏轉合不合理」（SPEC 12.2，第一輪審查第 4 項）。
+  // 由頭尾兩個標記的局部比例尺比值反推鏡頭偏轉；視角不知道，所以 50–80° 都試，取最小的偏轉（最寬鬆）判定、用 65° 的值說明。
   const dv = (x) => (fit(x + 0.5) - fit(x - 0.5));
   const a = dv(first.x), b = dv(last.x);
   const monotone = pts.every((p, i) => i === 0 || (fit(p.x) - fit(pts[i - 1].x)) * (p.m - pts[i - 1].m) > 0) && a * b > 0;
-  const ratio = monotone ? Math.max(a / b, b / a) : Infinity;
-  out.perspectiveRatio = ratio; out.perspectiveBound = bound;
-  if (!monotone || ratio > bound * 1.1 || out.residualCm > P.residualCm) {
-    // 回報的差距：用第一段的比例尺推到最後一個標記，和填的距離差多少（填錯時大約就是填錯的量）
-    const k = (pts[1].m - first.m) / (pts[1].x - first.x);
-    return implausibleFail(out, Math.max(out.residualCm, Math.abs(first.m + (last.x - first.x) * k - last.m) * 100));
-  }
-  if (!segOk) warnings.push({ id: 'proj', level: 'info', text: '鏡頭沒有完全對正，已修正（近大遠小）。' });
+  const ratio = monotone ? a / b : NaN;
+  let yawMin = Infinity;
+  for (let fov = P.fovRange[0]; fov <= P.fovRange[1]; fov += 5) { const y = impliedYaw(first.x, last.x, width, fov, ratio); if (Number.isFinite(y)) yawMin = Math.min(yawMin, Math.abs(y)); }
+  const yaw65 = impliedYaw(first.x, last.x, width, 65, ratio);
+  out.perspectiveRatio = ratio; out.impliedYawDeg = Number.isFinite(yaw65) ? yaw65 : null; out.impliedYawMinDeg = Number.isFinite(yawMin) ? yawMin : null;
+  const k = (pts[1].m - first.m) / (pts[1].x - first.x);
+  const misfitCm = Math.abs(first.m + (last.x - first.x) * k - last.m) * 100;   // 用第一段的比例尺推到最後一個標記的差距
+  if (!monotone || !(yawMin <= P.maxYawDeg) || out.residualCm > P.residualCm) return implausibleFail(out, Math.max(out.residualCm, misfitCm));
+  if (pts.length === 3) {
+    if (!segOk || Math.abs(yaw65) > P.confirmYawDeg) {
+      out.needsConfirm = true;
+      if (lengthConf === 'high') out.lengthConf = 'medium';
+      warnings.push({ id: 'proj', level: 'warn', text: `這三個標記表示鏡頭偏了約 ${Math.abs(yaw65 || yawMin).toFixed(0)}°（各段比例尺差 ${(maxDiff * 100).toFixed(0)}%）。如果鏡頭是正對跑道的，請檢查距離有沒有填錯（例如差 0.5 公尺）；確定鏡頭真的偏了才繼續（已用近大遠小修正，步長信心最高為中）。` });
+    }
+  } else if (!segOk) warnings.push({ id: 'proj', level: 'info', text: '鏡頭沒有完全對正，已修正（近大遠小）。' });
   return out;
 }
 function implausibleFail(out, cm) {

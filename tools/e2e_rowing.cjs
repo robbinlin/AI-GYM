@@ -70,6 +70,9 @@ async function run(W, H) {
   check(`${tag} 示範：時間軸 20 個入水點與 20 個結束點標記、回放`, demo.marksC === 20 && demo.marksF === 20 && demo.player);
   check(`${tag} 示範：角度表 7 列、逐槳圖表 ≥ 3 張`, demo.angles === 7 && demo.charts >= 3, `${demo.angles}/${demo.charts}`);
   check(`${tag} 上線分級「只給數字」：順序圖與觀察卡片不顯示、有說明；標明模擬資料`, demo.seqHidden && demo.obsHidden && demo.tierNote && demo.demoNote);
+  // 審查第 15 項：角度的「參考值」字樣（角度卡、說明、逐槳表的欄名、逐槳圖表的標題）
+  const cap = await R(() => { const v = document.querySelector('#view-rowing-result'); return { sub: v.querySelector('#rowing-angles .card-head .sub')?.textContent, tier: v.querySelector('#rowing-tier-note')?.textContent, heads: [...v.querySelectorAll('#rowing-strokes thead th')].map(t => t.textContent).join('|'), chart: [...v.querySelectorAll('.rowing-chart-title')].map(e => e.textContent).join('|'), angleNote: v.querySelector('#rowing-angles .fine')?.textContent }; });
+  check(`${tag} 角度都標「參考值」：角度卡、逐槳表的軀幹欄、圖表標題；說明「誤差可能超過 8°」`, cap.sub === '參考值' && /誤差可能超過 8°/.test(cap.tier) && /入水軀幹（參考值）/.test(cap.heads) && /結束軀幹（參考值）/.test(cap.heads) && /軀幹角（參考值）/.test(cap.chart) && /誤差可能超過 8°/.test(cap.angleNote), JSON.stringify(cap));
   check(`${tag} 結果頁沒有水平捲動`, (await overflow()) <= 0, String(await overflow()));
   await page.screenshot({ path: path.join(OUT, `rowing_demo_${W}.png`), fullPage: true });
 
@@ -98,6 +101,7 @@ async function run(W, H) {
   let csv = null;
   if (dl) { const p = path.join(OUT, `rowing_${W}.csv`); await dl.saveAs(p); csv = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r\n/); }
   check(`${tag} CSV：列數＝槳數＋表頭，欄位正確`, csv && csv.length === 21 && csv[0].startsWith('槳,入水點_秒') && csv.every(l => l.split(',').length === csv[0].split(',').length), csv ? `${csv.length} 列` : '沒有下載');
+  check(`${tag} CSV（只給數字）：沒有順序欄位、角度欄標「_參考值」`, csv && !/腿_t10|背在腿50|座椅領先|手過膝時膝角/.test(csv[0]) && /入水軀幹角_參考值/.test(csv[0]) && !/,入水軀幹角,/.test(csv[0]), csv ? csv[0] : '');
 
   // 存到紀錄 → 重新整理後還在
   await page.click('#rowing-save');

@@ -26,20 +26,23 @@ function refine(t, v, i) {
 
 /**
  * 交替找谷與峰（每次擺幅 ≥ delta 才算），NaN 的地方中斷（缺口兩側不連成一段）。
+ * 每一段（開頭、缺口之後）的第一個谷要先有 ≥ delta 的下降、第一個峰要先有 ≥ delta 的上升才算（審查第 8 項）。
  * 回傳 [{ i, kind: 'min'|'max' }]，依時間排序、谷峰交替。
  */
 export function extrema(v, delta) {
   const out = [];
   let mode = 0;   // 0 尚未決定、1 找峰、-1 找谷
-  let mnI = -1, mxI = -1;
+  let mnI = -1, mxI = -1, fallToMin = 0, riseToMax = 0;
   for (let i = 0; i < v.length; i++) {
     const x = v[i];
     if (!Number.isFinite(x)) { mode = 0; mnI = mxI = -1; continue; }
-    if (mnI < 0 || x < v[mnI]) mnI = i;
-    if (mxI < 0 || x > v[mxI]) mxI = i;
+    // 在這一段（沒有缺口）裡，目前的最小值之前降了多少、最大值之前升了多少：
+    // 影片從拉槳中途開始（或缺口之後）時，第一格只是「一段的開頭」，不是真正的谷或峰
+    if (mnI < 0 || x < v[mnI]) { fallToMin = mxI >= 0 ? v[mxI] - x : 0; mnI = i; }
+    if (mxI < 0 || x > v[mxI]) { riseToMax = mnI >= 0 && mnI !== i ? x - v[mnI] : 0; mxI = i; }
     if (mode === 0) {
-      if (x - v[mnI] >= delta) { pushX(out, mnI, 'min', v); mode = 1; mxI = i; }
-      else if (v[mxI] - x >= delta) { pushX(out, mxI, 'max', v); mode = -1; mnI = i; }
+      if (x - v[mnI] >= delta) { if (fallToMin >= delta) pushX(out, mnI, 'min', v); mode = 1; mxI = i; }
+      else if (v[mxI] - x >= delta) { if (riseToMax >= delta) pushX(out, mxI, 'max', v); mode = -1; mnI = i; }
     } else if (mode === 1) {
       if (v[mxI] - x >= delta) { pushX(out, mxI, 'max', v); mode = -1; mnI = i; }
     } else if (x - v[mnI] >= delta) { pushX(out, mnI, 'min', v); mode = 1; mxI = i; }
@@ -70,17 +73,23 @@ export function segmentStrokes(series, o = {}) {
     const a = mins[k], b = mins[k + 1];
     let gap = false, mx = -1;
     for (let i = a; i <= b; i++) { if (!Number.isFinite(v[i])) { gap = true; break; } if (mx < 0 || v[i] > v[mx]) mx = i; }
-    if (gap) { if (t[b] - t[a] <= P.maxCycleSec) cand.push({ gap: true, tCatch: t[a] }); continue; }
+    if (gap) { cand.push({ gap: true, tCatch: t[a], span: t[b] - t[a] }); continue; }
     // 座椅切槳：座椅在腿蹬直之後就停在最後面（一段平台），結束點取「第一次到達平台」的那一刻（比把手的結束點早）
     if (key === 'seat') { const thr = v[mx] - 0.03 * (v[mx] - v[a]); let j = mx; while (j > a && v[j - 1] >= thr) j--; mx = j; }
     const c = refine(t, v, a), f = key === 'seat' ? { t: t[mx], v: -v[mx] } : refine(t, v.map(x => -x), mx), nx = refine(t, v, b);
     cand.push({ iCatch: a, iFinish: mx, iNext: b, tCatch: c.t, tFinish: f.t, tNextCatch: nx.t, length: -f.v - c.v });
   }
   const medLen = median(cand.filter(c => !c.gap).map(c => c.length));
+  const medCyc = median(cand.filter(c => !c.gap).map(c => c.tNextCatch - c.tCatch));
   const minLen = key === 's' ? P.minLen : P.minLenSeat;
   const strokes = [], dropped = [];
   for (const c of cand) {
-    if (c.gap) { dropped.push({ tCatch: c.tCatch, reason: 'missing', missing: true }); continue; }
+    if (c.gap) {
+      // 跨過缺口的兩個入水點之間：照槳週期的中位數估計少了幾槳（缺口之後的第一個入水點要先確認，所以可能少不只一槳）
+      const k = Number.isFinite(medCyc) && medCyc > 0 ? Math.max(1, Math.round(c.span / medCyc)) : (c.span <= P.maxCycleSec ? 1 : 0);
+      for (let q = 0; q < k && q < 10; q++) dropped.push({ tCatch: c.tCatch, reason: 'missing', missing: true });
+      continue;
+    }
     const cyc = c.tNextCatch - c.tCatch;
     let miss = 0;
     for (let i = c.iCatch; i <= c.iNext; i++) if (!series.valid[i]) miss++;

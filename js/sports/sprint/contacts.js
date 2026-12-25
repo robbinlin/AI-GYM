@@ -80,7 +80,7 @@ export function detectContacts(frames, o = {}) {
     const vfx = deriv(fx, fps, 0.04);
     const hgt0 = lowS.map((y, i) => groundY(fx[i]) - y);
     // 跑者沒有剛好在標記那條線上時，腳踩地的高度和標記的地面線差一個固定量（靠近鏡頭的腳在畫面上比較低）：
-    // 用第 10 百分位（踩在地上的影格約占三到五成）把地面線平移到腳真正踩到的高度（線的斜率仍用標記的）
+    // 用第 10 百分位（一隻腳踩在地上的影格約占兩到三成，所以第 10 百分位落在觸地影格的下半；真實影片要再確認）把地面線平移到腳真正踩到的高度（線的斜率仍用標記的）
     const hs = hgt0.filter(Number.isFinite).sort((p, q) => p - q);
     const shift = hs.length ? hs[Math.floor(hs.length * 0.1)] : 0;
     F0shift.push(shift);

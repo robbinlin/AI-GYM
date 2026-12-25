@@ -7,7 +7,7 @@ export const SERIES_DEFAULTS = {
   maxGapSec: 0.3,        // 缺口超過這麼長不補（暫定）
   smoothSec: 0.2,        // savgol 窗長
   visMin: 0.5,           // 關節「看得到」的可見度
-  sitHeightFrac: 0.72,   // 髖–膝＋膝–踝＋髖–肩 約為身高的 0.72 倍（暫定的人體比例，估計值）
+  sitHeightFrac: 0.78,   // 髖–膝＋膝–踝＋髖–肩 約為身高的 0.78 倍（一般人體節段比例表：大腿 0.245、小腿 0.246、髖到肩 0.288；規格原寫 0.72，見 SPEC 12；估計值）
 };
 
 // 把手與座椅位置的平滑階數。試過 3、4 階與「長窗找極值、短窗定時刻」：入水點兩側不對稱（回槳尾段慢、拉槳起動快），
@@ -127,7 +127,7 @@ export function valueAt(series, arr, time) {
   return median([arr[i - 1], arr[i], arr[i + 1]].filter(Number.isFinite));
 }
 
-/** 用坐姿的身體長度估比例尺：（大腿＋小腿＋軀幹）像素 ≈ 身高 × 0.72（暫定）。 */
+/** 用坐姿的身體長度估比例尺：（大腿＋小腿＋軀幹）像素 ≈ 身高 × 0.78（暫定）。 */
 export function mPerPxFromSitting(series, heightM, frac = SERIES_DEFAULTS.sitHeightFrac) {
   if (!(heightM > 0) || !(series.sitLenPx > 0)) return null;
   return heightM * frac / series.sitLenPx;
