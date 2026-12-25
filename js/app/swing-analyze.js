@@ -100,10 +100,12 @@ export function chooseReps(view, { times, label, maxReps = LIMITS.maxReps, note,
       msg, h('div', { class: 'actions' }, btnGo, btnCancel)));
     const onAbort = () => reject(abortErr());
     signal?.addEventListener('abort', onAbort, { once: true });
+    const count = () => { const n = boxes.filter(b => b.checked).length; msg.textContent = n > maxReps ? `勾了 ${n} 次：一次最多分析 ${maxReps} 次，只會分析勾選的前 ${maxReps} 次。` : n ? '' : '至少要勾一次。'; };
+    for (const b of boxes) b.addEventListener('change', count);
+    count();
     btnGo.addEventListener('click', () => {
       const pick = times.filter((_, i) => boxes[i].checked);
       if (!pick.length) { msg.textContent = '至少要勾一次。'; return; }
-      if (pick.length > maxReps) { msg.textContent = `一次最多分析 ${maxReps} 次，只會分析勾選的前 ${maxReps} 次。`; }
       signal?.removeEventListener('abort', onAbort);
       resolve(pick.slice(0, maxReps));
     });
@@ -137,7 +139,7 @@ export async function analyzeVideo(ctx, file, cfg) {
     const t0 = performance.now();
     const coarse = await runPosePass(file, { ...common, fpsCap: single ? null : LIMITS.coarseFps, pick, onStatus: () => {}, onProgress: (p) => { ctx.setProgress(p); const el = (performance.now() - t0) / 1000; if (p > 0.05) ctx.setStatus(`正在找每一次${cfg.label}…（約剩 ${ctx.fmtEta(el / p - el)}）`); } });
     passUrls.push(coarse.url);
-    const meta = { sport: cfg.sport, source: 'file', ...cfg.meta, width: coarse.width, height: coarse.height, fileFps: coarse.fpsNative, slow: common.slow, settings: { ...(cfg.meta?.settings || {}), slow: common.slow } };
+    const meta = { sport: cfg.sport, source: 'file', ...cfg.meta, width: coarse.width, height: coarse.height, fileFps: coarse.fpsNative, fpsMeasured: !!(preview.fpsMeasured && coarse.fpsMeasured), slow: common.slow, settings: { ...(cfg.meta?.settings || {}), slow: common.slow } };
     const raw30 = { ...meta, fps: coarse.fps, frames: coarse.frames, windows: [{ a: 0, b: coarse.duration / common.slow }], cam: coarse.cam, timing: coarse.timing };
     if (!coarse.frames.some(f => f.lm)) { const e = new Error('no_person'); e.code = 'no_person'; throw e; }
     const found = cfg.detect(raw30);

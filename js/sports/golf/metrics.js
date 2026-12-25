@@ -24,10 +24,10 @@ export const METRICS = [
   { key: 'headUp', name: '頭部往上移動', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfImpact', views: both, events: ['AD', 'IMP'], joints: HEAD, range: [0, 0.3], disp: true, maxConf: 'mid', noCons: true },
   { key: 'headDown', name: '頭部往下移動', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfImpact', views: both, events: ['AD', 'IMP'], joints: HEAD, range: [0, 0.3], disp: true },
   // 正面
-  { key: 'headSwayTop', name: '頭部左右移動（頂點）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: HEAD, range: [-0.3, 0.3], disp: true, line: 0.06 },
-  { key: 'headSwayImp', name: '頭部左右移動（擊球）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfImpact', views: ['front'], events: ['AD', 'IMP'], joints: HEAD, range: [-0.3, 0.3], disp: true, line: 0.06 },
-  { key: 'hipSwayTop', name: '骨盆左右移動（頂點）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: [J.lHip, J.rHip], range: [-0.3, 0.3], disp: true },
-  { key: 'hipSwayImp', name: '骨盆左右移動（擊球）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfImpact', views: ['front'], events: ['AD', 'IMP'], joints: [J.lHip, J.rHip], range: [-0.3, 0.3], disp: true },
+  { key: 'headSwayTop', name: '頭部左右移動（頂點）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: HEAD, range: [-0.3, 0.3], disp: true, line: 0.06, unverified: true },
+  { key: 'headSwayImp', name: '頭部左右移動（擊球）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfImpact', views: ['front'], events: ['AD', 'IMP'], joints: HEAD, range: [-0.3, 0.3], disp: true, line: 0.06, unverified: true },
+  { key: 'hipSwayTop', name: '骨盆左右移動（頂點）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: [J.lHip, J.rHip], range: [-0.3, 0.3], disp: true, unverified: true },
+  { key: 'hipSwayImp', name: '骨盆左右移動（擊球）', unit: '倍身高', digits: 3, kind: 'measure', group: 'gfImpact', views: ['front'], events: ['AD', 'IMP'], joints: [J.lHip, J.rHip], range: [-0.3, 0.3], disp: true, unverified: true },
   { key: 'shTurn', name: '上桿頂點轉肩', unit: '°', digits: 0, kind: 'estimate', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: [J.lSh, J.rSh], range: [0, 160], band: [80, 100], unverified: true },
   { key: 'hipTurn', name: '上桿頂點轉髖', unit: '°', digits: 0, kind: 'estimate', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: [J.lHip, J.rHip], range: [0, 120], band: [35, 55], unverified: true },
   { key: 'xfactor', name: 'X-factor 估計', unit: '°', digits: 0, kind: 'estimate', group: 'gfStatic', views: ['front'], events: ['AD', 'TOP'], joints: CORE, range: [-30, 100], unverified: true },
@@ -57,7 +57,7 @@ export function golfMetrics(S, rep, c) {
   const tgt = ex.tgtSign || 1, ball = ex.ballSign || 1;
   // 時間
   // 起桿在實拍影片上自動找的誤差太大（docs/swing-sports/TEST_REPORT.md R2：中位數 > 2 格），照出貨門檻改成「只能手動指定」：
-  // 使用者在逐格檢視確認或移動過起桿（事件標「手動」）才算上桿時間與節奏。TA_AUTO = true 可以還原（只給測試用）。
+  // 使用者在逐格檢視確認或移動過起桿（事件標「手動」）才算上桿時間與節奏。c.taAuto 只有單元測試會給（測演算法本身），介面走不到。
   const taOk = ev.TA && (ev.TA.manual || c.taAuto);
   if (ev.TA && ev.TOP) { const v = ev.TOP.t - ev.TA.t; out.tBack = taOk ? { v, frame: iTOP, pm: Math.hypot(ev.TA.pm, ev.TOP.pm) } : { v: null, frame: iTOP, reasons: ['manualTA'], raw: v }; }
   if (ev.TOP && ev.IMP) { const v = ev.IMP.t - ev.TOP.t; out.tDown = { v, frame: iIMP, pm: Math.hypot(ev.TOP.pm, ev.IMP.pm) }; }
@@ -68,14 +68,17 @@ export function golfMetrics(S, rep, c) {
     out.tempo = { v, frame: iIMP, pm };
   }
   // 位移（倍身高）
-  const hx0 = adFrames.length ? medAt(adFrames, p => head2(p)[0]) : NaN, hy0 = adFrames.length ? medAt(adFrames, p => head2(p)[1]) : NaN;
-  const px0 = adFrames.length ? medAt(adFrames, p => hipMid2(p)[0]) : NaN;
+  // 位移類：鏡頭在動而且量得準時，session.js 已經把整段序列的畫面座標扣掉背景位移（規格 6.3）；量不準的由 evaluate 否決
+  const at = (i, f) => f(P(S, i));
+  const medAtC = (frames, f, k) => median(frames.map(i => at(i, f)[k]));
+  const hx0 = adFrames.length ? medAtC(adFrames, head2, 0) : NaN, hy0 = adFrames.length ? medAtC(adFrames, head2, 1) : NaN;
+  const px0 = adFrames.length ? medAtC(adFrames, hipMid2, 0) : NaN;
   if (iAD != null && iIMP != null) {
     let up = 0, down = 0, fu = iAD, fd = iAD;
-    for (let i = iAD; i <= iIMP; i++) { const d = (hy0 - head2(P(S, i))[1]) / U; if (d > up) { up = d; fu = i; } if (-d > down) { down = -d; fd = i; } }
+    for (let i = iAD; i <= iIMP; i++) { const d = (hy0 - at(i, head2)[1]) / U; if (d > up) { up = d; fu = i; } if (-d > down) { down = -d; fd = i; } }
     out.headUp = { v: up, frame: fu }; out.headDown = { v: down, frame: fd };
   }
-  const sway = (i, f, x0, sign) => ({ v: (f(P(S, i))[0] - x0) / U * sign, frame: i });
+  const sway = (i, f, x0, sign) => ({ v: (at(i, f)[0] - x0) / U * sign, frame: i });
   if (iAD != null && iTOP != null) { out.headSwayTop = sway(iTOP, head2, hx0, -tgt); out.hipSwayTop = sway(iTOP, hipMid2, px0, -tgt); }
   if (iAD != null && iIMP != null) { out.headSwayImp = sway(iIMP, head2, hx0, -tgt); out.hipSwayImp = sway(iIMP, hipMid2, px0, -tgt); }
   // 投影轉角（正面）：上桿頂點前後 0.05 秒的中位數

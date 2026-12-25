@@ -23,12 +23,9 @@ export function golfSummary(res) {
   const n = res.reps.length;
   if (!n) return ['這段影片沒有找到揮桿。'];
   const out = [`找到 ${n} 次揮桿（${res.view.declared === 'side' ? '後方沿目標線' : '正面'}，每秒 ${Math.round(res.quality.fps)} 格）。`];
-  const tempos = res.reps.map(r => r.metrics.tempo).filter(v => v != null);
-  if (tempos.length >= 2) out.push(`${tempos.length} 次揮桿的節奏是 ${fmt(Math.min(...tempos), 1)}–${fmt(Math.max(...tempos), 1)} : 1（估計值）。`);
-  else if (tempos.length === 1) out.push(`節奏約 ${fmt(tempos[0], 1)} : 1（估計值）。`);
-  else out.push('節奏要先在逐格檢視確認每一次的起桿才會算出來；下桿時間不用確認。');
-  const tds = res.reps.map(r => r.metrics.tDown).filter(v => v != null);
-  if (tds.length >= 2) out.push(`下桿時間 ${fmt(Math.min(...tds), 2)}–${fmt(Math.max(...tds), 2)} 秒（估計值）。`);
+  // 節奏、下桿時間的重跑差異太大（R4／R6），不列跨次數的範圍；只說明要確認起桿
+  const confirmed = res.reps.filter(r => r.metrics.tempo != null).length;
+  if (!confirmed) out.push('節奏要先在逐格檢視確認每一次的起桿才會算出來（影片要每秒 60 格以上）。');
   const c = res.consistency;
   const varied = Object.entries(c).filter(([, v]) => v.varied).map(([k]) => METRIC[k]?.name).filter(Boolean);
   if (varied.length) out.push(`每次差得比較多的項目：${varied.slice(0, 3).join('、')}。`);

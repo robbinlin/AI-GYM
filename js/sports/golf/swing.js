@@ -53,7 +53,8 @@ export function swingAt(S, t, c) {
   const i0 = Math.round((t - S.t0) * S.fps), k = secToFrames(0.4, S.fps);
   const ip = argExt(vh, i0 - k, i0 + k, 'max');
   if (ip < 0) return null;
-  return swingAround(S, c, ip, { hf, vh, vs, ve }, true);
+  // 和自動找的同樣的檢查（要有上桿、要回到擊球位置）；只是不管這一次的手速夠不夠快
+  return swingAround(S, c, ip, { hf, vh, vs, ve }, false);
 }
 /**
  * 手停下來的時刻（上桿頂點）：把手的速度投影到「停下來之前的移動方向」，得到一個有正負號的速度
@@ -173,6 +174,9 @@ function swingAround(S, c, ip, { hf, vh, vs, ve }, lenient = false) {
   if (!adFrames.length) adFrames.push(adEnd);
   const hx0 = median(adFrames.map(i => x(i))), hy0 = median(adFrames.map(i => y(i)));
   if (!lenient && (hy0 - yHi) / c.U < GOLF_EV.minRise) return null;
+  // 準備時手要在肩膀以下夠低（大約大腿高度；高於「肩膀往下半個軀幹」就不是準備姿勢，例如收桿後把手放下來的那一段）
+  const shY = median(adFrames.map(i => (S.img[i][J.lSh][1] + S.img[i][J.rSh][1]) / 2)), hipY = median(adFrames.map(i => (S.img[i][J.lHip][1] + S.img[i][J.rHip][1]) / 2));
+  if (!lenient && !(hy0 > shY + 0.5 * (hipY - shY))) return null;
   // 慣用手：起桿後手往哪邊走。正面（胸口朝鏡頭）：往畫面左＝右手球員。後方：準備時右肩比較靠近鏡頭＝右手。
   let handGuess = null, tgtSign = 1;
   const dxBack = x(iBs) - x(Math.round(taF));
@@ -196,6 +200,8 @@ function swingAround(S, c, ip, { hf, vh, vs, ve }, lenient = false) {
     impF = crossing(xs, hx0, iTop, dir, clampI(S, ip + F(0.4)));
   }
   if (impF == null && !lenient) return null;   // 手沒有回到準備位置：不是一次完整的揮桿（晃桿、試揮到一半）
+  // 時間要合理：下桿（頂點到擊球）≤ 0.8 秒、上桿（起桿到頂點）≤ 2.5 秒，起桿在頂點之前（排除收桿後把手放下來的那一段被當成下桿）
+  if (impF != null && (impF - topF > F(0.8) || topF - taF > F(2.5) || taF >= topF)) return null;
   const ev = {};
   ev.AD = mkEvent(S, adEnd, { pm: F(GOLF_EV.adPoseSec) / fps / 2, conf: ad ? 'high' : 'low', note: ad ? null : 'noAddress' });
   ev.TA = mkEvent(S, taF, { pm: pmTa, conf: ad ? 'high' : 'mid' });

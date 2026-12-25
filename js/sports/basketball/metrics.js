@@ -59,6 +59,7 @@ export function shotMetrics(S, rep, c) {
   }
   if (iREL != null) {
     const p = P(S, iREL), s = legOf(p);
+    // 鏡頭的背景位移已經在 session.js 從整段序列扣掉（量得準時）
     if (Number.isFinite(ex.groundY)) out.relH = { v: (ex.groundY - p[hit.wr][1]) / U, frame: iREL, reasons: hid(iREL, [hit.wr]) };
     out.relElbow = { v: ang2(p[hit.sh], p[hit.el], p[hit.wr]), frame: iREL, fs: armFs(iREL), reasons: hid(iREL, [hit.sh, hit.el, hit.wr]) };
     out.relKnee = { v: ang2(p[hit.hip], p[hit.knee], p[hit.ank]), frame: iREL, fs: legFs(iREL, hit), reasons: hid(iREL, [hit.hip, hit.knee, hit.ank]) };

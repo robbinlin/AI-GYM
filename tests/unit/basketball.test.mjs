@@ -129,6 +129,6 @@ test('S18 CSV：欄位齊全；沒有離地寫「量不到」；進球欄', () =
   assert.equal(lines.length, 3);
   assert.match(lines[0], /"進球"$/);
   assert.match(lines[1], /"進"$/);
-  assert.match(lines[2], /"量不到"/);
+  assert.match(lines[2], /"量不到：沒有離地"/);
   assert.match(lines[1], /"不適用"/);   // 正面才有的手肘外張
 });

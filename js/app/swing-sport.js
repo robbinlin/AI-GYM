@@ -56,7 +56,7 @@ export function createSwingSport(ctx, cfg) {
     host.append(form, shootingTips(cfg.tips || []));
   }
 
-  function settingsNow() { return { ...state.settings, slow: Number(state.settings.slow) || 1, heightM: Number(state.settings.heightCm) > 0 ? Number(state.settings.heightCm) / 100 : null }; }
+  function settingsNow() { const hc = Number(state.settings.heightCm); return { ...state.settings, slow: Number(state.settings.slow) || 1, heightM: hc >= 100 && hc <= 230 ? hc / 100 : null }; }   // 身高只收 100–230 公分，其餘當沒填
   function optsBase(st) { return { hand: st.hand || undefined, view: st.view, action: st.action || undefined }; }
 
   function showResult() {

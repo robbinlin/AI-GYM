@@ -14,7 +14,9 @@ export const FPS_NEED = {
   bkAngle: [24, 24, 50],         // 投籃：角度與高度
   bkTime: [24, 24, 60],          // 投籃：出手相對最高點的時間
   gfStatic: [24, null, 24],      // 高爾夫：準備與上桿頂點的各項
-  gfTempo: [24, 24, 60],         // 高爾夫：節奏
+  // 高爾夫：節奏、上桿與下桿時間。規格原本是 24／24／60；公開影片 30 fps 上下桿只有 7–9 格，頂點差到 4 格，
+  // 下桿時間差 50–160 毫秒、超出顯示的 ±（TEST_REPORT R2），所以提高到 60 fps 以下拒絕（寧可多拒絕）
+  gfTempo: [60, 60, 120],
   gfImpact: [24, 24, 60],        // 高爾夫：擊球時的身體姿勢
 };
 /** 幀率對應的等級：'reject'｜'mid'｜'high'。容許 0.5 fps 的量測誤差（29.97 當 30）。 */
@@ -59,6 +61,9 @@ export const CAP = {
   fps: '幀率只到「中」',
   size: '人在畫面裡不夠大',
   noise: '重跑測試的差異偏大',
+  viewMismatch: '看起來不是從選的角度拍的，時刻是用選的角度的做法找的',
+  added: '這一次是手動補的',
+  fpsUnknown: '量不到影片的幀率（用影格間隔估計）',
 };
 /** 身高像素的下限（分析解析度）。 */
 export const MIN_U_PX = 150;
@@ -106,7 +111,11 @@ export function evaluate(def, c, out) {
   }
   if (c.partial) reasons.push('partial');
   if (Number.isFinite(out?.fs)) { const g = fsGrade(out.fs); if (g === 'low') reasons.push('plane'); else if (g === 'mid') caps.push('fs'); }
+  // 鏡頭在動：位移類量不準就否決；量得準時（compute 已經用 c.camAt 扣掉背景位移）信心最多「中」
   if (def.disp && c.camera?.moving) { if (!c.camera.reliable) reasons.push('camera'); else caps.push('camera'); }
+  if (c.viewMismatch && def.views && def.views.length > 1) caps.push('viewMismatch');
+  if (c.added) caps.push('added');
+  if (c.fpsUnknown) caps.push('fpsUnknown');
   if (def.disp && c.scale) caps.push('scale');
   if ((c.viewCap || c.view === 'oblique') && def.views && def.views.length === 1) caps.push('oblique');
   if (def.space === 'world') caps.push('world');

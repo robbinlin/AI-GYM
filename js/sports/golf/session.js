@@ -11,7 +11,7 @@ export const EVENTS = [
 export const VIEWS = [{ key: 'front', name: '正面（面對胸口）' }, { key: 'side', name: '後方沿目標線' }];
 export const GOLF_DEF = {
   sport: 'golf', algo: ALGO, judgeMode: JUDGE_MODE, metrics: METRICS, events: EVENTS, noise: NOISE_SD, mainEvent: 'IMP', defaultAction: 'swing',
-  prefer: 'B', minGapSec: 1.0,
+  prefer: 'B', minGapSec: 1.0, manualEvents: ['TA'], views: VIEWS,
   findReps: (S, c) => findSwings(S, c),
   repAt: (S, t, c) => swingAt(S, t, c),
   compute: (S, rep, c) => golfMetrics(S, rep, c),
@@ -21,7 +21,7 @@ export const GOLF_DEF = {
   noRepMsg: '找不到揮桿。請確認拍攝角度、影片速度（慢動作倍率）有選對，而且從準備到收桿都在畫面裡。',
 };
 /** opts：{ view, hand, skip, add, shift } */
-export const analyzeGolf = (raw, opts = {}) => analyzeSwing(raw, { action: 'swing', ...opts }, opts.taAuto ? { ...GOLF_DEF, compute: (S, rep, c) => golfMetrics(S, rep, { ...c, taAuto: true }) } : GOLF_DEF);
+export const analyzeGolf = (raw, opts = {}) => analyzeSwing(raw, { action: 'swing', ...opts }, GOLF_DEF);
 /** 只能手動確認的事件（結果頁會多一顆「確認這一格」）。 */
 export const MANUAL_EVENTS = ['TA'];
 export const golfCsv = (res) => swingCsv(res, GOLF_DEF);

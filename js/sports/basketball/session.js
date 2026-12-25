@@ -10,7 +10,7 @@ export const EVENTS = [{ key: 'DIP', name: '下沉最低' }, { key: 'SP', name: 
 export const VIEWS = [{ key: 'side', name: '側面（投籃手那一側）' }, { key: 'front', name: '正面' }];
 export const BASKETBALL_DEF = {
   sport: 'basketball', algo: ALGO, judgeMode: JUDGE_MODE, metrics: METRICS, events: EVENTS, noise: NOISE_SD, mainEvent: 'REL', defaultAction: 'shot',
-  prefer: 'A', minGapSec: 1.0,
+  prefer: 'A', minGapSec: 1.0, views: VIEWS,
   findReps: (S, c) => findShots(S, c),
   repAt: (S, t, c) => shotAt(S, t, c),
   compute: (S, rep, c) => shotMetrics(S, rep, c),

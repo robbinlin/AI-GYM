@@ -22,8 +22,8 @@ async function waitState(page, pred, ms = 60000) { const end = Date.now() + ms; 
 async function run(W, H) {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--use-angle=swiftshader', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, hasTouch: W < 1000, reducedMotion: 'reduce', acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] });
-  // 這個分支的 manifest 還是 planned（平台的單元測試把規劃中的運動寫死，見 docs/swing-sports/PLATFORM_REQUESTS.md），
-  // 測試時把 manifest 的回應改成 beta（和 tools/e2e_platform.cjs 的做法一樣）；設 NO_BETA_OVERRIDE=1 可以關掉
+  // 高爾夫已經是 beta（這段對它沒有作用）；籃球投籃還是 planned（不上線），測試時把 manifest 的回應改成 beta
+  // （和 tools/e2e_platform.cjs 的做法一樣）。設 NO_BETA_OVERRIDE=1 可以關掉
   if (!process.env.NO_BETA_OVERRIDE) await ctx.route(`**/js/sports/${SPORT}/manifest.js`, async (route) => { const res = await route.fetch(); route.fulfill({ response: res, body: (await res.text()).replace("status: 'planned'", "status: 'beta'") }); });
   const page = await ctx.newPage();
   const errors = [];
@@ -151,6 +151,12 @@ async function demoFlow(page, tag, R, st, overflow, W) {
   await page.click('[data-swing="copy"]'); await page.waitForTimeout(200);
   const copied = await R((id) => window.__motionlab.state[id].lastCopy || '', SPORT);
   check(`${tag} E11 複製文字摘要`, copied.includes('第 1 次'), copied.slice(0, 60));
+  // 全部移除之後還有「還原全部手動修正」（第一輪審查：移除唯一的一次會卡住）
+  for (let k = 0; k < 12; k++) { const n = (await st()).n; if (!n) break; await page.click('[data-swing-rep="0"]'); await page.click('[data-swing="remove"]'); await page.waitForTimeout(250); }
+  const empty = await R(() => !!document.querySelector('[data-swing="reset-all"]'));
+  if (empty) { await page.click('[data-swing="reset-all"]'); await page.waitForTimeout(300); }
+  const restored = (await st()).n;
+  check(`${tag} 全部移除後可以還原`, empty && restored >= 3, `${empty} ${restored}`);
   // 切到別的運動再切回來
   await page.click('#btn-home');
   await R(() => window.__motionlab.setSport('tennis')); await page.waitForTimeout(500);

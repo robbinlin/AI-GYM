@@ -5,13 +5,16 @@ import assert from 'node:assert/strict';
 import manifest from '../../js/sports/golf/manifest.js';
 import { validateManifest, getSport } from '../../js/app/platform/registry.js';
 import { makeGolfRaw, golfTruth, demoGolfRaw } from '../../js/sports/golf/demo.js';
-import { analyzeGolf, golfCsv } from '../../js/sports/golf/session.js';
-import { METRIC } from '../../js/sports/golf/metrics.js';
+import { analyzeGolf, golfCsv, GOLF_DEF } from '../../js/sports/golf/session.js';
+import { METRIC, METRICS, golfMetrics } from '../../js/sports/golf/metrics.js';
+import { analyzeSwing, csvSafe } from '../../js/sports/swing/session.js';
 import { JUDGE_MODE } from '../../js/sports/golf/diagnose.js';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} ${a} vs ${b} (±${tol})`);
-// taAuto：測試演算法本身時，不必先手動確認起桿（上線的設定是要確認，見最後一個測試）
-const run = (spec, opts = {}) => ({ raw: makeGolfRaw(spec), truth: golfTruth(spec), res: analyzeGolf(makeGolfRaw(spec), { view: spec.view || 'front', taAuto: true, ...opts }) });
+// 測演算法本身時不必先手動確認起桿：測試用的定義把 taAuto 傳給 golfMetrics（上線的 analyzeGolf 走不到，見「出貨門檻（R2）」那個測試）
+const TA_DEF = { ...GOLF_DEF, compute: (S, rep, c) => golfMetrics(S, rep, { ...c, taAuto: true }) };
+const analyzeT = (raw, opts = {}) => analyzeSwing(raw, { action: 'swing', ...opts }, TA_DEF);
+const run = (spec, opts = {}) => ({ raw: makeGolfRaw(spec), truth: golfTruth(spec), res: analyzeT(makeGolfRaw(spec), { view: spec.view || 'front', ...opts }) });
 
 test('golf：manifest 通過 validateManifest，並登記在登記表裡', () => {
   assert.deepEqual(validateManifest(manifest), []);
@@ -52,7 +55,8 @@ test('S3 同一個動作在 30／60／120／240 fps：事件誤差隨幀率下�
   assert.ok(errs[30] >= errs[240], JSON.stringify(errs));
   assert.ok(errs[240] <= 1 / 240, JSON.stringify(errs));
   const { res } = run({ fps: 20, swings: [{}] });
-  if (res.reps.length) for (const [k, q] of Object.entries(res.reps[0].mq)) if (res.metricKeys.includes(k)) assert.ok(q.reasons.includes('fps'), k);
+  assert.equal(res.reps.length, 1);
+  for (const [k, q] of Object.entries(res.reps[0].mq)) if (res.metricKeys.includes(k)) assert.ok(q.reasons.includes('fps'), k);
 });
 
 const PLANE = ['headUp', 'headDown', 'headSwayTop', 'headSwayImp', 'hipSwayTop', 'hipSwayImp', 'sideTiltImp', 'spineAD', 'kneeAD', 'spineTop', 'spineImp', 'hipToBall', 'headFwd'];
@@ -91,9 +95,10 @@ test('S5 估計類：轉肩、轉髖、X-factor ±4°（無雜訊）／±8°（2
   assert.match(res.reps[0].mq.hipTurn.display, /小於 25°/);
 });
 
-test('S7 節奏：上桿 0.6–1.0 秒、下桿 0.22–0.35 秒、30／60／120 fps → 誤差落在 pm 內 ≥ 90%；60 fps 以上誤差 ≤ 8%', () => {
+test('S7 節奏：上桿 0.6–1.0 秒、下桿 0.22–0.35 秒、60／120／240 fps → 誤差落在 pm 內 ≥ 90%、誤差 ≤ 8%；60 fps 以下拒絕（實拍 R2 之後提高的門檻）', () => {
   let inPm = 0, total = 0;
-  for (const fps of [30, 60, 120]) for (const tBack of [0.6, 0.8, 1.0]) for (const tDown of [0.22, 0.28, 0.35]) {
+  for (const fps of [30, 50]) { const { res } = run({ fps, swings: [{}] }); for (const k of ['tempo', 'tBack', 'tDown']) { assert.equal(res.reps[0].mq[k].value, null); assert.ok(res.reps[0].mq[k].reasons.includes('fps'), `${fps} ${k}`); } }
+  for (const fps of [60, 120, 240]) for (const tBack of [0.6, 0.8, 1.0]) for (const tDown of [0.22, 0.28, 0.35]) {
     const { res } = run({ fps, swings: [{ tBack, tDown }], phase: 0.3 });
     const q = res.reps[0].mq.tempo, truth = tBack / tDown;
     total++;
@@ -128,7 +133,7 @@ test('S12 鏡頭方位偏 0／15／30／45°：誤差隨角度增加；30° 以�
 test('S13 左手（鏡射）：自動判斷正確；指標和右手版差 ≤ 0.5', () => {
   for (const view of ['front', 'side']) {
     const spec = { view, fps: 120, swings: [{}, { shTurn: 100 }] };
-    const R = analyzeGolf(makeGolfRaw(spec), { view, taAuto: true }), L = analyzeGolf(makeGolfRaw({ ...spec, hand: 'L' }), { view, taAuto: true });
+    const R = analyzeT(makeGolfRaw(spec), { view }), L = analyzeT(makeGolfRaw({ ...spec, hand: 'L' }), { view });
     assert.equal(R.hand, 'R'); assert.equal(L.hand, 'L', view);
     R.reps.forEach((r, k) => { for (const key of R.metricKeys) { const a = r.mq[key].raw, b = L.reps[k].mq[key].raw; if (a == null) continue; near(b, a, METRIC[key].unit === '倍身高' ? 0.005 : 0.5, `${view} ${key}`); } });
   }
@@ -153,7 +158,7 @@ test('S15 手腕在 1–2 格內跳開 0.6 公尺再跳回：不會被當成一�
 
 test('S16 手動修正：移除、補回、事件前後移一格、還原 → 指標跟著重算、manual 標記正確', () => {
   const raw = makeGolfRaw({ view: 'front', fps: 120, swings: [{}, {}, {}] });
-  const G = (o) => analyzeGolf(raw, { view: 'front', taAuto: true, ...o });
+  const G = (o) => analyzeT(raw, { view: 'front', ...o });
   const a = G({});
   assert.equal(a.reps.length, 3);
   const key = a.reps[1].key;
@@ -178,17 +183,138 @@ test('S17 JUDGE_MODE＝number：flags 永遠是空的；沒有問題卡；摘要
   for (const t of res.summary) assert.doesNotMatch(t, /錯誤|不良|應該|不好|問題/);
 });
 
-test('S18 CSV：欄位齊全；量不到與不適用的文字正確；經過 csvSafe', () => {
+test('S18 CSV：欄位齊全；量不到寫原因、不適用；未確認的起桿標出來；經過 csvSafe', () => {
   const res = analyzeGolf(makeGolfRaw({ view: 'front', fps: 120, swings: [{}, { hipTurn: 15 }] }), { view: 'front' });
   const csv = golfCsv(res);
   const lines = csv.replace(/^\uFEFF/, '').trim().split('\r\n');
   assert.equal(lines.length, 3);
-  assert.match(lines[0], /"次","時間\(秒\)","準備\(秒\)"/);
+  assert.match(lines[0], /^"次","時間\(秒\)","拍攝角度","實際幀率","手動修正","準備\(秒\)"/);
   assert.match(lines[0], /節奏（上桿：下桿）\(: 1\)/);
-  assert.match(lines[2], /"量不到"/);
+  assert.match(lines[0], /"起桿已確認"/);
+  assert.match(lines[1], /"否（自動，未確認）"/);
+  assert.match(lines[1], /"量不到：起桿時刻要手動確認/);
+  assert.match(lines[2], /"量不到：轉角小於 25°/);
   assert.match(lines[1], /"不適用"/);   // 後方視角的指標
-  assert.doesNotMatch(csv, /,"=|,"\+|,"@/);
   assert.match(lines[1], /"-0\.\d+"|"0\.\d+"/);   // 數字保持數字（負號不加單引號）
+  assert.doesNotMatch(csv, /Infinity/);
+});
+
+test('csvSafe：公式開頭的文字加單引號，數字不改', () => {
+  assert.equal(csvSafe('=1+1'), "'=1+1");
+  assert.equal(csvSafe('+A1'), "'+A1");
+  assert.equal(csvSafe('@SUM(1)'), "'@SUM(1)");
+  assert.equal(csvSafe('-cmd'), "'-cmd");
+  assert.equal(csvSafe('-12.3'), '-12.3');
+  assert.equal(csvSafe('0.5'), '0.5');
+  assert.equal(csvSafe('量不到'), '量不到');
+});
+
+test('出貨門檻（R4／R6）：上桿／下桿時間、節奏、頭部往上、前傾變化（擊球）信心最多「中」、不進一致性', () => {
+  const capped = ['tBack', 'tDown', 'tempo', 'headUp', 'spineImp'];
+  for (const k of capped) { assert.equal(METRIC[k].maxConf, 'mid', k); assert.equal(METRIC[k].noCons, true, k); }
+  for (const view of ['front', 'side']) {
+    const raw = makeGolfRaw({ view, fps: 240, swings: [{}, {}, {}, {}, {}, {}], headDrop: 0.02 });
+    const res = analyzeT(raw, { view });
+    assert.equal(res.reps.length, 6);
+    for (const r of res.reps) for (const k of capped) { if (!res.metricKeys.includes(k)) continue; assert.notEqual(r.mq[k].conf, 'high', `${view} ${k}`); }
+    for (const k of capped) assert.equal(res.consistency[k], undefined, `${view} ${k} 不應出現在一致性`);
+    // 對照：沒有被壓的指標在同一段資料上可以是「高」，一致性也有列
+    const free = view === 'front' ? 'shTurn' : 'spineAD';
+    assert.ok(res.reps.some(r => r.mq[free].conf === 'high'), free);
+    assert.ok(res.consistency[free]?.show, free);
+  }
+});
+
+test('拍攝角度不符：正面的影片選「後方」→ 後方才有的指標否決（view）；兩個視角都有的指標最多「中」；反過來也一樣', () => {
+  for (const [shot, declared] of [['front', 'side'], ['side', 'front']]) {
+    const res = analyzeT(makeGolfRaw({ view: shot, fps: 120, swings: [{}] }), { view: declared });
+    assert.equal(res.view.ok, false, `${shot}→${declared}`);
+    assert.equal(res.view.measured, shot);
+    const r = res.reps[0];
+    assert.ok(r, `${shot}→${declared} 至少找到一次`);
+    for (const m of METRICS) {
+      const q = r.mq[m.key];
+      if (m.views.length === 1 && m.views[0] === declared) assert.ok(q.reasons.includes('view'), `${shot}→${declared} ${m.key}`);
+      if (m.views.length === 2 && q.value != null) assert.notEqual(q.conf, 'high', `${shot}→${declared} ${m.key}`);
+    }
+  }
+});
+
+test('斜角拍攝：不算「角度不符」，只壓信心', () => {
+  const res = analyzeT(makeGolfRaw({ view: 'front', fps: 120, cameraDeg: 60, swings: [{}] }), { view: 'front' });
+  assert.equal(res.view.measured, 'oblique');
+  assert.equal(res.view.ok, null);
+});
+
+test('鏡頭在動：量得準時扣掉背景位移（和沒動的一樣）、信心最多中；量不準時位移類否決（camera）', () => {
+  const spec = { view: 'front', fps: 120, swings: [{}, { hipSwayTop: 0.07 }] };
+  const raw = makeGolfRaw(spec);
+  const base = analyzeT(raw, { view: 'front' });
+  const drift = (t) => [24 * Math.sin(2 * Math.PI * t / 3), 8 * Math.sin(2 * Math.PI * t / 5)];
+  const panned = (spread) => {
+    const r = { ...raw, frames: raw.frames.map(f => ({ ...f, lm: f.lm && f.lm.map(p => { const d = drift(f.t); return [p[0] + d[0], p[1] + d[1], p[2], p[3]]; }) })), cam: raw.frames.map(f => { const d = drift(f.t); return { t: f.t, dx: d[0], dy: d[1], n: 6, spread }; }) };
+    delete r.camera;
+    return r;
+  };
+  const DISP = ['headUp', 'headDown', 'headSwayTop', 'headSwayImp', 'hipSwayTop', 'hipSwayImp'];
+  const ok = analyzeT(panned(0.4), { view: 'front' });
+  assert.equal(ok.quality.camera.moving, true); assert.equal(ok.quality.camera.reliable, true);
+  ok.reps.forEach((r, k) => { for (const key of DISP) { near(r.mq[key].value, base.reps[k].mq[key].value, 0.004, `扣掉之後 ${key}`); assert.ok(r.mq[key].caps.includes('camera')); assert.notEqual(r.mq[key].conf, 'high'); } });
+  // 對照：同樣的位移、但沒有鏡頭資料（等於沒扣）→ 數字差很多（確認這個測試抓得到「沒有扣」）
+  const noCam = { ...panned(0.4) }; delete noCam.cam;
+  const raw3 = analyzeT(noCam, { view: 'front' });
+  assert.ok(raw3.reps.some((r, k) => Math.abs(r.mq.headSwayImp.value - base.reps[k].mq.headSwayImp.value) > 0.02));
+  const bad = analyzeT(panned(30), { view: 'front' });
+  assert.equal(bad.quality.camera.reliable, false);
+  for (const r of bad.reps) { for (const key of DISP) { assert.equal(r.mq[key].value, null); assert.ok(r.mq[key].reasons.includes('camera'), key); } assert.notEqual(r.mq.shTurn.value, null); }
+});
+
+test('人在畫面裡太小（只佔畫面高度不到 1/4，身高像素還在 150 以上）→ 全部否決（small）', () => {
+  const res = analyzeT(makeGolfRaw({ view: 'front', fps: 120, pxScale: 100, swings: [{}] }), { view: 'front' });
+  assert.ok(res.U >= 150 && res.quality.sizeFrac < 0.25, `${res.U} ${res.quality.sizeFrac}`);
+  for (const k of res.metricKeys) assert.ok(res.reps[0].mq[k].reasons.includes('small'), k);
+});
+
+test('幀率量不到時：用影格的間隔（15 fps 的影格標成 30 也會被當成 15，全部否決）；量不到時信心最多中', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 15, swings: [{}] });
+  const res = analyzeT({ ...raw, fps: 30, fpsMeasured: false }, { view: 'front' });
+  assert.ok(Math.abs(res.quality.fps - 15) < 0.5, String(res.quality.fps));
+  for (const k of res.metricKeys) assert.ok(res.reps[0].mq[k].reasons.includes('fps'), k);
+  const raw2 = makeGolfRaw({ view: 'front', fps: 120, swings: [{}] });
+  const res2 = analyzeT({ ...raw2, fpsMeasured: false }, { view: 'front' });
+  for (const k of res2.metricKeys) assert.notEqual(res2.reps[0].mq[k].conf, 'high', k);
+});
+
+test('重疊的細掃視窗：同一次揮桿只算一次', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 120, swings: [{}, {}] });
+  const end = raw.frames[raw.frames.length - 1].t;
+  const one = analyzeT(raw, { view: 'front' });
+  const two = analyzeT({ ...raw, windows: [{ a: 0, b: end * 0.95 }, { a: end * 0.05, b: end }] }, { view: 'front' });
+  // 兩個視窗都各自找得到兩次（確認這個測試真的有重複可以去掉）
+  assert.equal(GOLF_DEF.findReps(two.segments[0].S, { ...two.segments[0].base }).reps.length + GOLF_DEF.findReps(two.segments[1].S, { ...two.segments[1].base }).reps.length, 4);
+  assert.equal(two.reps.length, one.reps.length);
+  assert.ok(two.reps.every((r, k) => Math.abs(r.t - one.reps[k].t) < 0.02));
+});
+
+test('「找到 N 次」取消勾選的不分析（raw.chosen）', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 60, swings: [{}, {}, {}] });
+  const all = analyzeT(raw, { view: 'front' });
+  assert.equal(all.reps.length, 3);
+  const some = analyzeT({ ...raw, chosen: [all.reps[0].t + 0.1, all.reps[2].t - 0.1] }, { view: 'front' });
+  assert.deepEqual(some.reps.map(r => r.key), [all.reps[0].key, all.reps[2].key]);
+});
+
+test('補一次：附近找不到完整的揮桿就不補（回報 addFailed）；補上的信心最多中', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 120, swings: [{}, {}] });
+  const a = analyzeT(raw, { view: 'front' });
+  for (const t of [0.5, 1.0, 3.5, 4.5, 5.5, 8.3]) {
+    const b = analyzeT(raw, { view: 'front', add: [t] });
+    assert.ok(b.reps.every(r => Number.isFinite(r.t) && r.events.IMP), `add ${t}`);
+    assert.ok(b.reps.length === 2 && b.addFailed.includes(t), `add ${t} → ${b.reps.length}`);
+  }
+  const c = analyzeT(raw, { view: 'front', skip: [a.reps[1].key], add: [a.reps[1].t] });
+  assert.equal(c.reps.length, 2); assert.equal(c.reps[1].added, true);
+  for (const k of c.metricKeys) assert.notEqual(c.reps[1].mq[k].conf, 'high', k);
 });
 
 test('出貨門檻（R2）：起桿只能手動確認 → 沒確認時上桿時間與節奏是「量不到：要手動確認」，確認或移格之後才算', () => {

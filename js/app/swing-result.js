@@ -65,11 +65,20 @@ export function renderResult(view, o) {
     if (o.info?.dropped) out.push(`一次最多分析 ${def.maxReps || 10} 次（或格數上限），少分析了 ${o.info.dropped} 次。`);
     const groups = [...new Set(metricsShown.map(m => m.group))].filter(g => fpsMin(g) > res.quality.fps + 0.5);
     if (groups.length) { const names = metricsShown.filter(m => groups.includes(m.group)).map(m => m.name); out.push(`這支影片每秒 ${Math.round(res.quality.fps)} 格，${names.slice(0, 4).join('、')}${names.length > 4 ? '等' : ''}量不到（需要慢動作）。`); }
-    if (res.quality.camera?.moving) out.push(res.quality.camera.reliable ? '鏡頭有在動：位移類的數字已扣掉背景位移，信心最多「中」。' : '鏡頭有在動，而且背景位移量不準：位移類的數字不顯示。');
+    const cam = res.quality.camera;
+    if (cam?.moving) out.push(cam.reliable ? `鏡頭有在動（背景最多移動約 ${Math.round(cam.rangePx)} 像素）：位移類的數字已扣掉背景位移，信心最多「中」。` : `鏡頭有在動（背景最多移動約 ${Math.round(cam.rangePx)} 像素），而且背景位移量不準：位移類的數字不顯示。`);
+    if (res.quality.fpsMeasured === false) out.push(`量不到影片的幀率，用影格的間隔估計是每秒 ${Math.round(res.quality.fps)} 格；信心最多「中」。`);
+    if (res.addFailed?.length) out.push(`在 ${res.addFailed.map(t => t.toFixed(2)).join('、')} 秒附近找不到${def.label}（要有完整的動作，例如揮桿要回到擊球），沒有補上。`);
     return out;
   }
   if (!res.reps.length) {
     view.append(h('p', { class: 'notice bad' }, res.msg || '找不到動作。'));
+    // 把唯一的一次也移除了：留一顆還原的按鈕，不用重新分析
+    if (hasManual(o.opts)) {
+      const back = h('button', { type: 'button', class: 'btn', 'data-swing': 'reset-all' }, '還原全部手動修正');
+      back.addEventListener('click', () => o.onChange({ hand: o.opts.hand, view: o.opts.view, action: o.opts.action, made: o.opts.made }, { rep: 0 }));
+      view.append(h('div', { class: 'actions' }, back));
+    }
     return { destroy() {}, select() {} };
   }
   // ---------- 2. 動作清單 ----------
