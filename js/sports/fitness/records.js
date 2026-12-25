@@ -73,10 +73,10 @@ export function resultCsv(res, { numbersOnly = false } = {}) {
     return toCsv(fields, rows);
   }
   if (numbersOnly) {
-    const fields = ['序號', '時間（秒）', '在計時內', '關鍵數值', '已手動修改'];
+    const fields = ['序號', '時間（秒）', '在計時內', '已手動修改'];
     const rows = (res.reps || []).filter(r => !r.deleted).map(r => ({
       序號: r.index, '時間（秒）': (r.tPeak ?? r.tStart).toFixed(2), 在計時內: r.inWindow === false ? '否' : '是',
-      關鍵數值: keyValuesText(res.test, r, { numbersOnly: true }), 已手動修改: r.edited ? (r.added ? '手動新增' : '是') : '',
+      已手動修改: r.edited ? (r.added ? '手動新增' : '是') : '',
     }));
     return toCsv(fields, rows);
   }
@@ -92,15 +92,11 @@ export function resultCsv(res, { numbersOnly = false } = {}) {
   return toCsv(fields, rows);
 }
 
-/** 每一下的關鍵數值（白話）。numbersOnly：不給跟有效性判定有關的數值（下巴與槓的距離、身體線）。 */
+/** 每一下的關鍵數值（白話）。numbersOnly：什麼都不給（空字串），只給數字的模式只有次數與時間。 */
 export function keyValuesText(test, r, { numbersOnly = false } = {}) {
   const v = r.values || {};
-  if (numbersOnly) {
-    if (test === 'pushup') return isNum(v.bottom) ? `最低點手肘 ${v.bottom}°` : '';
-    if (test === 'pullup') return isNum(v.elbowTop) ? `最高點手肘 ${v.elbowTop}°` : '';
-    if (test === 'sts30') return isNum(v.uPeak) ? `站到 ${(v.uPeak * 100).toFixed(0)}%` : '';
-    return '';
-  }
+  // 只給數字＝只給次數：每一下的角度也不給（最低點手肘角就是「不夠低」的判定依據）
+  if (numbersOnly) return '';
   if (test === 'sts30') return [isNum(v.uPeak) ? `站到 ${(v.uPeak * 100).toFixed(0)}%` : null, isNum(v.knee) ? `膝 ${v.knee}°` : null, isNum(v.hip) ? `髖 ${v.hip}°` : null].filter(Boolean).join('，');
   if (test === 'pushup') return [isNum(v.bottom) ? `最低點手肘 ${v.bottom}°` : null, isNum(v.top) ? `撐直 ${v.top}°` : null, isNum(v.sagMax) && Math.abs(v.sagMax) > 0.05 ? `髖偏移 ${(v.sagMax * 100).toFixed(0)}%` : null].filter(Boolean).join('，');
   if (test === 'pullup') return [isNum(v.chinRel) ? (v.chinRel <= 0 ? `下巴高過槓 ${(-v.chinRel * 100).toFixed(0)}% 身高` : `下巴低於槓 ${(v.chinRel * 100).toFixed(0)}% 身高`) : null, isNum(v.elbowTop) ? `最高點手肘 ${v.elbowTop}°` : null].filter(Boolean).join('，');

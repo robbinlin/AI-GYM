@@ -90,7 +90,7 @@ export function createResultView(ctx, deps) {
     if (count && numbersOnly()) p.append(h('p', { class: 'notice info', text: '這個測驗目前只顯示嘗試次數：每一下有沒有做到位，還沒有通過真實影片的驗證，所以不判定。這不是測驗成績，請不要拿去和常模表比較；可以看影片自己確認每一下。' }));
     if (S.test === 'sts30' && !gate().window30) p.append(h('p', { class: 'notice info', id: 'fitness-window-note', text: '30 秒窗的起點與「最後一下」的規則尚未用真實影片驗證（公開影片裡拍滿 30 秒的不夠多），請拖曳起點確認。' }));
     p.append(h('p', { class: 'fitness-explain', id: 'fitness-explain', text: (count && numbersOnly() && ATTEMPT_EXPLAIN[S.test]) || v.explain || '' }));
-    if (v.refused && hl) p.append(h('p', { class: 'notice bad', text: v.refused.text }));
+    if (v.refused && hl && !hl.manual) p.append(h('p', { class: 'notice bad', text: v.refused.text }));
   }
 
   // ---------- 回放的疊圖 ----------
@@ -124,7 +124,7 @@ export function createResultView(ctx, deps) {
     for (const r of v.reps || []) {
       if (r.deleted) continue;
       const t = S.test === 'sls' ? r.tStart : (r.tPeak ?? r.tStart);
-      const label = S.test === 'sls' ? `第 ${r.index} 次，${f1(r.hold)} 秒` : `第 ${r.index} 下，${r.valid === null || numbersOnly() ? '' : r.valid ? '有效' : '無效'}，${f2(t)} 秒`;
+      const label = S.test === 'sls' ? `第 ${r.index} 次，${f1(r.hold)} 秒` : [`第 ${r.index} 下`, r.valid === null || numbersOnly() ? '' : r.valid ? '有效' : '無效', `${f2(t)} 秒`].filter(Boolean).join('，');
       const b = h('button', { type: 'button', class: `fitness-tick fitness-tick-${color(r)}${r.inWindow === false ? ' out' : ''}`, 'data-fitness-tick': String(repKey(r)), 'data-state': color(r), 'aria-label': label, title: label, onclick: () => player.seek(t) });
       b.style.left = pct(t);
       tl.append(b);
@@ -219,7 +219,7 @@ export function createResultView(ctx, deps) {
       const judged = !numbersOnly() && r.valid !== null;
       const reasons = (r.reasons || []).map(x => REASON_TEXT[x] || x).join('、');
       const flags = (r.flags || []).map(x => FLAG_TEXT[x]).filter(Boolean);
-      ul.append(h('li', { class: `fitness-rep${r.inWindow === false ? ' out' : ''}`, 'data-fitness-rep': key, 'data-valid': r.valid === null ? 'na' : String(r.valid) },
+      ul.append(h('li', { class: `fitness-rep${r.inWindow === false ? ' out' : ''}`, 'data-fitness-rep': key, 'data-valid': numbersOnly() ? null : r.valid === null ? 'na' : String(r.valid) },
         h('button', { type: 'button', class: 'linkish fitness-rep-t', onclick: () => player.seek(t) }, h('b', { text: `${r.index}` }), ` ${f2(t)} 秒`),
         judged ? h('span', { class: `chip fitness-chip-${r.valid ? 'v' : 'x'}`, text: r.valid ? '有效' : '無效' }) : null,
         judged && !r.valid && reasons ? h('span', { class: 'fitness-reason', text: reasons }) : null,
@@ -227,7 +227,7 @@ export function createResultView(ctx, deps) {
         r.inWindow === false ? h('span', { class: 'fine', text: S.test === 'sts30' ? '不在 30 秒內' : '不在 60 秒內' }) : null,
         flags.length && !numbersOnly() ? h('span', { class: 'fine fitness-flags', text: flags.join('；') }) : null,
         r.borderline && !numbersOnly() ? h('span', { class: 'fine fitness-border', text: '接近門檻，請看畫面確認' }) : null,
-        h('span', { class: 'fine fitness-vals', text: keyValuesText(S.test, r, { numbersOnly: numbersOnly() }) }),
+        numbersOnly() ? null : h('span', { class: 'fine fitness-vals', text: keyValuesText(S.test, r) }),
         r.edited ? h('span', { class: 'chip fitness-edited-tag', text: r.added ? '手動新增' : '已手動修改' }) : null,
         h('span', { class: 'fitness-rep-acts' },
           judged ? h('button', { type: 'button', class: 'btn small', 'data-act': 'toggle', onclick: () => toggle(r) }, r.valid ? '改成無效' : '改成有效') : null,

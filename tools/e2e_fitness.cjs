@@ -166,13 +166,15 @@ async function run(W, H) {
     await page.waitForSelector('#view-fitness-result:not([hidden]) #fitness-headline');
     const g = await R(page, () => ({ explainOk: /算一次嘗試/.test(document.querySelector('#fitness-explain')?.textContent || '') && !/有效/.test(document.querySelector('#fitness-explain')?.textContent || ''), label: document.querySelector('.fitness-head-label')?.textContent, toggles: document.querySelectorAll('[data-act="toggle"]').length, colored: document.querySelectorAll('.fitness-tick-v, .fitness-tick-x').length, neutral: document.querySelectorAll('.fitness-tick-n').length, chips: document.querySelectorAll('.fitness-chip-v, .fitness-chip-x').length }));
     check(`${tag} ${t}（只給數字）：大數字是嘗試次數、刻度不上色、沒有有效／無效與改判按鈕`, g.label === '嘗試次數' && g.explainOk && g.toggles === 0 && g.colored === 0 && g.neutral > 0 && g.chips === 0, JSON.stringify(g));
+    const dom = await R(page, () => ({ dataValid: document.querySelectorAll('#view-fitness-result [data-valid]').length, emptySlot: [...document.querySelectorAll('[data-fitness-tick]')].filter(b => /，，/.test(b.getAttribute('aria-label') || '')).length, vals: document.querySelectorAll('#fitness-reps .fitness-vals').length }));
+    check(`${tag} ${t}（只給數字）：DOM 沒有 data-valid、刻度的 aria-label 沒有空格、清單沒有每一下的角度`, dom.dataValid === 0 && dom.emptySlot === 0 && dom.vals === 0, JSON.stringify(dom));
     const resText = await R(page, () => document.querySelector('#view-fitness-result').innerText);
     check(`${tag} ${t}（只給數字）：結果頁看得到的文字沒有有效／無效、下巴、身體線；說不是測驗成績`, !VALIDITY_WORDS.test(resText) && /不是測驗成績/.test(resText), (resText.match(VALIDITY_WORDS) || [''])[0] + '…' + resText.slice(Math.max(0, resText.search(VALIDITY_WORDS) - 30), resText.search(VALIDITY_WORDS) + 30));
     const [dl3] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }).catch(() => null), page.click('#fitness-csv')]);
     if (dl3) {
       const p = path.join(OUT, `result_${t}_numbers_${W}.csv`); await dl3.saveAs(p);
       const txt = fs.readFileSync(p, 'utf8');
-      check(`${tag} ${t}（只給數字）：下載的 CSV 沒有判定、無效原因與任何有效性數值`, txt.startsWith('\uFEFF序號,時間（秒）,在計時內,關鍵數值,已手動修改') && !/判定|無效|有效|下巴|過槓|身體線|塌/.test(txt), txt.slice(1, 120).replace(/\r?\n/g, ' / '));
+      check(`${tag} ${t}（只給數字）：下載的 CSV 沒有判定、無效原因與任何有效性數值`, txt.startsWith('\uFEFF序號,時間（秒）,在計時內,已手動修改') && !/判定|無效|有效|下巴|過槓|身體線|塌|手肘|°/.test(txt), txt.slice(1, 120).replace(/\r?\n/g, ' / '));
     } else check(`${tag} ${t}（只給數字）：下載 CSV`, false, '沒有下載事件');
     await page.click('#fitness-copy').catch(() => {});
     await page.screenshot({ path: path.join(OUT, `result_${t}_numbers_${W}.png`), fullPage: true });

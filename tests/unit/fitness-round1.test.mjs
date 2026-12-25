@@ -47,14 +47,14 @@ test('只給數字的 CSV：沒有判定、無效原因、下巴與身體線的�
   assert.match(full, /判定/);
   const num = resultCsv(res, { numbersOnly: true });
   const lines = num.slice(1).trim().split('\r\n');
-  assert.equal(lines[0], '序號,時間（秒）,在計時內,關鍵數值,已手動修改');
+  assert.equal(lines[0], '序號,時間（秒）,在計時內,已手動修改');
   assert.equal(lines.length, 1 + res.reps.length);
   assert.ok(!VALIDITY.test(num), num);
   const { res: pu } = pushup({ reps: [{}, { bottom: 115 }, { sag: 0.15 }] });
   const pnum = resultCsv(pu, { numbersOnly: true });
   assert.ok(!VALIDITY.test(pnum), pnum);
-  assert.match(pnum, /最低點手肘/);
-  for (const r of pu.reps) assert.ok(!/身體線|塌/.test(keyValuesText('pushup', r, { numbersOnly: true })));
+  assert.ok(!/手肘|°/.test(pnum), '只給數字＝只有次數與時間，連角度都不給');
+  for (const r of pu.reps) assert.equal(keyValuesText('pushup', r, { numbersOnly: true }), '');
 });
 
 test('分析被拒絕＋手動補上幾下 → 「手動計數」大數字（信心低、只算補的），可以存；全部刪掉又回到沒有數字', () => {
