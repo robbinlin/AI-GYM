@@ -174,6 +174,12 @@ async function run(W, H) {
   check(`${tag} 手動指定：對方 2 發球`, (await text('[data-sb="0"]')) === '發球：對方 2　右區' && (await S()).match.rallies[0].override?.server === '2', await text('[data-sb="0"]'));
   await page.click('#soft-tennis-win-Opp');
   check(`${tag} 手動指定之後接著推（同一組兩分同一人發）`, (await text('[data-sb="0"]')) === '發球：對方 2　左區', await text('[data-sb="0"]'));
+  // 復原「結束這一分」之後游標留在那一分：下一次按得分方是接著記，不會另開一個（review round 2）
+  await page.click('#soft-tennis-mark-start'); await page.click('#soft-tennis-win-Us'); await page.click('#soft-tennis-undo');
+  const n1 = (await S()).match.rallies.length;
+  check(`${tag} 復原結束的動作後游標留在那一分`, (await S()).cur === n1 - 1 && !(await S()).match.rallies[n1 - 1].winner);
+  await page.click('#soft-tennis-win-Us');
+  check(`${tag} 再按得分方不會多出一個未完成的分`, (await S()).match.rallies.length === n1 && (await S()).match.rallies.every(r => r.winner));
   await page.click('#btn-home');
 
   // ---------- 逐拍：一個 6 拍的回合（第 6 拍用鍵盤完成）＋三條一致性提示 ----------

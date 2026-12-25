@@ -87,8 +87,10 @@ export function scoreTimeline(match) {
   let firstTurn = turnFresh;   // 這一局的第一個發球輪（只有第 2 發球員）
   if (ss && !edited) {
     if (ss.server && playersOf(serveTeam, disc).includes(ss.server)) {
-      // 使用者指定的發球者和站位推得的不同時，以使用者為準並回推站位（每球得分制與單打；發球方得分制雙打的發球者可以站任一邊）
+      // 使用者指定的發球者和站位推得的不同時，以使用者為準並回推站位：每球得分制一律；發球方得分制雙打只在發球輪的第一分（0-0，局開始）
+      // ——這時發球者一定站右區；比賽中途開始、分數不是 0-0 時發球者可以站任一邊，不回推
       if (sc.mode === 'rally' && dbl && parityServer(serveTeam) !== ss.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);
+      if (sc.mode === 'sideout' && dbl && turnFresh && rightOf(serveTeam) !== ss.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);
       server = ss.server;
     }
     if (sc.mode === 'sideout' && dbl && (ss.serverNo === 1 || ss.serverNo === 2)) serverNo = ss.serverNo;

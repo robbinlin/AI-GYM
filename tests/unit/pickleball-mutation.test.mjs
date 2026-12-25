@@ -26,6 +26,8 @@ const MUTANTS = [
   ['手動指定第幾發球員被忽略', 'if (sc.mode === \'sideout\' && dbl && (o.serverNo === 1 || o.serverNo === 2)) serverNo = o.serverNo;', 'if (false) serverNo = o.serverNo;'],
   ['每球得分制手動指定不回推站位', 'if (!edited && sc.mode === \'rally\' && dbl && parityServer(serveTeam) !== o.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);', ''],
   ['發球輪第一分手動指定不回推站位', 'if (!edited && sc.mode === \'sideout\' && dbl && turnFresh && rightOf(serveTeam) !== o.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);', ''],
+  ['新的一局不重設發球輪第一分', 'turnFresh = true; firstTurn = true;\n      pendingNewGame = false;', 'firstTurn = true;\n      pendingNewGame = false;'],
+  ['中途開始 0-0 指定發球者不回推站位', 'if (sc.mode === \'sideout\' && dbl && turnFresh && rightOf(serveTeam) !== ss.server) SR[serveTeam] = partnerOf(serveTeam, SR[serveTeam], disc);', ''],
   ['賽末點＝局點', 'const matchPointFor = gamePointFor && games[gamePointFor] + 1 >= need ? gamePointFor : null;', 'const matchPointFor = gamePointFor;'],
 ];
 

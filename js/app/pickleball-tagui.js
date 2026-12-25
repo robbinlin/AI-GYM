@@ -58,8 +58,15 @@ export function createTagApp(ctx, P) {
     persist();
     if (opts.render !== false) render();
   }
-  function doUndo() { const p = undo.undo(state.match); if (p) { state.match = p; clampCursor(); persist(); render(); } }
-  function doRedo() { const p = undo.redo(state.match); if (p) { state.match = p; clampCursor(); persist(); render(); } }
+  function doUndo() { const p = undo.undo(state.match); if (p) { state.match = p; afterUndo(); } }
+  function doRedo() { const p = undo.redo(state.match); if (p) { state.match = p; afterUndo(); } }
+  /** 復原／重做之後：最後一個回合還沒記完（沒有得分方）時游標放回它，下一個動作接著記，不會另開一個回合。 */
+  function afterUndo() {
+    const n = state.match.rallies.length, last = state.match.rallies[n - 1];
+    if (last && last.kind !== 'let' && !last.winner && (state.cur == null || state.cur >= n - 1)) { state.cur = n - 1; state.editingOld = false; if (state.shot != null && state.shot >= last.shots.length) state.shot = last.shots.length ? last.shots.length - 1 : null; }
+    else clampCursor();
+    persist(); render();
+  }
   function clampCursor() {
     const n = state.match.rallies.length;
     if (state.cur != null && state.cur >= n) state.cur = null;

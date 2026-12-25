@@ -102,6 +102,9 @@ test('統計：手寫小比賽逐項核對分子分母', () => {
   assert.deepEqual([st.receive.B.win.n, st.receive.B.win.d], [1, 1]);
   assert.deepEqual(st.lengths.map(b => b.n), [0, 1, 0, 0]);
   assert.equal(computeStats(m, { serve: 'Opp' }).overview.points, 2);
+  // 保住／被破跟著篩選：只看第 2 局（還沒打完）、只看對方發球 → 我方沒有保住的發球局
+  assert.deepEqual(computeStats(m, { game: 2 }).overview.held, { Us: 0, Opp: 0 });
+  assert.deepEqual(computeStats(m, { serve: 'Opp' }).overview.held, { Us: 0, Opp: 0 });
 });
 
 test('匯出：CSV 表頭逐字相符、跳脫與公式開頭', () => {

@@ -112,6 +112,11 @@ async function run(W, H) {
   await page.click('#taekwondo-round-end');
   check(`${tag} 回合結束平分：畫面列出逐項比較並由轉身得分決定`, /轉身技術得分/.test(await text('#taekwondo-tiebreak') || '') && /青方勝（判定/.test(await text('#taekwondo-round-over') || ''));
   check(`${tag} 2-0：比賽結束、不能再開第 3 回合`, /比賽結束：青方勝/.test(await text('#taekwondo-result') || '') && !(await page.$('#taekwondo-round-next')));
+  // 比賽有結果後仍可以取消決定比賽的那一個回合結束（review round 2）
+  await page.click('#taekwondo-round-reopen');
+  check(`${tag} 比賽有結果後取消回合結束：比賽重新開放`, !(await page.$('#taekwondo-result')) && !!(await page.$('#taekwondo-round-end')));
+  await page.click('#taekwondo-round-end');
+  check(`${tag} 再按回合結束：結果回來`, /比賽結束：青方勝/.test(await text('#taekwondo-result') || ''));
   check(`${tag} 標記畫面不溢出、有聲明、沒有「自動計分」字樣`, (await overflow()) <= 0 && await discVisible() && !(await banned()));
   await page.screenshot({ path: path.join(OUT, `tkd_tag_${W}.png`) });
   // 鍵盤 6 筆、補細節、改時間、刪除、復原與重做、比分修正
@@ -149,6 +154,8 @@ async function run(W, H) {
   await page.click(`#taekwondo-saved [data-id="${mid}"] [data-act="open"]`);
   await page.waitForSelector('#taekwondo-scorebar');
   check(`${tag} 重新整理後還在`, (await S()).match.events.length === nEv);
+  await page.selectOption('#taekwondo-round-sel', '2');
+  check(`${tag} 重新整理後仍可以取消回合結束`, !!(await page.$('#taekwondo-round-reopen')));
   const dl = page.waitForEvent('download');
   await page.click('#taekwondo-export-json');
   const jp = path.join(OUT, `tkd_${W}.json`);

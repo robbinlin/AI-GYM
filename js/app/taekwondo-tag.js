@@ -174,7 +174,7 @@ export function createTkdApp(ctx) {
       return h('div', { class: c('video'), id: c('video') }, h('div', { class: c('stopwatch') }, h('b', { id: c('sw-time'), class: c('sw-time') }, clock(sw.time())),
         h('button', { type: 'button', class: 'btn small', id: c('sw-toggle'), onclick: () => { swToggle(); render(); } }, sw.running ? '碼表暫停' : sw.started ? '碼表繼續' : '碼表開始'),
         h('label', { class: 'btn small', for: c('video-input') }, m.meta.video ? `選影片（${m.meta.video.name}）` : '加入影片'), vin),
-        h('p', { class: 'fine' }, '沒有影片時，事件與回合的時間取碼表（碼表沒開始時不記時間）。'));
+        h('p', { class: 'fine' }, '沒有影片時，事件與回合的時間取碼表（碼表沒開始時不記時間；重新打開比賽時，碼表從最後一筆記錄的時間接著走）。'));
     }
     videoEl = h('video', { class: c('video-el'), id: c('video-el'), src: state.videoUrl, playsinline: true, preload: 'auto', muted: true });
     videoEl.muted = true;
@@ -255,7 +255,8 @@ export function createTkdApp(ctx) {
         started && !endedR && !paused ? h('button', { type: 'button', class: 'btn', id: c('round-pause'), onclick: () => commit(M.updateRound(state.match, state.round, { pauses: [...rm.pauses, [now() ?? rm.tStart, null]] })) }, '暫停（裁判喊停）') : null,
         paused ? h('button', { type: 'button', class: 'btn', id: c('round-resume'), onclick: () => { const ps = rm.pauses.map(p => [...p]); ps.at(-1)[1] = Math.max(ps.at(-1)[0], now() ?? ps.at(-1)[0]); commit(M.updateRound(state.match, state.round, { pauses: ps })); } }, '繼續') : null,
         started && !endedR ? h('button', { type: 'button', class: 'btn', id: c('round-end'), onclick: () => { const tEnd = Math.max(rm.tStart, now() ?? rm.tStart, M.latestEventTime(state.match, state.round)); commit(M.updateRound(state.match, state.round, { tEnd, pauses: rm.pauses.map(p => [p[0], p[1] ?? Math.max(p[0], tEnd)]) })); } }, '回合結束') : null,
-        endedR && !tl.result ? h('button', { type: 'button', class: 'btn small ghost', id: c('round-reopen'), onclick: () => commit(M.updateRound(state.match, state.round, { tEnd: null })) }, '取消回合結束') : null,
+        // 比賽已經有結果也可以取消（按錯回合結束的常常就是決定比賽的那一回合）；只有提前結束（match.ended）時不提供
+        endedR && !m.ended ? h('button', { type: 'button', class: 'btn small ghost', id: c('round-reopen'), onclick: () => commit(M.updateRound(state.match, state.round, { tEnd: null })) }, '取消回合結束') : null,
         canNext ? h('button', { type: 'button', class: 'btn primary', id: c('round-next'), onclick: () => { state.round = next; render(); } }, `進到第 ${next} 回合${next > m.meta.rules.rounds ? '（黃金回合）' : ''}`) : null,
         h('label', { class: 'field inline' }, h('span', {}, '記到'), h('select', { id: c('round-sel'), onchange: (e) => { state.round = +e.target.value; render(); } },
           Array.from({ length: m.meta.rules.rounds + (m.meta.rules.format === 'cumulative' && m.meta.rules.golden ? 1 : 0) }, (_, i) => i + 1).map(n => h('option', { value: String(n), selected: n === state.round ? true : null }, `第 ${n} 回合${n > m.meta.rules.rounds ? '（黃金）' : ''}`)))),

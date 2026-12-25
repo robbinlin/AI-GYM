@@ -106,6 +106,12 @@ export function handChecks(scoreTimeline) {
   eqs('局開始指定 B 發球', ov([{ winner: 'Us', override: { serveTeam: 'Us', server: 'B' } }, { winner: 'Us' }, { winner: 'Opp' }]), ['0-0-2 UB 2 R O1', '1-0-2 UB 2 L O2', '2-0-2 UB 2 R O1']);
   eqs('換發球權時指定對方 2 發球', ov([{ winner: 'Us' }, { winner: 'Us', override: { serveTeam: 'Opp', server: '2' } }, { winner: 'Opp' }, { winner: 'Us' }]), ['0-0-2 UA 2 R O1', '0-1-1 O2 1 R UB', '0-1-2 O1 2 L UA', '1-1-2 O1 2 R UB']);
   eqs('局開始指定對方先發（仍是第 2 發球員）', ov([{ winner: 'Opp', override: { serveTeam: 'Opp', server: '2' } }, { winner: 'Us' }]), ['0-0-2 O2 2 R UA', '1-0-2 O2 2 L UB']);
+  // 第 2 局第一分手動指定（局與局之間要重新算「發球輪第一分」）
+  eqs('第 2 局第一分指定對方 2 發球', ov([...W('UUUUUUUUUUU'), { winner: 'Us', override: { serveTeam: 'Opp', server: '2' } }]).slice(11), ['0-0-2 O2 2 R UA']);
+  // 影片從第 2 局 0-0 開始、指定對方 2 發球：也是發球輪第一分，站右區
+  const mid = scoreTimeline(createMatch({ discipline: 'XD', startState: { game: 2, games: { us: 1, opp: 0 }, points: { us: 0, opp: 0 }, serveTeam: 'Opp', server: '2', serverNo: 2 }, rallies: W('OU') }))
+    .map(e => [e.callBefore, code(e.serveTeam, e.server), e.serveCourt === 'right' ? 'R' : 'L', code(e.receiverTeam, e.receiver)].join(' '));
+  eqs('中途開始 0-0 指定發球者', mid, ['0-0-2 O2 R UA', '1-0-2 O2 L UB']);
   eqs('指定第 1 發球員', ov([{ winner: 'Us' }, { winner: 'Opp', override: { serverNo: 1 } }, { winner: 'Us' }]), ['0-0-2 UA 2 R O1', '1-0-1 UA 1 L O2', '1-0-2 UB 2 R O1']);
   eqs('每球得分制指定發球者並回推站位', ov([{ winner: 'Us', override: { serveTeam: 'Us', server: 'B' } }, { winner: 'Us' }], 'MD', { mode: 'rally' }).map(x => x.replace(/ +/g, ' ')), ['0-0 UB R O1', '1-0 UA L O2']);
   return errs;
