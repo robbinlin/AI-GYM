@@ -385,9 +385,11 @@ test('效能：300 筆時存一筆（含更新索引）< 30 毫秒、匯出 JSON
   const pid = s.addProfile('我').profile.id;
   const small = { ...RES, strokes: RES.strokes.slice(0, 2) };
   for (let i = 0; i < 295; i++) s.saveSession(sessionFromResult(small, { id: s.newId(), profileId: pid, at: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString(), label: `s${i}` }));
-  // 存到第 296～300 筆，取 5 次裡最快的一次：機器忙的時候單次計時會被別的程式拖慢，最快的一次才代表存檔本身的成本
+  // 存到第 296～300 筆，取 5 次裡最快的一次
   let dt = Infinity;
-  for (let k = 0; k < 5; k++) { const r = rec(s, pid); const t0 = performance.now(); assert.equal(s.saveSession(r).ok, true); dt = Math.min(dt, performance.now() - t0); }
+  // 量的是這支程式用掉的 CPU 時間（process.cpuUsage），不是牆上時間：別的程式搶 CPU 時，牆上時間會變長，CPU 時間不會
+  const cpuMs = (u) => (u.user + u.system) / 1000;
+  for (let k = 0; k < 5; k++) { const r = rec(s, pid); const c0 = process.cpuUsage(); assert.equal(s.saveSession(r).ok, true); dt = Math.min(dt, cpuMs(process.cpuUsage(c0))); }
   assert.ok(dt < 30, `${dt.toFixed(1)} 毫秒`);
   const t1 = performance.now(); const out = JSON.stringify(s.exportJSON({})); const dt2 = performance.now() - t1;
   assert.ok(dt2 < 1000 && out.length > 0, `${dt2.toFixed(0)} 毫秒`);
