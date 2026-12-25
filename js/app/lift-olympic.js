@@ -87,6 +87,7 @@ export function renderOlympic(host, opts) {
     if (L.notes.includes('no_jerk')) t.push('沒有偵測到上挺');
     if (L.notes.includes('track_low') || L.notes.includes('track_gap_fast')) t.push('最快的一段槓片追蹤不完整，路徑的公分數字只是參考');
     if (L.notes.includes('fps_low')) t.push('幀率低於 50 fps');
+    if (L.notes.includes('peak_inconsistent')) t.push('找到的接槓點比最高點還高，事件時刻不可信');
     return t.join('；') + (t.length ? '。' : '');
   }
 

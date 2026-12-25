@@ -24,18 +24,14 @@ const LEGACY_LABEL = { bench: '臥推（只有速度）', deadlift: '硬舉（�
  *   奧舉「不上線」→ 模組照樣在，但不出現在選單（menuOptions）。
  */
 function effective(m) {
-  if (m.kind === 'rep' && m.release === 'numbers' && m.id === 'deadlift') {
-    // 只給數字：指標、卡片、CSV 照常；姿勢判讀不給（只留速度相關的既有規則）
+  if (m.kind === 'rep' && m.release === 'numbers') {
+    // 只給數字：指標、卡片、CSV 照常；姿勢判讀不給，拒絕規則照樣跑（模組自己的 numbersDiagnose）
+    if (typeof m.numbersDiagnose !== 'function') throw new Error(`${m.id}：上線分級 numbers 需要模組提供 numbersDiagnose`);
     return {
       ...m,
       label: `${m.name}（速度與數字，參考值）`,
-      capabilities: { ...m.capabilities, poseDiag: false, sumo: false },
-      diagnose: (reps, pose, ctx) => {
-        const d = speedOnlyDiagnose(reps, pose, ctx);
-        d.warnings = d.warnings.filter(w => w.id !== 'module');
-        d.warnings.push({ id: 'numbers_only', title: '只給數字', text: `${m.name}的姿勢判讀還沒有通過真實影片的驗證門檻（docs/lifts/TEST_REPORT.md），這一版只顯示量到的數字（參考值），不給姿勢好壞的判讀。` });
-        return d;
-      },
+      capabilities: { ...m.capabilities, poseDiag: false },
+      diagnose: (reps, pose, ctx) => m.numbersDiagnose(reps, pose, ctx),
     };
   }
   if (m.kind !== 'rep' || m.release !== 'off') return m;
@@ -46,7 +42,8 @@ function effective(m) {
     segment: (k, o = {}) => detectReps(k, { minRomM: o.minRomM ?? m.minRomM }),
     poseMetrics: (series, reps, o = {}) => repPoseMetrics(series, reps, o.bar && o.pxPerM ? { bar: o.bar, pxPerM: o.pxPerM } : {}),
     diagnose: (reps, pose, ctx) => speedOnlyDiagnose(reps, pose, ctx),
-    csv: null, summary: null, demo: null, legacy: true,
+    // 示範：臥推保留自己的合成示範（只走既有的「只有速度」計算），避免選了臥推卻看到深蹲的示範
+    csv: null, summary: null, demo: m.id === 'bench' ? m.demo : null, legacy: true,
   };
 }
 /** 某個動作「不上線」時的樣子（測試用：確認退回的行為和重構前相同）。 */

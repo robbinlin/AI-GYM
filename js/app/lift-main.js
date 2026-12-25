@@ -361,7 +361,9 @@ async function startDemo() {
   }
   // 示範：目前選的動作的 demo，沒有就用深蹲的
   const cur = getExercise(readSettings().exercise);
-  const raw = cur.demo && cur.id === readSettings().exercise ? cur.demo() : makeDemoRaw();
+  const own = cur.demo && cur.id === readSettings().exercise;
+  const raw = own ? cur.demo() : makeDemoRaw();
+  state.demoFallbackFrom = !own && !['squat'].includes(readSettings().exercise) ? readSettings().exercise : null;
   const res = computeResults(raw);
   state.raw = raw; state.res = res;
   renderResults({ videoUrl: null, settings: { ...readSettings(), exercise: raw.settings.exercise, loadKg: raw.settings.loadKg } });
@@ -442,6 +444,8 @@ function renderResults({ videoUrl, settings }) {
   // 提醒
   const notices = $('#result-notices'); notices.textContent = '';
   if (state.demo) notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是模擬資料，不是真人影片' }), DEMO_TEXT[res.exercise] ?? DEMO_TEXT.squat));
+  // 選的動作沒有自己的示範（例如「其他槓鈴動作」）：說清楚這裡顯示的是背蹲舉的示範
+  if (state.demo && state.demoFallbackFrom) notices.append(h('div', { class: 'notice info' }, `「${getExercise(state.demoFallbackFrom).name}」沒有自己的示範，這裡顯示的是背蹲舉的示範。`));
   if (raw.source === 'live') {
     const n = raw.live?.reps?.length ?? 0;
     notices.append(h('div', { class: 'notice info' }, h('b', { text: '這是即時模式的紀錄' }), `沒有錄影，回放只有骨架；速度是用肩膀的移動和身高估計的。即時計數 ${n} 下，這裡是整段重新分析的結果${n !== res.reps.length ? `（${res.reps.length} 下，兩邊切分方式不同，可能差一兩下）` : ''}。`));
@@ -592,7 +596,7 @@ function renderDiag(res) {
     $('#card-diag').querySelector('h2').textContent = '判讀';
     $('#diag-sub').textContent = exm.release === 'full' ? '觀察（門檻暫定）' : '只給數字';
     if (!res.lifts?.length) { box.append(h('p', { class: 'fine', text: '沒有偵測到完整的試舉，無法判讀。' })); return; }
-    if (exm.release !== 'full') { box.append(h('p', { class: 'fine', text: '抓舉、挺舉的判讀還沒有通過真實影片的驗證門檻（docs/lifts/TEST_REPORT.md），這一版只給分期時間、速度與路徑的數字，不給好壞判讀。' })); return; }
+    if (exm.release !== 'full') { box.append(h('p', { class: 'fine', text: '抓舉、挺舉的判讀還沒有用足夠的真實影片驗證，這一版只給分期時間、速度與路徑的數字，不給好壞判讀。' })); return; }
     if (d.notes.length) { box.append(h('div', { class: 'group-label', text: '觀察（門檻暫定，不是診斷）' })); d.notes.forEach(i => box.append(card(i))); }
     else box.append(h('p', { text: '這次試舉沒有超過觀察門檻的項目。' }));
     return;

@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeDeadliftRaw } from '../../js/core/exercises/synth.js';
 import { computeResults, repsToCsv } from '../../js/core/session.js';
-import { MODULES } from '../../js/core/exercises/index.js';
+import { MODULES, EXERCISES, legacyOf } from '../../js/core/exercises/index.js';
+import { synthBarRaw } from './lifts-baseline-util.mjs';
+import { makeDemoRaw } from '../../js/core/demo.js';
 // 測完整實作（不論上線分級）
 const M = { module: MODULES.deadlift };
 
@@ -13,13 +15,12 @@ const run = (reps, opts = {}) => { const { raw, truth } = makeDeadliftRaw({ fps:
 const ids = (res) => [...res.diag.main, ...res.diag.notes].map(i => i.id);
 
 for (const fps of [30, 60]) {
-  test(`硬舉 5 下（含一下中途停住）@${fps} fps：下數、MV、髖先起、起槓角度、飄離`, () => {
+  test(`硬舉 5 下（含一下中途停住）@${fps} fps：下數、髖先起、起槓角度、飄離`, () => {
     const { raw, truth } = makeDeadliftRaw({ fps });
     const res = computeResults(raw, M);
     assert.equal(res.reps.length, 5);
     res.reps.forEach((r, i) => {
       const t = truth[i], p = res.poseReps[i];
-      assert.ok(Math.abs(r.mv / t.mv - 1) <= 0.04, `rep ${i + 1} MV ${r.mv} vs ${t.mv}`);
       assert.ok(Math.abs(p.hipLead - t.hipLead) <= 0.05, `rep ${i + 1} hipLead ${p.hipLead} vs ${t.hipLead}`);
       assert.ok(Math.abs(p.hipStart - t.hipStart) <= 3, `hip ${p.hipStart} vs ${t.hipStart}`);
       assert.ok(Math.abs(p.kneeStart - t.kneeStart) <= 3, `knee ${p.kneeStart} vs ${t.kneeStart}`);
@@ -33,6 +34,21 @@ for (const fps of [30, 60]) {
     assert.ok(res.reps.slice(0, 4).every(r => !(r.hitchSec > 0.08)));
   });
 }
+
+// 平均速度的定義和舊版相同（review F1）：存下的負荷–速度紀錄不能因為換版而變。
+// 修正後的起訖點另外存（tStartRefined／tEndRefined／mvRefined），不取代 mv。準確度見 docs/lifts/TEST_REPORT.md（兩種合成剖面都量過）。
+test('硬舉的平均速度、時間、峰值、行程和舊版的切分逐位相同（沒有中途停住時）', () => {
+  const legacy = { module: legacyOf(MODULES.deadlift) };
+  const cases = [synthBarRaw('deadlift', 30), synthBarRaw('deadlift', 60), (() => { const r = makeDemoRaw(); r.settings.exercise = 'deadlift'; return r; })(), makeDeadliftRaw({ fps: 30, reps: set({}) }).raw];
+  for (const raw of cases) {
+    const a = computeResults(raw, M), b = computeResults(raw, legacy);
+    assert.equal(a.reps.length, b.reps.length);
+    a.reps.forEach((r, i) => { for (const k of ['tStart', 'tEnd', 'duration', 'mv', 'mpv', 'pv', 'rom', 'timeToPeak']) assert.equal(r[k], b.reps[i][k], `${k} rep ${i + 1}`); });
+    assert.deepEqual(a.summary, b.summary);
+    // 修正後的值只另外存，在原本的一下之內
+    for (const r of a.reps) if (Number.isFinite(r.tStartRefined)) assert.ok(r.tStartRefined >= r.tStart - 1e-9 && r.tEndRefined <= r.tEnd + 1e-9 && r.tEndRefined > r.tStartRefined && r.mvRefined >= r.mv - 1e-9);
+  }
+});
 
 const RULES = [
   ['dl_hip_shoot', { hipShoot: 1.0 }, { hipShoot: 0 }],
@@ -97,4 +113,45 @@ test('硬舉 CSV：多出硬舉的欄位，筆數等於下數', () => {
   assert.ok(head.includes('hip_lead') && head.includes('hitch_s') && head.includes('bar_drift_cm'));
   assert.equal(lines.length - 1, res.reps.length);
   for (const l of lines.slice(1)) assert.equal(l.split(',').length, head.length);
+});
+
+// ---------- 上線的樣子（EXERCISES.deadlift，「只給數字」）：拒絕規則照樣跑（review F3） ----------
+const SHIP = { module: EXERCISES.deadlift };
+const shipCsv = (res) => { const lines = repsToCsv(res).trim().split('\n').filter(l => !l.startsWith('#')); const head = lines[0].split(','); return lines.slice(1).map(l => Object.fromEntries(l.split(',').map((v, i) => [head[i], v]))); };
+
+test('只給數字：腿看不清楚 → 姿勢數字拿掉（CSV 空白）並說明', () => {
+  const { raw } = makeDeadliftRaw({ fps: 30, reps: set({}) });
+  for (const f of raw.frames) for (const i of [23, 24, 25, 26, 27, 28]) f.lm[i][3] = 0.2;
+  const res = computeResults(raw, SHIP);
+  assert.equal(res.diag.judged.pose, false);
+  assert.ok(res.diag.warnings.some(w => w.id === 'pose_vis'));
+  for (const row of shipCsv(res)) { assert.equal(row.hip_start_deg, ''); assert.equal(row.hip_lead, ''); assert.equal(row.lock_knee_deg, ''); }
+});
+
+test('只給數字：鏡頭在動、無法補償 → 飄離拿掉並說明', () => {
+  const { raw } = makeDeadliftRaw({ fps: 30, reps: set({}) });
+  const res0 = computeResults(raw, SHIP);
+  const moving = { known: true, moving: true, compensated: false, reliable: false };
+  const d = EXERCISES.deadlift.diagnose(res0.reps, res0.poseReps, { hasBar: true, view: res0.view, summary: res0.summary, frames: raw.frames, camera: moving });
+  assert.equal(d.judged.path, false);
+  assert.equal(d.judged.pose, true);
+  assert.ok(d.warnings.some(w => w.id === 'camera_path'));
+});
+
+test('只給數字：槓片橢圓推估偏 40° → 姿勢與飄離都拿掉，提醒引用的是 40°', () => {
+  const { raw } = makeDeadliftRaw({ fps: 30, reps: set({}) });
+  raw.bar.ellipse = { q: 0.77, yawDeg: 40, a: 31, b: 40, cx: 0, cy: 0 };
+  const res = computeResults(raw, SHIP);
+  assert.equal(res.diag.judged.pose, false); assert.equal(res.diag.judged.path, false);
+  assert.ok(res.diag.warnings.some(w => w.id === 'view' && w.text.includes('40°')), JSON.stringify(res.diag.warnings.map(w => w.text)));
+  for (const row of shipCsv(res)) assert.equal(row.bar_drift_cm, '');
+});
+
+test('只給數字：勾選相撲站姿 → 姿勢數字拿掉並說明；勾選框照樣顯示', () => {
+  const { raw } = makeDeadliftRaw({ fps: 30, reps: set({}) });
+  raw.settings.sumo = true;
+  const res = computeResults(raw, SHIP);
+  assert.equal(res.diag.judged.pose, false);
+  assert.ok(res.diag.warnings.some(w => w.id === 'sumo'));
+  assert.equal(EXERCISES.deadlift.capabilities.sumo, true);
 });

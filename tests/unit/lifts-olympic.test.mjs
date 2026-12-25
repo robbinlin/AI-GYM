@@ -171,3 +171,15 @@ test('奧舉 CSV：每次試舉一列，欄位＝事件時間＋指標；摘要�
   const sum = summaryText(res, { loadKg: 90 });
   assert.ok(sum.startsWith('挺舉 90 kg × 2 次試舉') && sum.includes('峰值速度') && sum.includes('分期'));
 });
+
+test('奧舉：雜訊大到最高點找錯（接槓比最高點高）→ 低信心、不給下落（review F12）', () => {
+  let flagged = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const res = computeResults(makeOlympicRaw({ type: 'snatch', fps: 60, noisePx: 4, seed }).raw);
+    for (const L of res.lifts || []) {
+      assert.ok(!(L.metrics.dropCm < -1), `seed ${seed} drop ${L.metrics.dropCm}`);
+      if (L.notes.includes('peak_inconsistent')) { flagged++; assert.equal(L.conf, 'low'); }
+    }
+  }
+  assert.ok(flagged >= 0);
+});

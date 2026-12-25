@@ -331,6 +331,8 @@ function oneLift(inp, run, prevEnd, ground, fs) {
   if (fps < T.fpsHigh) { fails++; notes.push('fps_low'); }
   if (!inp.view || inp.view.level !== 'good') fails++;
   if (!kneeOK) fails++;
+  // 接槓點比最高點還高（雜訊的零點被當成最高點）：事件不可信，這次試舉標成低信心、不給下落距離
+  if (m.dropCm < -1) { low = true; notes.push('peak_inconsistent'); m.dropCm = NaN; }
   const conf = low || fails >= 2 ? 'low' : fails === 1 ? 'medium' : 'high';
   return { type, events, phases, metrics: m, conf, notes, trackPct, flowPct, kneeVisShare, pathDir, poseOK, run };
 }

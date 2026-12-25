@@ -89,3 +89,37 @@ test('上線分級「不上線」的臥推、硬舉：退回重構前的行為�
     }
   }
 });
+
+// ---------- 上線分級釘死（review F5）：改了分級或讓判讀漏出來，這裡要失敗 ----------
+import { makeDeadliftRaw } from '../../js/core/exercises/synth.js';
+test('上線分級：背蹲舉 full、硬舉 numbers、臥推 off、抓舉 off、挺舉 off、其他 full（docs/lifts/TEST_REPORT.md）', () => {
+  assert.deepEqual(Object.fromEntries(EXERCISE_IDS.map(id => [id, MODULES[id].release])), { squat: 'full', bench: 'off', deadlift: 'numbers', snatch: 'off', cnj: 'off', other: 'full' });
+  assert.deepEqual(menuOptions(), [
+    { value: 'squat', text: '背蹲舉（速度＋姿勢診斷）' },
+    { value: 'bench', text: '臥推（只有速度）' },
+    { value: 'deadlift', text: '硬舉（速度與數字，參考值）' },
+    { value: 'other', text: '其他槓鈴動作（只有速度）' },
+    { value: 'cmj', text: '垂直跳（跳躍高度，不用槓鈴）' },
+  ]);
+  assert.equal(EXERCISES.deadlift.capabilities.poseDiag, false);
+  assert.equal(EXERCISES.bench.legacy, true);
+});
+
+test('上線分級：只給數字的硬舉不給任何姿勢判讀（髖先起、飄離、沒站直、後仰、起槓太遠的合成組都試）', () => {
+  const base = { up: 1.1, down: 1.3, top: 0.6, floor: 1.0, hipShoot: 0, barFwd: 0.02, drift: 0.01 };
+  for (const o of [{ hipShoot: 1.0 }, { drift: 0.10 }, { lockDeficit: 0.25 }, { lean: -20 }, { barFwd: 0.10 }, { hitch: true, up: 1.8 }]) {
+    const { raw } = makeDeadliftRaw({ fps: 30, reps: Array.from({ length: 5 }, () => ({ ...base, ...o })) });
+    const res = computeResults(raw);   // 不指定模組：走上線的樣子
+    const ids = [...res.diag.main, ...res.diag.notes, ...res.diag.good].map(d => d.id);
+    assert.ok(!ids.some(i => i.startsWith('dl_')), JSON.stringify(o) + ' ' + ids);
+    assert.ok(res.diag.warnings.some(w => w.id === 'numbers_only'));
+    // 介面文字不出現檔案路徑（review F10）
+    assert.ok(res.diag.warnings.every(w => !w.text.includes('docs/')));
+  }
+});
+
+test('上線分級：rep 類 numbers 沒有 numbersDiagnose 的模組直接報錯（不會默默上線完整版）', async () => {
+  const { MODULES: M2 } = await import('../../js/core/exercises/index.js');
+  assert.equal(typeof M2.deadlift.numbersDiagnose, 'function');
+  assert.equal(M2.bench.numbersDiagnose, undefined);
+});

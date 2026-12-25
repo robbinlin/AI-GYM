@@ -57,7 +57,7 @@ const fs = require('fs');
         const fpsNote = await page.textContent('#lift-guide');
         check(`${tag} ${id}：拍攝指引有 60 fps 的提醒`, fpsNote.includes('60 fps'));
       }
-      if (id === 'deadlift' && info.deadlift.release === 'full') check(`${tag} 硬舉：出現相撲站姿的勾選`, await page.evaluate(() => !document.querySelector('#lift-sumo').hidden));
+      if (id === 'deadlift') check(`${tag} 硬舉：出現相撲站姿的勾選（只給數字時也要：勾了就拿掉姿勢的數字）`, await page.evaluate(() => !document.querySelector('#lift-sumo').hidden));
       else check(`${tag} ${id}：沒有相撲站姿的勾選`, await page.evaluate(() => document.querySelector('#lift-sumo').hidden));
       await page.click('#btn-demo');
       await page.waitForSelector('#view-result:not([hidden])', { timeout: 30000 });
@@ -97,7 +97,10 @@ const fs = require('fs');
       } else {
         check(`${tag} ${id}：有每一下的表與速度卡、負荷–速度卡`, st.table && st.velocity && st.lvp && !st.phases);
       }
-      if (id === 'bench') {
+      if (id === 'bench' && I.legacy) {
+        check(`${tag} 臥推（不上線，只有速度）：沒有停頓卡、沒有姿勢診斷、CSV 沒有新欄位`, !st.bench && st.diagSub === '只有速度相關' && !st.csvHead.includes('chest_pause_s'));
+      }
+      if (id === 'bench' && !I.legacy) {
         check(`${tag} 臥推：停頓與節奏卡出現、沒有姿勢診斷`, st.bench && st.diagSub === '只有速度相關' && !st.main.some(m => m.startsWith('dl_') || m === 'hips_first'));
         check(`${tag} 臥推：CSV 有停頓欄`, st.csvHead.includes('chest_pause_s'));
       }
@@ -118,21 +121,35 @@ const fs = require('fs');
       if (dl) { const p = await dl.path(); const txt = fs.readFileSync(p, 'utf8'); check(`${tag} ${id}：CSV 下載的檔頭正確`, txt.includes(`# exercise,${id}`) && dl.suggestedFilename().includes(id)); }
       else check(`${tag} ${id}：CSV 下載`, false, 'no download');
     }
-    // 舊紀錄：負荷–速度圖照樣畫得出來（臥推的兩筆舊紀錄＋示範的這一組；臥推沒有示範時用深蹲的示範，把紀錄改成深蹲的來檢查）
+    // 舊紀錄（review F6）：存著舊版的臥推、硬舉紀錄，分析臥推、硬舉之後，負荷–速度圖用的是同一種平均速度，舊紀錄照樣畫進去
     await page.goto(`${base}?sport=lift`);
-    if (!info.bench.demo) await page.evaluate(() => { const h = JSON.parse(localStorage.getItem('motionlab.history.v1')); h.forEach(e => { e.exercise = 'squat'; }); localStorage.setItem('motionlab.history.v1', JSON.stringify(h)); });
-    await page.selectOption('#settings [name="exercise"]', 'bench');
-    await page.fill('#settings [name="loadKg"]', '70');
-    await page.click('#btn-demo');
-    await page.waitForSelector('#view-result:not([hidden])');
-    await page.waitForTimeout(800);
-    const hist = await page.evaluate((ex) => JSON.parse(localStorage.getItem('motionlab.history.v1')).filter(e => e.exercise === ex).length, info.bench.demo ? 'bench' : 'squat');
-    check(`${tag} 舊紀錄還在`, hist === 2);
-    // 示範模式用模擬紀錄；這裡直接檢查真實模式下的曲線：把 demo 旗標關掉再重畫
-    const lvp = await page.evaluate(() => { const s = window.__motionlab.state; s.demo = false; window.dispatchEvent(new Event('resize')); return true; });
-    await page.waitForTimeout(600);
-    const pts = await page.evaluate(() => ({ svg: !!document.querySelector('#lvp-body svg'), list: document.querySelectorAll('#lvp-body .history li').length, text: document.querySelector('#lvp-body').textContent.slice(0, 80) }));
-    check(`${tag} 舊紀錄＋這一組：負荷–速度圖畫得出來`, lvp && pts.svg && pts.list === 2, JSON.stringify(pts));
+    await page.evaluate(() => localStorage.setItem('motionlab.history.v1', JSON.stringify([
+      { id: 'b1', ts: 1700000000000, exercise: 'bench', loadKg: 60, bestMv: 0.80, reps: 5, lossPct: 10 },
+      { id: 'b2', ts: 1700000100000, exercise: 'bench', loadKg: 70, bestMv: 0.62, reps: 5, lossPct: 12 },
+      { id: 'd1', ts: 1700000200000, exercise: 'deadlift', loadKg: 100, bestMv: 0.72, reps: 5, lossPct: 15 },
+      { id: 'd2', ts: 1700000300000, exercise: 'deadlift', loadKg: 120, bestMv: 0.60, reps: 3, lossPct: 10 },
+    ])));
+    for (const ex of ['bench', 'deadlift']) {
+      await page.goto(`${base}?sport=lift`);
+      await page.selectOption('#settings [name="exercise"]', ex);
+      await page.click('#btn-demo');
+      await page.waitForSelector('#view-result:not([hidden])');
+      await page.waitForTimeout(800);
+      check(`${tag} ${ex}：示範是${ex}自己的`, (await page.evaluate(() => window.__motionlab.state.res.exercise)) === ex);
+      // 示範模式用模擬紀錄；把 demo 旗標關掉再重畫，就是真實模式下的曲線
+      await page.evaluate(() => { window.__motionlab.state.demo = false; window.dispatchEvent(new Event('resize')); });
+      await page.waitForTimeout(700);
+      const pts = await page.evaluate(() => ({ svg: !!document.querySelector('#lvp-body svg'), list: document.querySelectorAll('#lvp-body .history li').length, text: document.querySelector('#lvp-body').textContent.slice(0, 60) }));
+      check(`${tag} ${ex}：兩筆舊紀錄＋這一組，負荷–速度圖畫得出來`, pts.svg && pts.list === 2, JSON.stringify(pts));
+      // 這一組的平均速度和舊版算法逐位相同（舊紀錄和新紀錄是同一種數字）
+      const same = await page.evaluate(async (ex) => {
+        const [{ computeResults }, { MODULES, legacyOf }] = await Promise.all([import('./js/core/session.js'), import('./js/core/exercises/index.js')]);
+        const s = window.__motionlab.state;
+        const old = computeResults(s.raw, { module: legacyOf(MODULES[ex]) });
+        return { now: s.res.summary.best, old: old.summary.best, n: s.res.reps.length, nOld: old.reps.length };
+      }, ex);
+      check(`${tag} ${ex}：最快一下的平均速度和舊版算法相同`, same.now === same.old, JSON.stringify(same));
+    }
     await page.evaluate(() => { localStorage.removeItem('motionlab.history.v1'); localStorage.removeItem('motionlab.settings.v1'); });
     // 切到別的運動再切回來
     await page.goto(`${base}?sport=lift`);
@@ -172,7 +189,16 @@ const fs = require('fs');
     check(`${tag} video：追蹤率 ≥ 95%`, res.track >= 0.95, String(res.track));
     if (truth.kind === 'rep') {
       check(`${tag} video：下數正確`, res.reps.length === truth.reps.length, `${res.reps.length}/${truth.reps.length}`);
-      res.reps.forEach((r, i) => { const t = truth.reps[i]; if (t) check(`${tag} video：第 ${i + 1} 下 MV 誤差 ≤ 8%`, Math.abs(r.mv / t.mv - 1) <= 0.08, `${r.mv.toFixed(3)} vs ${t.mv.toFixed(3)}`); });
+      // 平均速度：上線的硬舉沿用舊版的起訖點（review F1），這裡只印和合成真值的誤差（準確度另見 docs/lifts/TEST_REPORT.md，
+      // 舊版切分在「離地就有加速度」的剖面上偏低，不當成通過條件）；檢查的是「和舊版算法逐位相同」
+      res.reps.forEach((r, i) => { const t = truth.reps[i]; if (t) console.log(`info 第 ${i + 1} 下 MV ${r.mv.toFixed(3)} vs 真值 ${t.mv.toFixed(3)}（${((r.mv / t.mv - 1) * 100).toFixed(1)}%）`); });
+      const same = await page.evaluate(async () => {
+        const [{ computeResults }, { MODULES, legacyOf }] = await Promise.all([import('./js/core/session.js'), import('./js/core/exercises/index.js')]);
+        const s = window.__motionlab.state, ex = s.res.exercise;
+        const old = computeResults(s.raw, { module: legacyOf(MODULES[ex]) });
+        return s.res.reps.every((r, i) => old.reps[i] && r.mv === old.reps[i].mv);
+      });
+      check(`${tag} video：每一下的平均速度和舊版算法相同`, same);
     } else {
       check(`${tag} video：試舉次數正確`, res.lifts.length === truth.lifts.length, `${res.lifts.length}/${truth.lifts.length}`);
       const L = res.lifts[0], T = truth.lifts[0];

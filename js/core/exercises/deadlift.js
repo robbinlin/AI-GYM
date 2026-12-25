@@ -3,7 +3,7 @@
 import { detectReps } from '../reps.js';
 import { repPoseMetrics, wristCenter } from '../pose-metrics.js';
 import { mean } from '../signal.js';
-import { fin, idxAt, windowStat, visibleShare, speedRules, GUIDE_COMMON } from './common.js';
+import { fin, idxAt, windowStat, visibleShare, speedRules, speedOnlyDiagnose, GUIDE_COMMON } from './common.js';
 import { deadliftDemoRaw } from './synth.js';
 
 export const THRESHOLDS = {
@@ -54,13 +54,16 @@ function segment(k, opts = {}) {
 }
 
 /**
- * 硬舉的起訖點修正。detectReps 的起點是「速度離開雜訊底」的地方，對深蹲（從最低點慢慢起身）準；
- * 硬舉從地上靜止直接拉起、一開始就有明顯的加速度，平滑後的速度會提早升起，起點被拉到離地之前，平均速度偏低。
- * 做法：找槓鈴第一次比起點高 2 cm 的那一格，假設離地後是等加速度，往回推到離地（t − 2·Δy／v）；終點同理（等減速停住）。
- * 只改起訖時間、時間長度、平均速度（行程與峰值速度不變）。
+ * 硬舉的「修正後起訖點」（只另外存，不取代既有的起訖點與平均速度）。
+ * detectReps 的起點是「速度離開雜訊底」的地方；硬舉從地上靜止直接拉起、一開始就有加速度時，平滑後的速度會提早升起。
+ * 這裡另外算一份：找槓鈴第一次比起點高 2 cm 的那一格，假設等加速度往回推（t − 2·Δy／v）；終點同理（等減速停住）。
+ * 這個修正只在「真的是等加速度起動」時比較準（min-jerk 那種慢慢起步時反而偏高約 10%，見 docs/lifts/TEST_REPORT.md），
+ * 真實槓速的剖面還沒有驗證，所以 mv、duration、mpv、tStart、tEnd 一律維持既有的定義（存下的紀錄和舊版相同），
+ * 修正後的值放在 tStartRefined、tEndRefined、mvRefined（CSV 另列，介面不用）。
  */
 function refineBounds(r, k) {
   const { t, y, vy } = k;
+  r.tStartRefined = NaN; r.tEndRefined = NaN; r.mvRefined = NaN;
   const y0 = y[r.iStart], y1 = y[r.iEnd];
   let i1 = -1; for (let i = r.iStart; i <= r.iEnd; i++) if (y[i] - y0 > 0.02) { i1 = i; break; }
   let i2 = -1; for (let i = r.iEnd; i >= r.iStart; i--) if (y1 - y[i] > 0.02) { i2 = i; break; }
@@ -70,12 +73,7 @@ function refineBounds(r, k) {
   t0 = Math.min(t[i1], Math.max(r.tStart, t0));
   t1 = Math.max(t[i2], Math.min(r.tEnd, t1));
   if (!(t1 > t0)) return;
-  r.tStartRaw = r.tStart; r.tEndRaw = r.tEnd;
-  r.tStart = t0; r.tEnd = t1;
-  r.duration = t1 - t0;
-  r.mv = r.rom / r.duration;
-  r.timeToPeak = r.tPeak - t0;
-  if (r.mpv > r.mv) r.mpv = Math.max(r.mpv, r.mv); else r.mpv = r.mv;
+  r.tStartRefined = t0; r.tEndRefined = t1; r.mvRefined = r.rom / (t1 - t0);
 }
 
 /** 每一下的姿勢指標：沿用深蹲的 repPoseMetrics（髖先起、槓鈴相對足中），另加起槓、過膝、鎖定、飄離。 */
@@ -118,26 +116,43 @@ function poseMetrics(series, reps, opts = {}) {
   });
 }
 
-function diagnose(reps, pose, ctx = {}) {
-  const T = { ...THRESHOLDS, ...(ctx.thresholds || {}) };
-  const issues = [], good = [], warnings = [];
-  const n = reps.length;
+/**
+ * 姿勢與路徑能不能評（拒絕規則，第 6 節）：完整判讀與「只給數字」共用。
+ * 回傳 { poseOK, pathOK, visShare, warnings }：poseOK 為 false 時姿勢相關的數字要拿掉（或只標參考），pathOK 為 false 時槓鈴飄離拿掉。
+ */
+export function gatesOf(pose, ctx = {}, T = THRESHOLDS) {
+  const warnings = [];
   const P = (pose || []).filter(Boolean);
   const view = ctx.view;
   const sumo = !!ctx.sumo;
-  const viewOK = !!view && view.level !== 'poor' && !(ctx.ellipse && ctx.ellipse.yawDeg > 30);
+  const ellYaw = ctx.ellipse && Number.isFinite(ctx.ellipse.yawDeg) ? ctx.ellipse.yawDeg : NaN;
+  const ellBad = ellYaw > 30;
+  const viewOK = !!view && view.level !== 'poor' && !ellBad;
   const visShare = view && ctx.frames ? visibleShare(ctx.frames, view.side, ['hip', 'kn', 'ank'], 0.5) : 0;
   const poseOK = viewOK && visShare >= T.poseVisShare && !sumo && P.length > 0;
-  const camBad = ctx.camera && ctx.camera.known && ctx.camera.moving && !ctx.camera.compensated;
+  const camBad = !!(ctx.camera && ctx.camera.known && ctx.camera.moving && !ctx.camera.compensated);
   const pathOK = !!ctx.hasBar && viewOK && !camBad && P.length > 0;
-  const sev = (k) => (k >= T.minRepsForMain ? 'high' : 'mid');
-
-  if (view && !viewOK) warnings.push({ id: 'view', title: '拍攝角度偏離側面太多', text: `估計偏離正側面約 ${fmt(view.yawDeg)}°。這次不評姿勢規則與槓鈴的前後判讀，只給槓鈴的速度。建議把手機放在正側面、膝到髖之間的高度重拍。` });
-  else if (view && view.level === 'ok') warnings.push({ id: 'view', title: '拍攝角度略偏', text: `估計偏離正側面約 ${fmt(view.yawDeg)}°，角度數值可能有幾度的偏差。` });
+  if (view && !viewOK) {
+    const yaw = ellBad && !(view.level === 'poor') ? ellYaw : view.yawDeg;
+    const how = ellBad && !(view.level === 'poor') ? '（從槓片的橢圓推估）' : '';
+    warnings.push({ id: 'view', title: '拍攝角度偏離側面太多', text: `估計偏離正側面約 ${fmt(yaw)}°${how}。這次不給姿勢與槓鈴前後位置的數字，只給槓鈴的速度。建議把手機放在正側面、膝到髖之間的高度重拍。` });
+  } else if (view && view.level === 'ok') warnings.push({ id: 'view', title: '拍攝角度略偏', text: `估計偏離正側面約 ${fmt(view.yawDeg)}°，角度數值可能有幾度的偏差。` });
   if (sumo) warnings.push({ id: 'sumo', title: '相撲站姿', text: '你勾選了相撲站姿：側面看不到髖的外展，姿勢診斷不適用，這次只給槓鈴速度與路徑。' });
-  else if (viewOK && !poseOK && P.length) warnings.push({ id: 'pose_vis', title: '姿勢看不清楚', text: `靠鏡頭這一側的髖、膝、踝只有 ${fmt(visShare * 100)}% 的影格看得清楚（需要 70%），這次不評姿勢規則，只給槓鈴相關的判讀。` });
-  if (!view) warnings.push({ id: 'no_pose', title: '沒有姿勢資料', text: '這次沒有姿勢資料，只給槓鈴速度與「中途停住」的判讀；起槓姿勢、髖先起、鎖定與槓鈴相對身體的位置都需要姿勢。' });
-  if (camBad) warnings.push({ id: 'camera_path', title: '鏡頭有移動', text: '鏡頭的移動無法補償，這次不判讀槓鈴路徑。' });
+  else if (viewOK && !poseOK && P.length) warnings.push({ id: 'pose_vis', title: '姿勢看不清楚', text: `靠鏡頭這一側的髖、膝、踝只有 ${fmt(visShare * 100)}% 的影格看得清楚（需要 70%），這次不給起槓、髖先起、鎖定這些姿勢的數字。` });
+  if (!view) warnings.push({ id: 'no_pose', title: '沒有姿勢資料', text: '這次沒有姿勢資料，只給槓鈴速度與「中途停住」；起槓姿勢、髖先起、鎖定與槓鈴相對身體的位置都需要姿勢。' });
+  if (camBad && P.length) warnings.push({ id: 'camera_path', title: '鏡頭有移動', text: '鏡頭的移動無法補償，這次不給槓鈴往前飄離的數字。' });
+  return { poseOK, pathOK, visShare, sumo, warnings };
+}
+
+function diagnose(reps, pose, ctx = {}) {
+  const T = { ...THRESHOLDS, ...(ctx.thresholds || {}) };
+  const issues = [], good = [];
+  const n = reps.length;
+  const P = (pose || []).filter(Boolean);
+  const G = gatesOf(pose, ctx, T);
+  const warnings = [...G.warnings];
+  const poseOK = G.poseOK, pathOK = G.pathOK, visShare = G.visShare;
+  const sev = (k) => (k >= T.minRepsForMain ? 'high' : 'mid');
 
   if (poseOK) {
     const hit = P.filter(p => p.hipLead > T.hipLead && p.trunkRiseEarly > T.trunkRiseDeg);
@@ -196,12 +211,37 @@ function diagnose(reps, pose, ctx = {}) {
   return { main, notes, good, warnings, judged: { pose: poseOK, path: pathOK, visShare } };
 }
 
+/**
+ * 「只給數字」的判讀（上線分級 numbers）：姿勢規則一律不評，只留既有的速度規則；
+ * 拒絕規則照樣跑（gatesOf），看不清楚、鏡頭在動、角度偏、相撲站姿時，對應的數字在卡片與 CSV 裡拿掉並說明。
+ */
+export function numbersDiagnose(reps, pose, ctx = {}) {
+  const d = speedOnlyDiagnose(reps, pose, ctx);
+  const G = gatesOf(pose, ctx);
+  d.warnings = d.warnings.filter(w => w.id !== 'module');
+  d.warnings.push(...G.warnings);
+  d.warnings.push({ id: 'numbers_only', title: '只給數字', text: '硬舉的姿勢判讀還沒有用足夠的真實影片驗證，這一版只顯示量到的數字（參考值），不給姿勢好壞的判讀。' });
+  d.judged = { pose: G.poseOK, path: G.pathOK, visShare: G.visShare };
+  return d;
+}
+
+/** 依拒絕規則拿掉不能給的姿勢數字（卡片與 CSV 共用）：回傳這一下可以顯示的值（拿掉的是 NaN）。 */
+export const POSE_KEYS = ['hipStart', 'kneeStart', 'trunkStart', 'barVsFootStartCm', 'hipLead', 'romAtKneePct', 'lockHip', 'lockKnee', 'lockLean'];
+export function shownPose(p, judged) {
+  if (!p) return {};
+  const o = { ...p };
+  if (judged && !judged.pose) for (const k of POSE_KEYS) o[k] = NaN;
+  if (judged && !judged.path) o.barDriftCm = NaN;
+  return o;
+}
+
 function csv(res) {
   const f = (v, d = 1) => (fin(v) ? v.toFixed(d) : '');
   const header = ['t_lift_s', 'hip_start_deg', 'knee_start_deg', 'trunk_start_deg', 'bar_vs_midfoot_start_cm', 'hip_lead', 'knee_pass_rom_pct', 'bar_drift_cm', 'lock_hip_deg', 'lock_knee_deg', 'lock_lean_deg', 'hitch_s', 'floor_pause_s'];
+  header.push('t_start_refined_s', 't_end_refined_s', 'mean_velocity_refined_m_s');
   const rows = res.reps.map((r, i) => {
-    const p = res.poseReps?.[i];
-    return [f(r.tLift, 2), f(p?.hipStart), f(p?.kneeStart), f(p?.trunkStart), f(p?.barVsFootStartCm), f(p?.hipLead, 3), f(p?.romAtKneePct, 0), f(p?.barDriftCm), f(p?.lockHip), f(p?.lockKnee), f(p?.lockLean), f(r.hitchSec, 2), f(r.floorPause, 2)];
+    const p = shownPose(res.poseReps?.[i], res.diag?.judged);
+    return [f(r.tLift, 2), f(p?.hipStart), f(p?.kneeStart), f(p?.trunkStart), f(p?.barVsFootStartCm), f(p?.hipLead, 3), f(p?.romAtKneePct, 0), f(p?.barDriftCm), f(p?.lockHip), f(p?.lockKnee), f(p?.lockLean), f(r.hitchSec, 2), f(r.floorPause, 2), f(r.tStartRefined, 2), f(r.tEndRefined, 2), f(r.mvRefined, 3)];
   });
   return { header, rows };
 }
@@ -224,6 +264,7 @@ export default {
   segment,
   poseMetrics,
   diagnose,
+  numbersDiagnose,
   score: null,
   csv,
   summary: null,

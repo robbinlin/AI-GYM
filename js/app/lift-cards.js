@@ -1,6 +1,7 @@
 // 硬舉與臥推多出來的結果卡片（掛在 lift-extra 容器；docs/lifts/SPEC.md 2.2）。
 import { h } from './shared/dom.js';
 import { benchSetStats } from '../core/exercises/bench.js';
+import { shownPose } from '../core/exercises/deadlift.js';
 
 const fin = Number.isFinite;
 const fx = (v, d = 2) => (fin(v) ? v.toFixed(d).replace('-', '−') : '—');
@@ -15,9 +16,10 @@ function table(cols, rows, onRow) {
 export function renderDeadliftCard(host, { res, seek }) {
   const P = res.poseReps || [];
   const card = h('div', { class: 'card lift-dl-card', id: 'lift-deadlift' });
-  card.append(h('div', { class: 'card-head' }, h('h2', { text: '硬舉的指標' }), h('span', { class: 'sub', text: '每一下' })));
+  card.append(h('div', { class: 'card-head' }, h('h2', { text: '硬舉的指標' }), h('span', { class: 'sub', text: '每一下，數字，參考值' })));
   const judged = res.diag?.judged;
-  const p = (i) => P[i] || {};
+  // 拒絕規則（看不清楚、角度偏、相撲站姿、鏡頭在動）不通過時，對應的數字拿掉（顯示「—」）
+  const p = (i) => shownPose(P[i], judged);
   const cols = [
     ['下', r => '#' + r.index],
     ['起槓 髖／膝／軀幹', (r, i) => `${fx(p(i).hipStart, 0)}／${fx(p(i).kneeStart, 0)}／${fx(p(i).trunkStart, 0)}`, '°'],
@@ -32,8 +34,10 @@ export function renderDeadliftCard(host, { res, seek }) {
   ];
   card.append(table(cols, res.reps, (i) => seek?.(res.reps[i].tStart - 0.2)));
   const notes = [];
-  notes.push('起槓姿勢取離地前 0.1 秒的中位數；髖先起＝起槓前 40% 時間內，髖上升占全程的比例減去肩上升的比例（越大越是「先抬臀」）。鎖定取到頂後 0.3 秒內的最大值，軀幹負值是後仰。');
-  if (judged && !judged.pose) notes.push('這次沒有評姿勢規則（拍攝角度、可見度不足，或勾選了相撲站姿），表中的角度只供參考。');
+  notes.push('起槓姿勢取離地前 0.1 秒的中位數；髖先起＝起槓前 40% 時間內，髖上升占全程的比例減去肩上升的比例。鎖定取到頂後 0.3 秒內的最大值，軀幹負值是後仰。');
+  notes.push('這些數字還沒有參考範圍，不要拿來判斷動作好壞：公開影片裡動作看起來正常的示範者，髖先起也有 0.4–0.6，站直時的 2D 膝角也只有 162–171°。');
+  if (judged && !judged.pose) notes.push('這次姿勢的數字拿掉了（「—」）：拍攝角度偏離側面、靠鏡頭那側的腿看不清楚、沒有姿勢資料，或勾選了相撲站姿，原因寫在最上面的提醒。');
+  if (judged && judged.pose && !judged.path) notes.push('鏡頭的移動無法補償（或角度偏），往前飄離的數字拿掉了（「—」）。');
   card.append(h('p', { class: 'fine', text: notes.join(' ') }));
   host.append(card);
 }
