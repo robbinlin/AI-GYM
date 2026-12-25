@@ -58,8 +58,10 @@ test('resolveSportId：別名、大小寫與空白、不認得的值', () => {
   assert.equal(resolveSportId('volleyball'), 'volleyball');
   for (const bad of ['', 'nope', null, undefined, 42, '<script>', 'lift;']) assert.equal(resolveSportId(bad), null, String(bad));
   // planned 的 id 認得（回傳 id），但不可見——網址與存檔遇到時由外殼忽略
-  assert.equal(resolveSportId('rowing'), 'rowing');
-  assert.equal(isVisible(getSport(resolveSportId('rowing'))), false);
+  // 用騰空動作當例子（和 e2e_platform 的樁運動同一個）：它若上線，這裡會失敗，提醒換一個規劃中的運動
+  assert.equal(getSport('aerial')?.status, 'planned', '騰空動作已不是規劃中，請換一個規劃中的運動當例子');
+  assert.equal(resolveSportId('aerial'), 'aerial');
+  assert.equal(isVisible(getSport(resolveSportId('aerial'))), false);
 });
 
 test('validateManifest：每一種錯誤都抓得到', () => {
