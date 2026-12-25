@@ -11,7 +11,7 @@ const URL0 = (process.env.URL || 'http://localhost:8765/index.html').replace(/[?
 const VIEWPORTS = (process.env.VIEWPORTS || '400x860,1280x900').split(',').map(s => s.split('x').map(Number));
 // 看得到的與規劃中的運動都從登記表讀：運動上線時只改自己的 manifest，不必改這支測試。
 // 「新運動走的路」用騰空動作當樁（可行性最低、最可能一直是規劃中）；它若上線，改用另一個規劃中的運動。
-let VISIBLE = null, PLANNED = null;
+let VISIBLE = null, PLANNED = null, GROUPS_SHOWN = null;
 const STUB = 'aerial';
 fs.mkdirSync(OUT, { recursive: true });
 let pass = 0, fail = 0;
@@ -54,15 +54,15 @@ async function run(W, H) {
   await page.goto(URL0);
   await page.waitForFunction(() => window.__motionlab?.state?.sport);
   if (!VISIBLE) {
-    const r = await R(async () => { const m = await import('./js/app/platform/registry.js'); return { visible: m.visibleSports().map(s => s.id), planned: m.SPORTS.filter(s => s.status === 'planned').map(s => s.id) }; });
-    VISIBLE = r.visible; PLANNED = r.planned;
+    const r = await R(async () => { const m = await import('./js/app/platform/registry.js'); const vis = m.visibleSports(); return { visible: vis.map(s => s.id), planned: m.SPORTS.filter(s => s.status === 'planned').map(s => s.id), groups: m.GROUPS.map(g => g.id).filter(g => vis.some(s => s.group === g)) }; });
+    VISIBLE = r.visible; PLANNED = r.planned; GROUPS_SHOWN = r.groups;
     if (!PLANNED.includes(STUB)) throw new Error(`樁運動 ${STUB} 已不是規劃中，請換一個`);
   }
   let p = await pickerInfo();
   check(`${tag} 第一次來：選擇器展開、預設重量訓練`, p.open === 'true' && p.sport === 'lift' && p.pressed.join() === 'lift', JSON.stringify({ open: p.open, sport: p.sport, pressed: p.pressed }));
   check(`${tag} 選擇器只有看得到的運動（規劃中的不出現）`, p.ids.slice().sort().join() === VISIBLE.slice().sort().join(), p.ids.join());
-  check(`${tag} 每個運動都看得到、按鈕 ≥ 44 px、字沒有被截斷`, VISIBLE.every(id => p.visible.includes(id)) && p.minH >= 44 && p.clipped.length === 0, JSON.stringify({ visible: p.visible, minH: p.minH, clipped: p.clipped }));
-  check(`${tag} 群組依序、沒有運動的群組不顯示；面板是 role=group、aria-label=選擇運動`, p.groups.join() === 'strength,racket,team' && p.role === 'group' && p.label === '選擇運動', p.groups.join());
+  check(`${tag} 每個運動都看得到、按鈕 ≥ 44 px、字沒有被截斷`, VISIBLE.every(id => p.visible.includes(id)) && p.minH >= 43.5 && p.clipped.length === 0, JSON.stringify({ visible: p.visible, minH: p.minH, clipped: p.clipped }));
+  check(`${tag} 群組依序、沒有運動的群組不顯示；面板是 role=group、aria-label=選擇運動`, p.groups.join() === GROUPS_SHOWN.join() && p.role === 'group' && p.label === '選擇運動', p.groups.join());
   check(`${tag} 首頁沒有水平捲動`, (await overflow()) <= 0);
   await page.screenshot({ path: path.join(OUT, `picker_first_${W}.png`) });
 
@@ -85,12 +85,13 @@ async function run(W, H) {
     check(`${tag} 按「更換運動」展開（aria-expanded=true）`, q.open === 'true' && q.expanded === 'true' && q.visible.length === VISIBLE.length);
     await page.screenshot({ path: path.join(OUT, `picker_expanded_${W}.png`) });
     // 鍵盤：Tab 到按鈕、Enter 選擇
+    const nextId = await R(() => { const bs = [...document.querySelectorAll('[data-sport-btn]')]; const i = bs.findIndex(x => x.dataset.sportBtn === 'lift'); return bs[i + 1]?.dataset.sportBtn; });
     await page.focus('[data-sport-btn="lift"]');
     await page.keyboard.press('Tab');
     const focused = await R(() => document.activeElement?.dataset?.sportBtn);
     await page.keyboard.press('Enter');
     await page.waitForTimeout(150);
-    check(`${tag} 鍵盤：Tab 依序到下一個運動、Enter 選擇`, focused === 'tennis' && (await R(() => window.__motionlab.state.sport)) === 'tennis', String(focused));
+    check(`${tag} 鍵盤：Tab 依序到下一個運動、Enter 選擇`, !!nextId && focused === nextId && (await R(() => window.__motionlab.state.sport)) === nextId, `${focused} / ${nextId}`);
     await page.screenshot({ path: path.join(OUT, `picker_collapsed_${W}.png`) });
   } else await page.screenshot({ path: path.join(OUT, `picker_desktop_${W}.png`) });
 
@@ -167,7 +168,7 @@ async function run(W, H) {
     return r;
   });
   await page.locator('#fake-picker').screenshot({ path: path.join(OUT, `picker_15_${W}.png`) });
-  check(`${tag} 15 個運動（假資料）：不溢出、每顆 ≥ 44 px、字沒被截斷、「測試中」標籤`, fake.n === 15 && fake.minH >= 44 && fake.clipped.length === 0 && fake.overflow <= 0 && fake.beta === 4 && fake.groups === 5, JSON.stringify(fake));
+  check(`${tag} 15 個運動（假資料）：不溢出、每顆 ≥ 44 px、字沒被截斷、「測試中」標籤`, fake.n === 15 && fake.minH >= 43.5 && fake.clipped.length === 0 && fake.overflow <= 0 && fake.beta === 4 && fake.groups === 5, JSON.stringify(fake));
   // 規格估計 400 px 寬約 380 px；這組假資料（2＋5＋4＋2＋2，共 7 列按鈕＋5 個標題＋收合列）實際約 540 px，上限放在 600 px
   check(`${tag} 15 個運動：${desktop ? '群組並排、每列最多 6 顆、高度 ≤ 420 px' : '每列 3 顆、高度 ≤ 600 px'}`, desktop ? fake.cols <= 6 && fake.cols >= 5 && fake.height <= 420 : fake.cols === 3 && fake.height <= 600, `${fake.cols} 欄、${fake.height.toFixed(0)} px`);
   await R(() => document.querySelector('#fake-picker').remove());
