@@ -25,7 +25,8 @@ export function golfSummary(res) {
   const out = [`找到 ${n} 次揮桿（${res.view.declared === 'side' ? '後方沿目標線' : '正面'}，每秒 ${Math.round(res.quality.fps)} 格）。`];
   // 節奏、下桿時間的重跑差異太大（R4／R6），不列跨次數的範圍；只說明要確認起桿
   const confirmed = res.reps.filter(r => r.metrics.tempo != null).length;
-  if (!confirmed) out.push('節奏要先在逐格檢視確認每一次的起桿才會算出來（影片要每秒 60 格以上）。');
+  if (res.quality.fps + 0.5 < 60) out.push(`這支影片每秒 ${Math.round(res.quality.fps)} 格：上桿時間、下桿時間與節奏要每秒 60 格以上的影片才量得到。`);
+  else if (!confirmed) out.push('節奏要先在逐格檢視確認每一次的起桿才會算出來。');
   const c = res.consistency;
   const varied = Object.entries(c).filter(([, v]) => v.varied).map(([k]) => METRIC[k]?.name).filter(Boolean);
   if (varied.length) out.push(`每次差得比較多的項目：${varied.slice(0, 3).join('、')}。`);

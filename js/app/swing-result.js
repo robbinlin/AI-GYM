@@ -116,7 +116,7 @@ export function renderResult(view, o) {
     const near = Object.entries(r.events).filter(([, e]) => e && Math.abs(e.t - t) <= 0.5 / S.fps + 1e-6).map(([k]) => k);
     const fi = Math.round((t - S.t0) * S.fps);
     if (fi < 0 || fi >= S.n) return;
-    const p = S.img[fi];
+    const p = (S.imgScreen || S.img)[fi];   // 疊圖用畫面上的位置（鏡頭位移沒有扣掉的）
     // 量測線：選中的指標用到的關節
     if (markKey) {
       const m = def.metrics.find(x => x.key === markKey);
@@ -154,7 +154,9 @@ export function renderResult(view, o) {
     b1.addEventListener('click', () => shift(-1)); b2.addEventListener('click', () => shift(1));
     // 只能手動確認的事件（高爾夫的起桿）：確認目前這一格
     let b4 = null;
-    if (def.manualEvents?.includes(sel.ev)) {
+    const timingOff = def.manualMinFps && res.quality.fps + 0.5 < def.manualMinFps;
+    if (def.manualEvents?.includes(sel.ev) && timingOff) evCtl.append(h('p', { class: 'fine swing-wide' }, `這支影片每秒 ${Math.round(res.quality.fps)} 格，上桿時間與節奏要每秒 ${def.manualMinFps} 格以上才量得到，不用確認這一格。`));
+    if (def.manualEvents?.includes(sel.ev) && !timingOff) {
       const done = (o.opts.confirm?.[r.key] || []).includes(sel.ev) || !!o.opts.shift?.[r.key]?.[sel.ev];
       b4 = h('button', { type: 'button', class: 'btn small primary', 'data-swing': 'ev-confirm', disabled: done ? true : null }, done ? '已確認' : '確認是這一格');
       b4.addEventListener('click', () => { const cf = { ...(o.opts.confirm || {}) }; cf[r.key] = [...new Set([...(cf[r.key] || []), sel.ev])]; o.onChange({ ...o.opts, confirm: cf }, sel); });

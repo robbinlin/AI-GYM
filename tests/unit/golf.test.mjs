@@ -327,3 +327,39 @@ test('出貨門檻（R2）：起桿只能手動確認 → 沒確認時上桿時�
   const c = analyzeGolf(raw, { view: 'front', shift: { [k]: { TA: -1 } } });
   assert.notEqual(c.reps[0].mq.tempo.value, null);
 });
+
+test('鏡頭位移扣掉之後，疊圖與「頭腳超出畫面」仍用畫面上的位置：鏡頭一開始就移了 300 像素、扣掉之後頭會在畫面外 → 不算沒拍完整', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 120, swings: [{}] });
+  // 第一格之後鏡頭往下移 200 像素就停住（背景在畫面上往下 300）；人在畫面上的位置不變（頭離上緣約 250 像素）
+  const cam = raw.frames.map(f => ({ t: f.t, dx: 0, dy: 300 * Math.min(1, f.t / 0.5), n: 6, spread: 0.4 }));
+  const r = { ...raw, cam }; delete r.camera;
+  const res = analyzeT(r, { view: 'front' });
+  assert.equal(res.quality.cameraCompensated, true);
+  const S = res.segments[0].S;
+  assert.ok(S.img[300][0][1] < 0 && S.imgScreen[300][0][1] > 100, `扣掉的 ${S.img[300][0][1]}、畫面的 ${S.imgScreen[300][0][1]}`);
+  assert.equal(res.reps[0].partial, false);
+  for (const k of res.metricKeys) assert.ok(!res.reps[0].mq[k].reasons.includes('partial'), k);
+});
+
+test('準備時手要夠低：手的整條路徑抬高 0.45 公尺（準備時手在胸口）→ 自動不算一次揮桿；使用者補一次可以補上（信心最多中）', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 120, swings: [{ handLift: 0.45 }] });
+  const a = analyzeT(raw, { view: 'front' });
+  assert.equal(a.reps.length, 0);
+  const lowered = analyzeT(makeGolfRaw({ view: 'front', fps: 120, swings: [{}] }), { view: 'front' });
+  assert.equal(lowered.reps.length, 1);   // 對照：手的高度正常就找得到
+  const b = analyzeT(raw, { view: 'front', add: [raw.impacts[0]] });
+  assert.equal(b.reps.length, 1, JSON.stringify(b.addFailed));
+  assert.equal(b.reps[0].added, true);
+  assert.notEqual(b.reps[0].conf, 'high');
+  for (const k of b.metricKeys) assert.notEqual(b.reps[0].mq[k].conf, 'high', k);
+});
+
+test('補一次：上桿太小（自動找不到）的那一次可以補上；兩次之間的空檔補不出東西', () => {
+  const raw = makeGolfRaw({ view: 'front', fps: 120, swings: [{}, { topArc: 60, tBack: 0.6 }] });
+  const a = analyzeT(raw, { view: 'front' });
+  assert.equal(a.reps.length, 1);
+  const b = analyzeT(raw, { view: 'front', add: [raw.impacts[1]] });
+  assert.equal(b.reps.length, 2, JSON.stringify(b.addFailed));
+  assert.equal(b.reps[1].conf, 'mid');
+  for (const t of [4.0, 4.6, 5.2]) assert.equal(analyzeT(raw, { view: 'front', add: [t] }).reps.length, 1, `add ${t}`);
+});

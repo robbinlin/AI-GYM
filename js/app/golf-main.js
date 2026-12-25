@@ -11,7 +11,7 @@ import { JUDGE_MODE } from '../sports/golf/diagnose.js';
 
 const def = {
   title: '高爾夫揮桿', label: '揮桿', metrics: METRICS, events: EVENTS, views: VIEWS, mainEvent: 'IMP', maxReps: 10,
-  manualEvents: MANUAL_EVENTS, manualNote: '起桿要人看過才算（自動找的起桿在實拍影片上誤差太大）：找到桿頭剛開始往後移動的那一格，按「確認是這一格」，這一次的上桿時間與節奏才會算出來。',
+  manualEvents: MANUAL_EVENTS, manualMinFps: 60, manualNote: '起桿要人看過才算（自動找的起桿在實拍影片上誤差太大）：找到桿頭剛開始往後移動的那一格，按「確認是這一格」，這一次的上桿時間與節奏才會算出來。',
   csv: golfCsv, noRepMsg: '找不到揮桿。請確認拍攝角度、影片速度（慢動作倍率）有選對，而且從準備到收桿都在畫面裡。',
   noteText: { noAddress: '找不到靜止的準備姿勢' },
   chartTitle: '手速與事件',

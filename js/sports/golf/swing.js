@@ -53,8 +53,9 @@ export function swingAt(S, t, c) {
   const i0 = Math.round((t - S.t0) * S.fps), k = secToFrames(0.4, S.fps);
   const ip = argExt(vh, i0 - k, i0 + k, 'max');
   if (ip < 0) return null;
-  // 和自動找的同樣的檢查（要有上桿、要回到擊球位置）；只是不管這一次的手速夠不夠快
-  return swingAround(S, c, ip, { hf, vh, vs, ve }, false);
+  // 使用者補的：不管手速夠不夠快、上桿夠不夠高、準備時手夠不夠低（自動找的會因為這些漏掉），
+  // 但一樣要回到擊球位置、時間要合理（下桿 ≤ 0.8 秒、上桿 ≤ 2.5 秒、起桿在頂點之前），信心最多「中」（session.js）
+  return swingAround(S, c, ip, { hf, vh, vs, ve }, true);
 }
 /**
  * 手停下來的時刻（上桿頂點）：把手的速度投影到「停下來之前的移動方向」，得到一個有正負號的速度
@@ -199,7 +200,7 @@ function swingAround(S, c, ip, { hf, vh, vs, ve }, lenient = false) {
     const dir = Math.sign(hx0 - x(iTop)) || 1;
     impF = crossing(xs, hx0, iTop, dir, clampI(S, ip + F(0.4)));
   }
-  if (impF == null && !lenient) return null;   // 手沒有回到準備位置：不是一次完整的揮桿（晃桿、試揮到一半）
+  if (impF == null) return null;   // 手沒有回到準備位置：不是一次完整的揮桿（晃桿、試揮到一半）；補的也一樣
   // 時間要合理：下桿（頂點到擊球）≤ 0.8 秒、上桿（起桿到頂點）≤ 2.5 秒，起桿在頂點之前（排除收桿後把手放下來的那一段被當成下桿）
   if (impF != null && (impF - topF > F(0.8) || topF - taF > F(2.5) || taF >= topF)) return null;
   const ev = {};

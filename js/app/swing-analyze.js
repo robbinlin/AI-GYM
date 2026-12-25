@@ -94,7 +94,7 @@ export function chooseReps(view, { times, label, maxReps = LIMITS.maxReps, note,
     const msg = h('p', { class: 'fine', role: 'status' });
     view.append(h('div', { class: 'card swing-reps' },
       h('h2', {}, `找到 ${times.length} 次${label}`),
-      h('p', { class: 'fine' }, `預設全部分析（最多 ${maxReps} 次）。不是${label}的可以取消勾選；漏掉的之後可以在結果頁補。`),
+      h('p', { class: 'fine' }, `預設全部分析（最多 ${maxReps} 次）。不是${label}的可以取消勾選。漏掉的可以在結果頁「在目前時間補一次」（那附近要有完整的動作才補得上）。`),
       note ? h('p', { class: 'notice info' }, note) : null,
       h('ul', { class: 'swing-rep-check' }, times.map((t, i) => h('li', {}, h('label', { class: 'check' }, boxes[i], ` 第 ${i + 1} 次（${t.toFixed(1)} 秒）`)))),
       msg, h('div', { class: 'actions' }, btnGo, btnCancel)));

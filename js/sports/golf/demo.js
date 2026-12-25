@@ -16,6 +16,7 @@ export const GOLF_DEFAULT = {
   headDrop: 0.0,                     // 擊球時骨盆（連帶頭）往下（公尺）
   impAhead: 0.0,                     // 擊球時手比準備位置更靠目標（公尺，測 IMP 的偏差）
   topArc: 165,                       // 上桿頂點手在揮桿圓上轉了幾度
+  handLift: 0,                       // 手的整條路徑往上移（公尺；測「準備時手要夠低」的檢查用）
 };
 
 const RAD = 0.55, PLANE = 50;          // 揮桿圓的半徑、圓面相對鉛直往後倒的角度
@@ -53,7 +54,7 @@ export function golfPose(t, P, facing) {
   // 手：準備時的肩中點前方的揮桿圓
   const shC0 = add([0, rootH, 0], add(mul(F0, -hipBack + Math.sin(G.spineAD / DEG) * 0.5), [0, Math.cos(G.spineAD / DEG) * 0.5, 0]));
   const upP = norm(add(mul(UP, Math.cos(PLANE / DEG)), mul(F0, -Math.sin(PLANE / DEG))));
-  const O = add(shC0, mul(F0, 0.06));
+  const O = add(add(shC0, mul(F0, 0.06)), [0, G.handLift, 0]);
   const r = ph / DEG;
   const H = add(O, add(mul(R0, RAD * Math.sin(r)), mul(upP, -RAD * Math.cos(r))));
   const grip = norm(add(mul(R0, -Math.cos(r)), mul(upP, -Math.sin(r))));   // 握把方向（左手在上）

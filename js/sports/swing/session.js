@@ -117,7 +117,8 @@ export function analyzeSwing(raw, opts, def) {
       const q = evaluate(m, c, outs[m.key]);
       mq[m.key] = q; metrics[m.key] = q.value;
     }
-    const evConf = Object.values(events).some(e => !e) ? 'low' : minConf(...Object.values(events).map(e => e.conf));
+    const evConf0 = Object.values(events).some(e => !e) ? 'low' : minConf(...Object.values(events).map(e => e.conf));
+    const evConf = r.added ? minConf(evConf0, 'mid') : evConf0;   // 手動補的那一次最多「中」（和它的指標一樣）
     return {
       index, key: r.key, manual: r.manual || Object.keys(shift).length > 0 || confirmed.size > 0, added: !!r.added, seg: r.seg,
       a: r.a ?? 0, b: r.b ?? S.n - 1, t: tMain(r), events, metrics, mq, extra: r.extra || {}, flags: [], conf: evConf,
@@ -164,6 +165,8 @@ export function cameraShift(camera) {
 }
 /** 序列的畫面座標（平滑過的與沒平滑的）扣掉每一格的鏡頭位移。 */
 function compensate(S, camAt) {
+  // 畫面座標（沒扣的）留一份：疊圖與「頭腳超出畫面」要用畫面上真正的位置
+  S.imgScreen = S.img.map(p => p.map(q => q.slice()));
   for (let i = 0; i < S.n; i++) {
     const d = camAt(S.t0 + i / S.fps);
     for (const img of [S.img, S.imgRaw]) { if (!img) continue; for (const q of img[i]) { q[0] -= d[0]; q[1] -= d[1]; } }
@@ -182,7 +185,7 @@ function outOfFrame(S, r, raw) {
   let bad = 0, n = 0;
   const mx = raw.width * 0.01, my = raw.height * 0.01;
   for (let i = a; i <= b; i++) {
-    const p = S.img[i]; n++;
+    const p = (S.imgScreen || S.img)[i]; n++;   // 畫面上的位置（鏡頭位移沒有扣掉的）
     for (const j of [J.nose, J.lAnk, J.rAnk]) { const q = p[j]; if (q[0] < -mx || q[0] > raw.width + mx || q[1] < -my || q[1] > raw.height + my) { bad++; break; } }
   }
   return n > 0 && bad / n > 0.1;
