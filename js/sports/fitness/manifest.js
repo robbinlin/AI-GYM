@@ -5,7 +5,7 @@ export default {
   name: '體能檢測',
   group: 'strength',
   order: 20,
-  status: 'planned',   // 可以端到端使用；改成 'beta' 之前要先套用 docs/fitness/PLATFORM_REQUESTS.md 第 1 項（共用測試寫死了規劃中的清單）
+  status: 'beta',   // 伏地挺身與引體向上已上線（只給數字）；其他三項隱藏
   home: {
     title: ['用手機拍一段', { em: '坐站、起身行走、單腳站立' }, '或', { em: '伏地挺身、引體向上' }, '，數次數、量秒數'],
     lead: '只給量到的數字與量法，不做醫療判讀。',
