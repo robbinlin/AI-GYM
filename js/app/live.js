@@ -3,6 +3,7 @@
 import { createCameraLoop, cameraErrorMessage } from './shared/camera-loop.js';
 import { createLiveSquat } from '../core/live-squat.js';
 import { SIDE_INDEX } from '../core/pose-metrics.js';
+import { createRing } from './shared/ring.js';
 
 const BONES = [[11, 13], [13, 15], [12, 14], [14, 16], [11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32]];
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -13,7 +14,7 @@ const MAX_FRAMES = 36000;   // 約 20 分鐘（每秒 30 格）；超過就停�
 export { cameraErrorMessage };
 
 /**
- * root：#view-live；opts：{ model, onEnd(raw, info), onError(msg) }
+ * root：#view-live；opts：{ model, onEnd(raw, info), onError(msg), target()（目標下數，沒有就 null） }
  * 回傳 { start(), stop(), running }
  */
 export function createLiveView(root, opts = {}) {
@@ -25,6 +26,11 @@ export function createLiveView(root, opts = {}) {
   const chkVoice = $('[data-live-voice]'), chkMirror = $('[data-live-mirror]');
   const elIntro = $('[data-live-intro]'), elDepth = $('[data-live-depth]');
   const ctx = canvas.getContext('2d');
+  // 計數環（docs/SPORTS_SCIENCE_SPEC.md A.1）：「已完成／目標下數」，中間是這一下的評語與累計分數（和離線同一套 scoreRep，門檻暫定）
+  const ringHost = document.createElement('div'); ringHost.className = 'lift-live-ring'; ringHost.setAttribute('data-live-ring', '');
+  stage.after(ringHost);
+  const ring = createRing(ringHost, { target: opts.target?.() ?? null, size: 132, title: '完成的下數' });
+  const TONE = { perfect: 'good', good: 'warn', fix: 'bad' };
   const colors = { near: css('--coral'), far: 'rgba(255,122,89,0.4)', good: css('--good'), warn: css('--warn'), bad: css('--bad') };
 
   let det = null, running = false;
@@ -107,6 +113,7 @@ export function createLiveView(root, opts = {}) {
       else if (e.type === 'rep') {
         points += e.score.points || 0;
         elCount.textContent = String(e.index); elPoints.textContent = String(points);
+        ring.set(e.index, e.score.grade ? { label: e.score.word, tone: TONE[e.score.grade], points } : { sub: '只計次（角度不夠側面）' });
         elDepth.hidden = true;
         flashBadge(e.score, e.index); logRep(e);
         say(e.score.cue ? `${e.index}，${e.score.cue}` : String(e.index));
@@ -135,6 +142,7 @@ export function createLiveView(root, opts = {}) {
     det = createLiveSquat();
     frames = []; points = 0; capped = false; lastPose = null; msgKey = '';
     elCount.textContent = '0'; elPoints.textContent = '0'; elLog.textContent = ''; elBadge.hidden = true; elDepth.hidden = true;
+    ring.setTarget(opts.target?.() ?? null); ring.set(0);
     running = true;
     elIntro.hidden = true; btnEnd.hidden = false; btnFlip.hidden = false;
     root.classList.add('running');

@@ -165,16 +165,19 @@ export function repsToCsv(res, meta = {}) {
   const head = ['rep', 'start_s', 'end_s', 'rom_cm', 'duration_s', 'mean_velocity_m_s', 'mean_propulsive_velocity_m_s', 'peak_velocity_m_s', 'time_to_peak_s', 'pct_of_best', 'ecc_duration_s', 'pause_s', 'bar_path_range_cm', 'thigh_angle_bottom_deg', 'knee_min_deg', 'hip_min_deg', 'trunk_lean_bottom_deg', 'trunk_lean_max_deg', 'bar_vs_midfoot_max_fwd_cm', 'form_score', 'form_grade', 'form_cue'];
   const f = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '');
   const extra = ex.csv ? ex.csv(res, meta) : null;
+  // 運科欄位（docs/SPORTS_SCIENCE_SPEC.md B.1）：只有呼叫端給 meta.science（lift-science.js 的 scienceCsv）時才加，接在最後；沒給時輸出和以前逐位相同
+  const sci = meta.science && Array.isArray(meta.science.header) ? meta.science : null;
   const rows = res.reps.map((r, i) => {
     const p = res.poseReps?.[i];
-    return [r.index, f(r.tStart), f(r.tEnd), f(r.rom * 100, 1), f(r.duration), f(r.mv, 3), f(r.mpv, 3), f(r.pv, 3), f(r.timeToPeak), f(res.summary.pctOfBest[i], 1), f(r.ecc?.duration), f(r.ecc?.pause), res.hasBar ? f(r.xRange * 100, 1) : '', f(p?.thighAtBottom, 1), f(p?.kneeMin, 1), f(p?.hipMin, 1), f(p?.trunkAtBottom, 1), f(p?.trunkMax, 1), f(p?.barVsFootMaxFwd * 100, 1), res.repScores?.[i]?.score ?? '', res.repScores?.[i]?.grade ?? '', res.repScores?.[i]?.cue ?? '', ...(extra ? extra.rows[i] ?? [] : [])].join(',');
+    return [r.index, f(r.tStart), f(r.tEnd), f(r.rom * 100, 1), f(r.duration), f(r.mv, 3), f(r.mpv, 3), f(r.pv, 3), f(r.timeToPeak), f(res.summary.pctOfBest[i], 1), f(r.ecc?.duration), f(r.ecc?.pause), res.hasBar ? f(r.xRange * 100, 1) : '', f(p?.thighAtBottom, 1), f(p?.kneeMin, 1), f(p?.hipMin, 1), f(p?.trunkAtBottom, 1), f(p?.trunkMax, 1), f(p?.barVsFootMaxFwd * 100, 1), res.repScores?.[i]?.score ?? '', res.repScores?.[i]?.grade ?? '', res.repScores?.[i]?.cue ?? '', ...(extra ? extra.rows[i] ?? [] : []), ...(sci ? sci.rows[i] ?? [] : [])].join(',');
   });
   const info = [
     `# exercise,${res.exercise}`, `# load_kg,${meta.loadKg ?? ''}`, `# scale_source,${res.scaleSource}`, `# analysis_fps,${f(res.quality.fps, 2)}`,
     `# view_yaw_deg,${f(res.view?.yawDeg, 0)}`, `# note,${res.scaleSource === 'plate' ? 'velocity from plate tracking' : 'velocity estimated from shoulder position and body height'}`,
   ];
   if (extra?.replace) return [...info, extra.header.join(','), ...extra.rows.map(r => r.join(','))].join('\n') + '\n';
-  return [...info, [...head, ...(extra ? extra.header : [])].join(','), ...rows].join('\n') + '\n';
+  if (sci?.info?.length) info.push(...sci.info);
+  return [...info, [...head, ...(extra ? extra.header : []), ...(sci ? sci.header : [])].join(','), ...rows].join('\n') + '\n';
 }
 
 /**

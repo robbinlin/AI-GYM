@@ -8,6 +8,7 @@ import { TEST_NAME, REASON_TEXT, FLAG_TEXT, STOP_TEXT, keyValuesText, resultCsv,
 import { CONF_TEXT, VIEW_NAME, idxAt } from '../sports/fitness/common.js';
 import { NOTES, ATTEMPT_EXPLAIN, NOTES_NUMBERS } from '../sports/fitness/text.js';
 import { GATES } from '../sports/fitness/gates.js';
+import { createPushupExtras, renderPushupScience } from './fitness-science-view.js';
 
 const css = (n, fb) => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb; } catch { return fb; } };
 const f2 = (v) => (Number.isFinite(v) ? v.toFixed(2) : '—');
@@ -20,7 +21,7 @@ const COUNT = new Set(['sts30', 'pushup', 'pullup']);
 export function createResultView(ctx, deps) {
   const el = h('section', { id: 'view-fitness-result' });
   ctx.registerView('fitness-result', el);
-  let S = null, player = null, unTime = null;
+  let S = null, player = null, unTime = null, extras = null;
 
   const gate = () => GATES[S.test] || { level: 'full' };
   const numbersOnly = () => gate().level === 'numbers';
@@ -38,7 +39,7 @@ export function createResultView(ctx, deps) {
   function recompute() {
     S.view = applyEdits(S.auto, S.edits);
     S.saved = null;
-    renderHead(); renderTimeline(); renderTiming(); renderList(); renderActions();
+    renderHead(); renderTimeline(); renderTiming(); renderList(); renderActions(); renderScience();
     player?.redraw?.();
   }
 
@@ -54,12 +55,17 @@ export function createResultView(ctx, deps) {
     parts.list = h('div', { class: 'card fitness-card', id: 'fitness-list' });
     parts.quality = h('div', { class: 'card fitness-card', id: 'fitness-quality' });
     parts.actions = h('div', { class: 'card fitness-card', id: 'fitness-actions' });
+    // 伏地挺身（docs/SPORTS_SCIENCE_SPEC.md A.5、B.7）：計數環、60 秒倒數、節奏條、節奏與時間的數據
+    parts.extras = S.test === 'pushup' ? h('div', { class: 'fitness-extras', id: 'fitness-extras' }) : null;
+    parts.science = S.test === 'pushup' ? h('div', { class: 'card fitness-card', id: 'fitness-science' }) : null;
     el.append(parts.head,
-      h('div', { class: 'card fitness-card' }, h('h2', { text: S.demo ? '回放（模擬資料，沒有影片）' : '影片回放' }), parts.playerHost, parts.timeline, parts.timing, parts.addBtn ? h('div', { class: 'actions' }, parts.addBtn) : null),
-      parts.list, parts.quality, parts.actions, notesCard());
+      h('div', { class: 'card fitness-card' }, h('h2', { text: S.demo ? '回放（模擬資料，沒有影片）' : '影片回放' }), parts.playerHost, parts.timeline, parts.timing, parts.addBtn ? h('div', { class: 'actions' }, parts.addBtn) : null, parts.extras),
+      parts.list, parts.science, parts.quality, parts.actions, notesCard());
     player = createPosePlayer(parts.playerHost, { videoUrl: S.raw.url || null, width: S.raw.width, height: S.raw.height, frames: S.frames, slow: S.raw.slow || 1, draw: overlay, label: '回放' });
-    unTime = player.onTime(() => markCurrent());
-    renderHead(); renderTimeline(); renderTiming(); renderList(); renderQuality(); renderActions();
+    if (parts.extras) extras = createPushupExtras(parts.extras, { view: S.view, frames: S.frames, fps: fps(), seek: (t) => player.seek(t) });
+    unTime = player.onTime(() => { markCurrent(); extras?.setTime(player.time); });
+    renderHead(); renderTimeline(); renderTiming(); renderList(); renderQuality(); renderActions(); renderScience();
+    extras?.setTime(player.time);
   }
 
   // ---------- 大數字 ----------
@@ -298,6 +304,12 @@ export function createResultView(ctx, deps) {
     if (S.view.edited) p.append(h('button', { type: 'button', class: 'btn small ghost', id: 'fitness-reset-edits', onclick: () => { S.edits = emptyEdits(); recompute(); } }, '回到自動判斷'));
   }
   function renderTimingOnly() { renderTiming(); renderTimeline(); }
+  function renderScience() {
+    if (!parts.science) return;
+    extras?.update(S.view);
+    extras?.setTime(player?.time ?? 0);
+    renderPushupScience(parts.science, { view: S.view, frames: S.frames, fps: fps() });
+  }
 
   // ---------- 資料品質 ----------
   function renderQuality() {
@@ -365,7 +377,7 @@ export function createResultView(ctx, deps) {
     return h('div', { class: 'card fitness-card plain fitness-notes' }, h('ul', { class: 'fine' }, lines.map(x => h('li', { text: x }))));
   }
 
-  function destroy() { try { unTime?.(); } catch { /* 忽略 */ } unTime = null; try { player?.destroy(); } catch { /* 忽略 */ } player = null; }
+  function destroy() { try { unTime?.(); } catch { /* 忽略 */ } unTime = null; try { extras?.destroy(); } catch { /* 忽略 */ } extras = null; try { player?.destroy(); } catch { /* 忽略 */ } player = null; }
   return {
     show, destroy, el,
     get state() { return S ? { test: S.test, headline: S.view.headline, conf: S.view.conf, edited: S.view.edited, reps: S.view.reps?.filter(r => !r.deleted).length ?? 0, timing: S.view.timing, saved: S.saved, view: S.view, demo: !!S.demo } : null; },

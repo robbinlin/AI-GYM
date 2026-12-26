@@ -33,3 +33,14 @@
 ## 3. `preload` 的運動也套用 manifest 的 `css`
 
 `shell.js` 的 `start()` 直接 `createSport()`，沒有經過 `ensureCss`，所以 `lift` manifest 的 `css: 'css/lift.css'` 不會被載入。現在由 `lift-main.js` 自己插入 `<link data-sport-css="lift">`。建議在 `start()` 的迴圈裡先 `ensureCss(m)`（不必等它載完）。
+
+## 4. `js/app/shared/estimate-view.js`：± 不是 1 個標準差時的說明（運科數據，docs/SPORTS_SCIENCE_SPEC.md B.1）
+
+`estEl` 的展開說明固定寫「± 是誤差傳遞算出來的 1 個標準差（約 x %）」。推估 1RM 的信心帶是 ±1.96σ（95 %），保留次數的百分比要相對於外推下數（RIR 常是 0），兩者現在都在 `js/app/lift-science-view.js` 裡用同樣的 `.est-` 類別自己排（`e1rmBandEl`、`rirEl`）。若平台願意，加一個選項就可以改用 `estEl`：
+
+```diff
+-    h('p', {}, `± 是誤差傳遞算出來的 1 個標準差（約 ${Math.round((e.rel || 0) * 100)} %）。`),
++    h('p', {}, o.errText ?? (Number.isFinite(e.rel) ? `± 是誤差傳遞算出來的 1 個標準差（約 ${Math.round(e.rel * 100)} %）。` : '± 是誤差傳遞算出來的 1 個標準差。')),
+```
+
+（`e.rel` 是 null 時現在會寫成「約 0 %」，這一行順便修掉。）不急：沒有這個改動，畫面也是對的。

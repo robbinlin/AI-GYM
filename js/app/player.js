@@ -153,17 +153,10 @@ export function createPlayer(root, { raw, res, videoUrl, onTime }) {
     if (show.score && scores && res.setScore) drawScore(cw, ch, rep);
   }
 
-  // 逐下評語：右上角是「完成幾下」的圓環和累計點數；每一下站直後，上方跳出這一下的評語約 1.6 秒
+  // 逐下評語：每一下站直後，上方跳出這一下的評語約 1.6 秒。
+  // 「完成幾下」的圓環和累計點數改由回放下方的計數環（平台的 ring.js，docs/SPORTS_SCIENCE_SPEC.md A.1）顯示，畫面上不再另畫一個。
   function drawScore(cw, ch, cur) {
-    const done = res.reps.filter(r => t >= r.tEnd).length, total = res.reps.length;
-    let pts = 0; for (let i = 0; i < done; i++) pts += scores[i]?.points || 0;
-    const R = 19, cx = cw - R - 10, cy = R + 10;
-    ctx.fillStyle = colors.panel; ctx.beginPath(); ctx.arc(cx, cy, R + 5, 0, Math.PI * 2); ctx.fill();
-    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
-    if (done) { ctx.strokeStyle = colors.bar; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(cx, cy, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * done / total); ctx.stroke(); ctx.lineCap = 'butt'; }
-    ctx.fillStyle = colors.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '700 12px "IBM Plex Mono", monospace'; ctx.fillText(`${done}/${total}`, cx, cy + 0.5);
-    label(cw - 8, cy + R + 20, `${pts} 點`, 'right');
+    const done = res.reps.filter(r => t >= r.tEnd).length;
     // 剛完成的那一下
     const last = done ? res.reps[done - 1] : null, sc = last ? scores[done - 1] : null;
     if (!last || !sc || sc.grade == null || t - last.tEnd > 1.6 || (cur && cur !== last)) return;   // 下一下開始下蹲就收起來

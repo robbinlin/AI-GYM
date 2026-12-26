@@ -39,3 +39,26 @@ export function fitLoadVelocity(points, v1rm) {
     v0: intercept, l0: -intercept / slope,
   };
 }
+
+/** v1RM 的不確定度預設值（m/s，暫定；docs/SPORTS_SCIENCE_SPEC.md B.1）。負荷–速度卡片的進階選項可以改。 */
+export const V1RM_SD_DEFAULT = 0.05;
+
+/**
+ * 推估 1RM 的信心帶（校正問題的 delta 法，docs/SPORTS_SCIENCE_SPEC.md B.1）：
+ *   σ² = (s²/b²)·(1/n + (e1RM − L̄)²/Sxx) + (σ_v1RM/b)²，s² 是直線的殘差變異數（自由度 n − 2）。
+ * 顯示 ±1.96σ。只有兩個重量時直線一定通過兩點、沒有殘差，回傳 { twoPoint: true }（介面寫「兩點推估，無法給誤差範圍」）。
+ * fit：fitLoadVelocity 的結果；回傳 null（沒有可用的直線）或 { e1rm, sd, half95, lo, hi, n, s, twoPoint }。
+ */
+export function e1rmBand(fit, sigmaV1rm = V1RM_SD_DEFAULT) {
+  if (!fit || fit.invalid || !Number.isFinite(fit.e1rm)) return null;
+  const n = fit.n, L = fit.loads, V = fit.vs, b = fit.slope, a = fit.intercept;
+  if (n < 3) return { twoPoint: true, e1rm: fit.e1rm, n };
+  const Lm = L.reduce((s, x) => s + x, 0) / n;
+  let sxx = 0, sse = 0;
+  for (let i = 0; i < n; i++) { sxx += (L[i] - Lm) ** 2; sse += (V[i] - (a + b * L[i])) ** 2; }
+  const s2 = sse / (n - 2);
+  const sv = Number.isFinite(sigmaV1rm) && sigmaV1rm >= 0 ? sigmaV1rm : V1RM_SD_DEFAULT;
+  const sd = Math.sqrt((s2 / (b * b)) * (1 / n + (fit.e1rm - Lm) ** 2 / sxx) + (sv / b) ** 2);
+  const half95 = 1.96 * sd;
+  return { twoPoint: false, e1rm: fit.e1rm, sd, half95, lo: fit.e1rm - half95, hi: fit.e1rm + half95, n, s: Math.sqrt(s2), sigmaV1rm: sv };
+}

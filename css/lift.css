@@ -41,3 +41,31 @@
 .lift-rep-table tbody tr { cursor: pointer; }
 .lift-rep-table .unit { color: var(--muted); font-weight: 400; font-size: 11px; }
 .lift-kv { margin-top: 10px; }
+
+/* 運科數據（docs/SPORTS_SCIENCE_SPEC.md A.1、B.1、B.2）：計數環、估計值卡、時間線、兩次對照 */
+.lift-ring-wrap { display: grid; justify-items: center; gap: 4px; margin-top: 12px; }
+.lift-ring-wrap[hidden] { display: none; }
+.lift-ring-note { margin: 0; text-align: center; max-width: 520px; }
+.lift-live-ring { display: flex; justify-content: center; margin: 10px 0 4px; }
+.lift-sci-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; margin-bottom: 12px; }
+.lift-sci-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; background: var(--panel-2); }
+.lift-sci-k { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+.lift-sci-v { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; font-size: 18px; min-width: 0; overflow-wrap: anywhere; }
+.lift-sci-v .est-na { font-size: 14px; }
+.lift-sci-n { margin-top: 4px; }
+.lift-sci-marks { font-size: 14px; font-family: var(--font-mono); }
+.lift-sci-table td .est { display: inline-flex; flex-wrap: wrap; gap: 2px 4px; align-items: baseline; }
+.lift-sci-table td .est-detail { white-space: normal; min-width: 180px; }
+.lift-sci-notes { margin: 10px 0 0; padding-left: 1.2em; }
+.lift-sci-notes li { margin-bottom: 4px; }
+.lift-sci-bm { max-width: 320px; margin: 8px 0; }
+.lift-sci-need { margin: 8px 0; }
+.lift-lvp-adv { margin: 8px 0 0; font-size: 13.5px; }
+.lift-lvp-adv summary { cursor: pointer; color: var(--cyan); min-height: 44px; display: flex; align-items: center; }
+.lift-lvp-adv .field { max-width: 360px; }
+.lift-lvp-band { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 6px 0 0; }
+.lift-e1rm-band { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; margin: 0; }
+.lift-lvq { margin: 4px 0 0; }
+.lift-hist-table td { font-size: 12.5px; }
+.lift-cmp-field { margin-bottom: 10px; flex-wrap: wrap; }
+.lift-cmp-pick { min-height: 44px; max-width: 100%; }

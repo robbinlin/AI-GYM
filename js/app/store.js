@@ -27,3 +27,8 @@ export function addHistory(entry) {
 export function removeHistory(id) {
   write(KEY_HISTORY, loadHistory().filter(e => e.id !== id));
 }
+
+// 運科數據的進階選項（docs/SPORTS_SCIENCE_SPEC.md B.8：v1RM 的不確定度）。和首頁表單分開存：表單一改就會整份重寫設定。
+const KEY_PREFS = 'motionlab.lift.prefs.v1';
+export const loadPrefs = () => { const p = read(KEY_PREFS, {}); return p && typeof p === 'object' ? p : {}; };
+export const savePrefs = (p) => write(KEY_PREFS, p);

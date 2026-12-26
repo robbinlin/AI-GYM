@@ -2,6 +2,8 @@
 import { computeJumpResults, jumpsToCsv, jumpSummaryText, CONF_WORD, NOTE_TEXT } from '../core/jump-session.js';
 import { footLowY } from '../core/jump.js';
 import { lineChart } from './charts.js';
+import { renderJumpScience } from './lift-science-view.js';
+import { jumpScienceCsv } from '../core/jump-science.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -158,8 +160,8 @@ function createJumpPlayer(root, { raw, videoUrl, getRes }) {
 }
 
 // ---------- 結果頁 ----------
-export function createJumpView({ raw, videoUrl = null, demo = false, getDownloads = () => null, recordingFile = null }) {
-  const st = { res: null, overrides: new Map(), timeFactor: 1, sel: null, chart: null };
+export function createJumpView({ raw, videoUrl = null, demo = false, getDownloads = () => null, recordingFile = null, bodyMassKg = () => null, onBodyMass = null }) {
+  const st = { res: null, overrides: new Map(), timeFactor: 1, sel: null, chart: null, sci: null };
   const player = createJumpPlayer($('#jp-player'), { raw, videoUrl, getRes: () => st.res });
 
   function compute() {
@@ -289,10 +291,23 @@ export function createJumpView({ raw, videoUrl = null, demo = false, getDownload
     if (res.jump.rejected.length) add('沒有列入', res.jump.rejected.map(r => ({ cut: '影片頭尾沒拍完整', occluded: '人被擋住或沒抓到', low: '離地太低', short: '滯空太短', long: '滯空太長', no_rise: '身體沒有上升' }[r.reason] || r.reason) + `@${fx(r.t, 1)}s`).join('、'));
   }
 
+  // 運科數據（docs/SPORTS_SCIENCE_SPEC.md B.2）：第一次用到時建立卡片，放在「每一跳的數據」後面
+  function renderScience(res) {
+    let card = $('#jp-card-science');
+    if (!card) {
+      card = h('div', { class: 'card lift-sci-card', id: 'jp-card-science' }, h('div', { class: 'card-head' }, h('h2', { text: '運科數據' }), h('span', { class: 'sub', text: '估計值，點「公式」看算法' })), h('div', { class: 'lift-sci-body' }));
+      $('#jp-card-table').after(card);
+    }
+    card.hidden = !res.ok || !res.jumps.length;
+    st.sci = null;
+    if (card.hidden) return;
+    st.sci = renderJumpScience(card.querySelector('.lift-sci-body'), { res, bodyMassKg: bodyMassKg(), onBodyMass: onBodyMass ? (kg) => { onBodyMass(kg); renderScience(st.res); renderExport(st.res); } : null });
+  }
+
   function renderExport(res) {
     $('#jp-card-export').hidden = !res.ok || !res.jumps.length;
     if (!res.ok) return;
-    const csv = jumpsToCsv(res), text = jumpSummaryText(res);
+    const csv = jumpsToCsv(res, { science: st.sci?.ok ? jumpScienceCsv(st.sci) : null }), text = jumpSummaryText(res);
     const csvBox = $('#jp-csv-text'), csvMsg = $('#jp-csv-msg'), sumBox = $('#jp-summary-text'), sumMsg = $('#jp-summary-msg');
     csvBox.value = csv; csvBox.hidden = true; csvMsg.hidden = true; sumBox.value = text; sumBox.hidden = true; sumMsg.hidden = true;
     $('#jp-btn-csv').onclick = async () => {
@@ -330,6 +345,7 @@ export function createJumpView({ raw, videoUrl = null, demo = false, getDownload
     renderChips(res);
     renderAdjust(res);
     renderTable(res);
+    renderScience(res);
     renderChart(res);
     renderInfo(res);
     renderExport(res);
@@ -343,6 +359,6 @@ export function createJumpView({ raw, videoUrl = null, demo = false, getDownload
     get res() { return st.res; },
     get state() { return st; },
     player,
-    dispose() { player.dispose(); $('#jp-chart').textContent = ''; },
+    dispose() { player.dispose(); $('#jp-chart').textContent = ''; const sc = $('#jp-card-science .lift-sci-body'); if (sc) sc.textContent = ''; },
   };
 }

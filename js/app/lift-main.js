@@ -3,11 +3,15 @@
 // 演算法與字串都沒有改；改的只有「平台的東西改從 ctx 拿」（畫面切換、首頁錯誤訊息、準備中畫面、下載、姿勢模型狀態）。
 import { computeResults, repsToCsv, summaryText } from '../core/session.js';
 import { makeDemoRaw, DEMO_HISTORY } from '../core/demo.js';
-import { fitLoadVelocity, V1RM_DEFAULT } from '../core/lvp.js';
+import { fitLoadVelocity, V1RM_DEFAULT, e1rmBand, V1RM_SD_DEFAULT } from '../core/lvp.js';
 import { wristCenter } from '../core/pose-metrics.js';
 import { lineChart, barChart, pathChart, scatterFit } from './charts.js';
 import { createPlayer } from './player.js';
-import { loadSettings, saveSettings, loadHistory, addHistory, removeHistory, isPersistent } from './store.js';
+import { loadSettings, saveSettings, loadHistory, addHistory, isPersistent, loadPrefs, savePrefs } from './store.js';
+import { createLiftHistory, makeRepClip, repValues } from './lift-history.js';
+import { createLiftRing, renderLiftScience, e1rmBandEl, lvQualityText } from './lift-science-view.js';
+import { renderLiftCompare } from './lift-compare.js';
+import { scienceCsv } from '../core/lift-science.js';
 import { modelStatus } from './model-store.js';
 import { getExercise, menuOptions, JUMP_ID } from '../core/exercises/index.js';
 
@@ -35,6 +39,8 @@ const { show, homeError, setStatus, setProgress, fmtEta, workCanvas } = ctx;
 const hostDownloadsOf = () => ctx.getDownloads();
 const state = { prep: null, abort: null, player: null, viewer: null, raw: null, res: null, circle: null, sampleIndex: 0, analyzeMod: null, charts: {}, demo: false, jumpView: null };
 const views = { result: $('#view-result') };
+// 個人歷史（A.1）：舊的負荷–速度紀錄照舊，新的一組另外存完整摘要與骨架片段（js/app/lift-history.js）
+const history = createLiftHistory();
 // 離開即時模式就關相機；離開錄影畫面就關錄影（重構前寫在 main.js 的 show() 裡）
 window.addEventListener('motionlab:view', (e) => { const name = e.detail; if (name !== 'live') liveView?.stop(); if (name !== 'jumprec') jumpRec?.close(); });
 
@@ -76,6 +82,10 @@ function readSettings() {
     heightM: Math.min(2.2, Math.max(1.2, num('heightCm', 170) / 100)),
     slow: num('slow', 1),
     model: f.get('model') || 'full',
+    // 運科數據（docs/SPORTS_SCIENCE_SPEC.md B.8）：體重選填、只存在這台裝置；目標下數選填；速度流失門檻預設 20 %
+    bodyMassKg: (() => { const v = num('bodyMassKg', NaN); return v >= 25 && v <= 250 ? v : null; })(),
+    targetReps: (() => { const v = Math.round(num('targetReps', NaN)); return v >= 1 && v <= 50 ? v : null; })(),
+    vlThresholdPct: Math.min(60, Math.max(5, num('vlThresholdPct', 20))),
     ...(f.get('exercise') === 'deadlift' && f.get('sumo') ? { sumo: true } : {}),
   };
 }
@@ -384,7 +394,7 @@ $('#btn-live').addEventListener('click', async () => {
       // 即時要快：有內建的快速模型就用它，否則用設定裡選的（或使用者自己載入的）
       const pick = async () => ((await modelStatus('lite')).builtin ? 'lite' : readSettings().model);
       let model = await pick();
-      liveView = createLiveView($('#view-live'), { model: () => model, onEnd: finishLive });
+      liveView = createLiveView($('#view-live'), { model: () => model, onEnd: finishLive, target: () => readSettings().targetReps });
     }
     state.demo = false;
     show('live');
@@ -406,7 +416,7 @@ async function showJump({ raw, videoUrl, demo, recordingFile = null }) {
   const { createJumpView } = await import('./jump-view.js');
   show('jump'); // 先顯示，回放區才量得到寬度
   state.jumpView?.dispose();
-  state.jumpView = createJumpView({ raw, videoUrl, demo, recordingFile, getDownloads: hostDownloadsOf });
+  state.jumpView = createJumpView({ raw, videoUrl, demo, recordingFile, getDownloads: hostDownloadsOf, bodyMassKg: () => readSettings().bodyMassKg, onBodyMass: setBodyMass });
 }
 
 // 開相機錄垂直跳：用相機給得出的最高幀率錄，錄完走和選影片一樣的分析
@@ -424,6 +434,14 @@ $('#btn-jump-rec').addEventListener('click', async () => {
   } catch (e) { console.error(e); show('home'); homeError('錄影畫面載入失敗，請重新整理頁面再試一次。'); }
 });
 
+/** 在結果頁填的體重：寫回首頁的設定欄（只存在這台裝置的瀏覽器裡）。 */
+function setBodyMass(kg) {
+  const el = form.elements.bodyMassKg;
+  if (!el) return;
+  el.value = kg ? String(kg) : '';
+  form.dispatchEvent(new Event('change'));
+}
+
 /** 清掉所有運動的狀態（等同重構前的 cleanup()：平台會呼叫每個已載入運動的 onLeave，包含下面的 leave()）。 */
 function cleanup() { ctx.resetAll(); }
 /** 重量訓練自己的部分（重構前 cleanup() 裡屬於重量訓練的幾行）。 */
@@ -432,6 +450,8 @@ function leave() {
   state.override = null; state.recording = null; state.recordingFile = null;
   state.player?.dispose(); state.player = null;
   state.viewer?.dispose(); state.viewer = null;
+  state.ring?.destroy(); state.ring = null;
+  state.compare?.destroy(); state.compare = null;
   if (state.prep && state.analyzeMod) state.analyzeMod.disposePrep(state.prep);
   state.prep = null; state.raw = null; state.res = null; state.abort = null;
   state.zoom = false; state.view = null;
@@ -499,6 +519,7 @@ function renderResults({ videoUrl, settings }) {
   $('#player-sub').textContent = res.hasBar ? (res.hasPose ? '槓片追蹤＋姿勢' : '只有槓片追蹤') : '只有姿勢（速度為估計值）';
   for (const k of ['skeleton', 'angles']) { const lab = $(`#player [data-toggle="${k}"]`)?.closest('label'); if (lab) lab.hidden = !res.hasPose; }
   state.player = createPlayer($('#player'), { raw, res, videoUrl, onTime: onTime });
+  renderRing(res, settings);
   const chips = $('#rep-chips'); chips.textContent = '';
   $('#rep-chips').hidden = olympic;
   res.reps.forEach((r) => {
@@ -506,16 +527,20 @@ function renderResults({ videoUrl, settings }) {
   });
 
   renderDiag(res);
-  renderVelocity(res);
+  renderVelocity(res, settings);
   renderPath(res);
   renderAngles(res);
   renderTable(res);
   renderLvp(res, settings);
   renderInfo(raw, res, settings);
   renderExtra(res, settings);
-  // CSV
-  const csv = repsToCsv(res, { loadKg: settings.loadKg || '' });
+  const sci = renderScience(raw, res, settings);
+  renderTimeline(res);
+  renderCompare(raw, res, settings);
+  // CSV（運科欄位接在最後；隱藏的項目不出現）
+  const csv = repsToCsv(res, { loadKg: settings.loadKg || '', science: sci?.ok ? scienceCsv(sci) : null });
   $('#csv-text').value = csv; $('#csv-text').hidden = true;
+  state.csv = csv;
   $('#btn-csv').onclick = async () => {
     const filename = `motionlab_${res.exercise}_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}.csv`;
     const showText = (msg) => { const t = $('#csv-text'); t.hidden = false; $('#csv-msg').textContent = msg; $('#csv-msg').hidden = false; };
@@ -523,11 +548,11 @@ function renderResults({ videoUrl, settings }) {
       const hostDownloads = hostDownloadsOf();
       if (hostDownloads) {
         // 嵌在 Claude 頁面裡時，檔案要交給平台存檔（使用者會看到確認）
-        await hostDownloads.save({ filename, data: '﻿' + csv });
+        await hostDownloads.save({ filename, data: '﻿' + state.csv });
         return;
       }
       if (window.claude?.use) { showText('這個檢視環境不能直接存檔，請複製下面的文字貼到試算表。'); return; }
-      const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
+      const blob = new Blob(['﻿' + state.csv], { type: 'text/csv;charset=utf-8' });
       const a = h('a', { href: URL.createObjectURL(blob), download: filename });
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -567,8 +592,93 @@ function renderResults({ videoUrl, settings }) {
   }
 }
 
+
+// ---------- 運科數據（docs/SPORTS_SCIENCE_SPEC.md A.1、B.1） ----------
+/** 結果頁的卡片：第一次用到時建立，插在 afterSel 後面。 */
+function sciCard(id, title, sub, afterSel) {
+  let card = $('#' + id);
+  if (!card) {
+    card = h('div', { class: 'card lift-sci-card', id }, h('div', { class: 'card-head' }, h('h2', { text: title }), h('span', { class: 'sub', text: sub })), h('div', { class: 'lift-sci-body' }));
+    $(afterSel).after(card);
+  }
+  return card;
+}
+/** 計數環（A.1）：放在回放下面，隨播放更新。 */
+function renderRing(res, settings) {
+  state.ring?.destroy(); state.ring = null;
+  let host = $('#lift-ring');
+  if (!host) { host = h('div', { id: 'lift-ring', class: 'lift-ring-wrap' }); $('#player').after(host); }
+  host.textContent = '';
+  host.hidden = res.kind === 'olympic' || !res.reps.length;
+  if (host.hidden) return;
+  state.ring = createLiftRing(host, { res, target: settings.targetReps });
+  const exm = getExercise(res.exercise);
+  host.append(h('p', { class: 'fine lift-ring-note', text: res.setScore
+    ? `環上是完成的下數${settings.targetReps ? `／目標 ${settings.targetReps} 下` : '（首頁可以填目標下數）'}；中間是剛完成那一下的評語與累計分數（門檻暫定）。`
+    : `環上是完成的下數${settings.targetReps ? `／目標 ${settings.targetReps} 下` : '（首頁可以填目標下數）'}與那一下的平均速度。${exm.release === 'numbers' || !exm.capabilities.repScore ? `${exm.name}只給數字，不給評語與分數。` : '這次沒有姿勢資料，不給評語。'}` }));
+  state.ring.setTime(state.player?.time ?? -Infinity);
+}
+function renderScience(raw, res, settings) {
+  const card = sciCard('card-science', '運科數據', '估計值，點「公式」看算法', '#card-table');
+  card.hidden = res.kind === 'olympic' || !res.reps.length;
+  if (card.hidden) return null;
+  const body = card.querySelector('.lift-sci-body');
+  const prefs = loadPrefs();
+  const draw = (loadKg) => renderLiftScience(body, { res, raw, settings: { ...settings, loadKg: loadKg ?? settings.loadKg, v1rmSd: prefs.v1rmSd }, onBodyMass: (kg) => { setBodyMass(kg); settings.bodyMassKg = kg; state.sci = draw(state.sciLoad); refreshCsv(); } });
+  state.sciLoad = settings.loadKg;
+  state.redrawScience = (loadKg) => { state.sciLoad = loadKg; state.sci = draw(loadKg); refreshCsv(); };
+  state.sci = draw(settings.loadKg);
+  return state.sci;
+}
+/** 運科數字改了（補填重量或體重）：CSV 文字跟著更新。 */
+function refreshCsv() {
+  const res = state.res; if (!res) return;
+  const csv = repsToCsv(res, { loadKg: state.sciLoad || '', science: state.sci?.ok ? scienceCsv(state.sci) : null });
+  $('#csv-text').value = csv;
+  state.csv = csv;
+}
+/** 個人歷史的時間線（A.1）：同一個動作存過的每一組，依日期排。只存數字（與最近 20 組的骨架），不存影片。 */
+function renderTimeline(res) {
+  const card = sciCard('card-lift-history', '這個動作的紀錄', '時間線', '#card-lvp');
+  card.hidden = res.kind === 'olympic' || !getExercise(res.exercise).capabilities.lvp;
+  if (card.hidden) return;
+  const body = card.querySelector('.lift-sci-body');
+  const draw = () => {
+    body.textContent = '';
+    const list = state.demo ? [] : history.list(res.exercise);
+    if (state.demo) { body.append(h('p', { class: 'fine', text: '示範模式不讀也不存紀錄。' })); return; }
+    if (!list.length) { body.append(h('p', { class: 'fine', text: '還沒有紀錄。在「負荷–速度曲線」填重量後按「存下這一組」，這裡就會依日期列出每一組的重量、最快速度、速度流失、推估 1RM 與功率。' })); return; }
+    const rows = list.map(e => {
+      const r = e.rich ? history.get(e.id) : null;
+      const s = r?.sci || {};
+      return h('tr', { 'data-id': e.id },
+        h('td', { text: new Date(e.ts).toLocaleDateString('zh-TW') }), h('td', { text: `${e.loadKg}` }), h('td', { text: fx(e.bestMv) }), h('td', { text: Number.isFinite(e.lossPct) ? fx(e.lossPct, 0) : '–' }), h('td', { text: String(e.reps ?? '–') }),
+        h('td', { text: Number.isFinite(s.e1rm) ? `${fx(s.e1rm, 0)}${Number.isFinite(s.e1rmHalf95) ? ` ± ${fx(s.e1rmHalf95, 0)}` : ''}` : '–' }),
+        h('td', { text: Number.isFinite(s.pMean) ? `${fx(s.pMean, 0)}${Number.isFinite(s.pMeanErr) ? ` ± ${fx(s.pMeanErr, 0)}` : ''}` : '–' }));
+    });
+    body.append(h('div', { class: 'table-wrap' }, h('table', { class: 'lift-rep-table lift-hist-table' },
+      h('thead', {}, h('tr', {}, ['日期', '重量 kg', '最快 m/s', '流失 %', '下數', '推估 1RM kg（估計）', '平均功率 W（估計）'].map(c => h('th', { scope: 'col', text: c })))), h('tbody', {}, rows))));
+    body.append(h('p', { class: 'fine', text: '推估 1RM 與功率是存檔當時的估計值（± 是當時算出的範圍）；舊版存的紀錄只有重量、速度與流失。紀錄只存在這台裝置的瀏覽器裡，刪除請到「負荷–速度曲線」的列表。' }));
+  };
+  draw(); state.charts.redrawTimeline = draw;
+}
+/** 兩次訓練並排對照（A.1）：同一動作、同一重量、存了骨架的上一組。 */
+function renderCompare(raw, res, settings) {
+  state.compare?.destroy(); state.compare = null;
+  const card = sciCard('card-lift-compare', '和之前同一重量的一組並排', '停在同一個動作階段', '#card-lift-history');
+  const body = card.querySelector('.lift-sci-body');
+  state.redrawCompare = (loadKg) => {
+    state.compare?.destroy(); state.compare = null;
+    card.hidden = res.kind === 'olympic' || !res.reps.length || state.demo;   // 示範資料不讀紀錄
+    if (card.hidden) { body.textContent = ''; return; }
+    state.compare = renderLiftCompare(body, { res, raw, loadKg, history });
+  };
+  state.redrawCompare(settings.loadKg);
+}
+
 let lastRep = -1;
 function onTime(t) {
+  state.ring?.setTime(t);
   state.charts.vel?.setCursor(t);
   state.oly?.setTime(t);
   state.charts.angles?.setCursor(t);
@@ -615,16 +725,19 @@ function renderDiag(res) {
   if (res.reps.length < 2 && exm.capabilities.poseDiag) box.append(h('p', { class: 'fine', text: '這段影片只有 1 下。同一個問題至少出現 2 下才會列為主要問題，建議拍完整的一組。' }));
 }
 
-function renderVelocity(res) {
+function renderVelocity(res, settings = {}) {
   const sum = res.summary;
+  // 速度流失條（A.1）：比最快的一下慢超過使用者設定的門檻（預設 20 %，和以前的「最快的 80 %」相同）那一格換顏色
+  const thr = Number(settings.vlThresholdPct) > 0 ? Number(settings.vlThresholdPct) : 20;
+  const over = (i) => sum.pctOfBest[i] < 100 - thr;
   const card = $('#card-velocity');
   card.hidden = !res.reps.length || res.kind === 'olympic';
   if (!res.reps.length) return;
   const draw = () => {
     barChart($('#chart-reps'), {
       height: 190, yLabel: '平均速度（m/s）', unit: 'm/s', color: css('--s2'),
-      items: res.reps.map((r, i) => ({ label: String(r.index), tipTitle: `第 ${r.index} 下`, value: r.mv, tone: sum.pctOfBest[i] < 80 ? 'warn' : undefined, note: `最快的 ${fx(sum.pctOfBest[i], 0)}% · 峰值 ${fx(r.pv)} m/s` })),
-      refLines: res.reps.length >= 2 ? [{ value: sum.best * 0.8, label: '最快的 80%' }] : [],
+      items: res.reps.map((r, i) => ({ label: String(r.index), tipTitle: `第 ${r.index} 下`, value: r.mv, tone: over(i) ? 'warn' : undefined, note: `最快的 ${fx(sum.pctOfBest[i], 0)}% · 峰值 ${fx(r.pv)} m/s${over(i) ? ' · 已達設定的流失門檻' : ''}` })),
+      refLines: res.reps.length >= 2 ? [{ value: sum.best * (1 - thr / 100), label: `流失門檻 ${fx(thr, 0)}%` }] : [],
       onPick: (i) => state.player?.seek(res.reps[i].ecc ? res.reps[i].ecc.tStart : res.reps[i].tStart, true),
     });
     state.charts.vel = lineChart($('#chart-vel'), {
@@ -635,9 +748,9 @@ function renderVelocity(res) {
     });
   };
   draw(); state.charts.redrawVel = draw;
-  const slow = res.reps.filter((r, i) => sum.pctOfBest[i] < 80).length;
+  const slow = res.reps.filter((r, i) => over(i)).length;
   $('#reps-note').textContent = res.reps.length >= 2
-    ? (slow ? `黃色的 ${slow} 下低於最快一下的 80%。以力量或爆發力為目標時，通常在這之前就停組。` : '每一下都維持在最快一下的 80% 以上。') + ' 點長條可以跳到那一下。'
+    ? (slow ? `黃色的 ${slow} 下已達設定的流失門檻（比最快的一下慢 ${fx(thr, 0)}% 以上）。` : `每一下都在設定的流失門檻以內（比最快的一下慢不到 ${fx(thr, 0)}%）。`) + ' 門檻可以在首頁的設定改。點長條可以跳到那一下。'
     : '';
 }
 
@@ -711,6 +824,7 @@ function renderLvp(res, settings) {
   const ex = res.exercise;
   let load = settings.loadKg || 0;
   let v1rm = getExercise(ex).v1rm ?? V1RM_DEFAULT[ex] ?? 0.3;
+  let v1rmSd = Number(loadPrefs().v1rmSd) > 0 ? Number(loadPrefs().v1rmSd) : V1RM_SD_DEFAULT;
   const draw = () => {
     body.textContent = '';
     const hist = (state.demo ? DEMO_HISTORY : loadHistory()).filter(e => e.exercise === ex);
@@ -720,19 +834,36 @@ function renderLvp(res, settings) {
     const fit = fitLoadVelocity(all.map(p => ({ load: p.x, v: p.y })), v1rm);
     const loadIn = h('input', { type: 'number', inputmode: 'decimal', min: '0', max: '500', step: '0.5', value: load || '', placeholder: 'kg' });
     const vIn = h('input', { type: 'number', inputmode: 'decimal', min: '0.05', max: '1', step: '0.01', value: v1rm });
-    loadIn.addEventListener('change', () => { load = parseFloat(loadIn.value) || 0; draw(); });
+    loadIn.addEventListener('change', () => { load = parseFloat(loadIn.value) || 0; draw(); state.redrawScience?.(load); state.redrawCompare?.(load); });
     vIn.addEventListener('change', () => { const v = parseFloat(vIn.value); if (v > 0) { v1rm = v; draw(); } });
+    const sdIn = h('input', { type: 'number', inputmode: 'decimal', min: '0', max: '0.3', step: '0.01', value: v1rmSd, id: 'lvp-v1rm-sd' });
+    sdIn.addEventListener('change', () => { const v = parseFloat(sdIn.value); if (v >= 0 && v <= 0.3) { v1rmSd = v; savePrefs({ ...loadPrefs(), v1rmSd: v }); draw(); } });
     const saveBtn = h('button', { type: 'button', class: 'btn small', text: '存下這一組', disabled: !(load > 0) || state.demo });
-    saveBtn.addEventListener('click', () => { addHistory({ exercise: ex, loadKg: load, bestMv: +res.summary.best.toFixed(3), reps: res.summary.count, lossPct: +res.summary.lossFromBestPct.toFixed(1) }); load = 0; draw(); });
+    saveBtn.addEventListener('click', () => {
+      // 舊格式照寫（曲線用）；完整摘要與最快那一下的骨架另存（時間線與兩次對照用）
+      const band = fit && !fit.invalid ? e1rmBand(fit, v1rmSd) : null;
+      const bestPm = state.sci?.ok ? state.sci.set.best?.pMean : null;
+      const bestRep = res.reps[(res.summary.bestRep ?? 1) - 1];
+      history.save({
+        exercise: ex, loadKg: load, bestMv: +res.summary.best.toFixed(3), reps: res.summary.count, lossPct: +res.summary.lossFromBestPct.toFixed(1),
+        repVals: repValues(res), view: res.view ? { yawDeg: res.view.yawDeg, side: res.view.side } : null,
+        sci: { e1rm: band && !band.twoPoint ? +band.e1rm.toFixed(1) : (fit && !fit.invalid ? +fit.e1rm.toFixed(1) : null), e1rmHalf95: band && !band.twoPoint ? +band.half95.toFixed(1) : null, pMean: bestPm?.show && state.sciLoad === load ? Math.round(bestPm.value) : null, pMeanErr: bestPm?.show && state.sciLoad === load ? Math.round(bestPm.err) : null },
+        clip: res.hasPose ? makeRepClip(state.raw, res, bestRep) : null,
+      });
+      load = 0; draw(); state.charts.redrawTimeline?.(); state.redrawCompare?.(settings.loadKg);
+    });
     body.append(h('div', { class: 'lvp-form' },
       h('label', { class: 'field' }, h('span', { text: '這組重量（kg）' }), loadIn),
       h('label', { class: 'field' }, h('span', { text: '1RM 時的速度（m/s）' }), vIn),
-      saveBtn));
+      saveBtn),
+      h('details', { class: 'lift-lvp-adv' }, h('summary', { text: '進階：1RM 速度的不確定度' }),
+        h('label', { class: 'field' }, h('span', { text: '1RM 時的速度的不確定度（m/s，暫定 0.05）' }), sdIn, h('small', { text: '推估 1RM 的信心帶會把它算進去。個人的 1RM 速度和預設值差多少，這裡就填多少。只存在這台裝置。' }))));
     if (fit && !fit.invalid) {
       const q = { good: ['good', '資料足夠'], ok: ['warn', '資料偏少'], low: ['warn', '資料太少，僅供參考'] }[fit.quality];
       body.append(h('div', { class: 'lvp-result' },
         h('div', {}, h('div', { class: 'k fine', text: '推估 1RM' }), h('div', { class: 'big' }, fx(fit.e1rm, 0), h('small', { text: 'kg' }))),
         h('div', { class: 'fine' }, h('span', { class: 'flag ' + q[0], text: `${q[1]}：${fit.n} 個重量，R² = ${fx(fit.r2, 2)}` }))));
+      body.append(h('div', { class: 'lift-lvp-band' }, h('span', { class: 'fine', text: '95 % 信心帶：' }), e1rmBandEl(e1rmBand(fit, v1rmSd), { exercise: ex })), h('p', { class: 'fine lift-lvq', text: lvQualityText(fit) }));
       const chart = h('div', {});
       body.append(chart);
       scatterFit(chart, { height: 230, points: all, fit: { a: fit.intercept, b: fit.slope }, xLabel: '重量（kg）', yLabel: '平均速度（m/s）', hline: { y: v1rm, label: `1RM 速度 ${v1rm}` }, vline: { x: fit.e1rm, label: `≈ ${fx(fit.e1rm, 0)} kg` }, xMax: fit.e1rm });
@@ -745,7 +876,7 @@ function renderLvp(res, settings) {
     if (hist.length) {
       body.append(h('ul', { class: 'history' }, hist.slice().sort((a, b) => a.loadKg - b.loadKg).map(e => h('li', {},
         h('span', { text: `${e.loadKg} kg · ${fx(e.bestMv)} m/s · ${e.reps} 下${e.demo ? '（示範）' : ' · ' + new Date(e.ts).toLocaleDateString('zh-TW')}` }),
-        e.demo ? null : h('button', { type: 'button', class: 'del', 'aria-label': `刪除 ${e.loadKg} kg 的紀錄`, text: '刪除', onclick: () => { removeHistory(e.id); draw(); } })))));
+        e.demo ? null : h('button', { type: 'button', class: 'del', 'aria-label': `刪除 ${e.loadKg} kg 的紀錄`, text: '刪除', onclick: () => { history.remove(e.id); draw(); state.charts.redrawTimeline?.(); state.redrawCompare?.(settings.loadKg); } })))));
     }
     if (state.demo) body.append(h('p', { class: 'fine', text: '示範模式不會儲存紀錄；圖上的「先前紀錄」也是模擬的。' }));
     else if (!isPersistent()) body.append(h('p', { class: 'fine', text: '這個瀏覽器環境不允許儲存資料，紀錄在重新整理後會消失。' }));
@@ -794,7 +925,7 @@ function renderInfo(raw, res, settings) {
 }
 
 let rz = 0;
-window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!state.res || views.result.hidden) return; for (const k of ['redrawVel', 'redrawPath', 'redrawAngles', 'redrawLvp', 'redrawOly']) state.charts[k]?.(); onTime(state.player?.time ?? 0); }, 200); });
+window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!state.res || views.result.hidden) return; for (const k of ['redrawVel', 'redrawPath', 'redrawAngles', 'redrawLvp', 'redrawOly', 'redrawTimeline']) state.charts[k]?.(); onTime(state.player?.time ?? 0); }, 200); });
 
 applyExercise();
 
