@@ -46,6 +46,18 @@ export function createPushupExtras(host, ctx) {
   };
 }
 
+/** 疲勞指數：數值本身是百分比，± 是百分點（不能用相對誤差說「約 x %」）。 */
+function fatigueEl(e) {
+  return h('span', { class: 'est est-estimate', 'data-level': 'estimate' },
+    h('span', { class: 'est-v', text: fmtNum(e.value, 0) }), h('span', { class: 'est-pm', text: `± ${fmtNum(e.err, 0)}` }), h('span', { class: 'est-unit', text: '%' }), h('span', { class: 'est-tag', text: '估計' }),
+    h('details', { class: 'est-detail' }, h('summary', { 'aria-label': '疲勞指數的公式與限制' }, '公式'),
+      h('p', { class: 'est-formula', text: `公式：${e.formula}` }),
+      h('p', { text: `輸入：最前 3 下平均 ${fmtNum(e.inputs.first.value, 2)} 秒、最後 3 下平均 ${fmtNum(e.inputs.last.value, 2)} 秒；每一下起訖的時間誤差各 ±1 格（${fmtNum(e.inputs.frame.value, 3)} 秒）` }),
+      h('p', { text: `± 是誤差傳遞算出來的 1 個標準差，約 ${fmtNum(e.err, 0)} 個百分點；超過 10 個百分點就不顯示。` }),
+      h('p', { class: 'est-note', text: e.note }),
+      h('p', { class: 'est-refs', text: `依據：${e.refs.join('；')}` })));
+}
+
 /** 運科數據卡（B.7）。回傳 pushupScience 的結果。 */
 export function renderPushupScience(card, { view, frames, fps }) {
   card.textContent = '';
@@ -56,7 +68,7 @@ export function renderPushupScience(card, { view, frames, fps }) {
   const row = (k, v, note) => rows.push(h('div', { class: 'fitness-sci-item' }, h('div', { class: 'fitness-sci-k', text: k }), h('div', { class: 'fitness-sci-v' }, v), note ? h('div', { class: 'fine', text: note }) : null));
   row('節奏', ev(sci.cadence, '下／分', 1, '節奏'), `嘗試次數 ÷ 第一次下降到最後一次推起的時間；信心跟著嘗試次數（${({ high: '高', medium: '中', low: '低' })[sci.conf] || '—'}）。`);
   if (sci.bins.length) row('每 15 秒一段', h('span', { class: 'fitness-sci-bins', text: sci.bins.map((b, i) => `${i * 15}–${Math.round(b.to)} 秒：${b.count} 下${b.perMin != null ? `（${fx(b.perMin, 0)} 下／分${b.partial ? '，不滿 15 秒' : ''}）` : ''}`).join('；') }));
-  row('疲勞指數', sci.fatigue.show ? ev(sci.fatigue, '%', 0, '疲勞指數') : h('span', { class: 'est est-na', text: sci.fatigue.reason }), '（最後 3 下的平均時間 − 最前 3 下）÷ 最前 3 下；正值＝後面花的時間比較長。暫定的描述量，不是體能評分。');
+  row('疲勞指數', sci.fatigue.show ? fatigueEl(sci.fatigue) : h('span', { class: 'est est-na', text: sci.fatigue.reason }), '（最後 3 下的平均時間 − 最前 3 下）÷ 最前 3 下；正值＝後面花的時間比較長。暫定的描述量，不是體能評分。');
   if (sci.halfRatio) row('後半段節奏 ÷ 前半段', sci.halfRatio.show ? ev(sci.halfRatio, '', 2, '後半段節奏比') : h('span', { class: 'est est-na', text: sci.halfRatio.reason }), '小於 1＝後半段做得比較慢。');
   row('最長停頓', ev(sci.pause, '秒', 1, '最長停頓'), sci.pauseAfter ? `第 ${sci.pauseAfter} 下之後，停在撐直位置的時間（±2 格）。` : '');
   if (sci.rom.level !== 'hidden') row('手肘角度範圍（中位數）', ev(sci.rom, '°', 0, '手肘角度範圍'), '每一下最高與最低手肘角的差。');

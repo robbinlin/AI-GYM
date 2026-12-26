@@ -92,7 +92,7 @@ export function tQuantile(p, df) {
  *   σ² = (s²/b²)·(1/n + (e1RM − L̄)²/Sxx) + (σ_v1RM/b)²，s² 是直線的殘差變異數（自由度 n − 2）。
  * 95 % 信心帶 = ±t·σ。殘差那一項是由 n − 2 個自由度估出來的，所以用 Student t 的分位數，自由度用 Welch–Satterthwaite 合併
  * （σ_v1RM 當成已知）：ν = σ⁴ ÷（殘差項² ÷ (n − 2)）。σ_v1RM 很大時 t → 1.96；殘差主導、只有三個重量時 t 可到 12.7（審查第 1 輪：用 1.96 時實際只涵蓋 70–90 %）。
- * 殘差的標準差不小於 LV_RESID_FLOOR（小於它時用下限，這一項當成已知、自由度無限大）。重量跨距不到 LV_MIN_SPAN 時 narrow = true（介面不顯示信心帶）。
+ * 殘差的標準差不小於 LV_RESID_FLOOR（小於它時用下限）；自由度一律用 n − 2 的 Welch–Satterthwaite。重量跨距不到 LV_MIN_SPAN 時 narrow = true（介面不顯示信心帶）。
  * 涵蓋率（1000–4000 組合成資料，各種情境）寫在 docs/lifts/TEST_REPORT.md D.5。
  * 只有兩個重量時直線一定通過兩點、沒有殘差，回傳 { twoPoint: true }（介面寫「兩點推估，無法給誤差範圍」）。
  * fit：fitLoadVelocity 的結果；回傳 null（沒有可用的直線）或 { e1rm, sd, half95, lo, hi, n, s, df, t, twoPoint }。
@@ -110,7 +110,8 @@ export function e1rmBand(fit, sigmaV1rm = V1RM_SD_DEFAULT) {
   const sv = Number.isFinite(sigmaV1rm) && sigmaV1rm >= 0 ? sigmaV1rm : V1RM_SD_DEFAULT;
   const A = (s2 / (b * b)) * (1 / n + (fit.e1rm - Lm) ** 2 / sxx), B = (sv / b) ** 2;
   const sd = Math.sqrt(A + B);
-  const df = floored || !(A > 0) ? Infinity : (A + B) ** 2 / (A * A / (n - 2));
+  // 用了下限時自由度照樣是 n − 2（第 2 輪審查：殘差剛好估得小的那幾組才會顯示，當成已知會讓顯示的帶子太窄）
+  const df = !(A > 0) ? Infinity : (A + B) ** 2 / (A * A / (n - 2));
   const t = tQuantile(0.975, df);
   const half95 = t * sd;
   return { twoPoint: false, e1rm: fit.e1rm, sd, half95, lo: fit.e1rm - half95, hi: fit.e1rm + half95, n, s: Math.sqrt(s2raw), sUsed: Math.sqrt(s2), floored, sigmaV1rm: sv, df, t, narrow: !(fit.span >= LV_MIN_SPAN) };

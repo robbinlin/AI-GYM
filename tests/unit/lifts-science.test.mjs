@@ -240,14 +240,21 @@ const checks = [
     for (const [d, q] of [[1, 12.706], [2, 4.303], [4, 2.776], [10, 2.228], [1e9, 1.960]]) assert.ok(Math.abs(lvp.tQuantile(0.975, d) - q) < 0.001, `t(${d})`);
     // 殘差比下限小：用 0.03、自由度無限大（t = 1.96）
     const tight = lvp.e1rmBand(lvp.fitLoadVelocity([{ load: 40, v: 1.0 }, { load: 70, v: 0.805 }, { load: 100, v: 0.61 }], 0.3), 0.05);
-    assert.equal(tight.floored, true); assert.ok(Math.abs(tight.t - 1.96) < 1e-3);
+    assert.equal(tight.floored, true); assert.ok(Math.abs(tight.sUsed - 0.03) < 1e-12);
+    {
+      // 用了下限，自由度照樣是 n − 2 的 Welch–Satterthwaite（不是無限大）
+      const f = lvp.fitLoadVelocity([{ load: 40, v: 1.0 }, { load: 70, v: 0.805 }, { load: 100, v: 0.61 }], 0.3);
+      const Lm = 70, sxx = 1800, A = 0.03 ** 2 / f.slope ** 2 * (1 / 3 + (f.e1rm - Lm) ** 2 / sxx), B = (0.05 / f.slope) ** 2;
+      assert.ok(Math.abs(tight.df - (A + B) ** 2 / (A * A)) < 1e-9);
+      assert.ok(tight.t > 1.97);
+    }
     // 重量跨距不到推估 1RM 的 30 %：narrow
     assert.equal(lvp.e1rmBand(lvp.fitLoadVelocity([{ load: 60, v: 0.86 }, { load: 70, v: 0.80 }, { load: 80, v: 0.73 }], 0.3), 0.05).narrow, true);
   }],
-  ['1RM 信心帶的涵蓋率：已知直線＋已知殘差＋個人 v1RM 的差異，每種 1000 組資料，涵蓋真值 90–98 %（三種情境；殘差主導只測 4、6 個重量，3 個重量的結果寫在報告）', ({ lvp }) => {
+  ['1RM 信心帶的涵蓋率：已知直線＋已知殘差＋個人 v1RM 的差異，每種 1000 組資料，涵蓋真值 ≥ 90 %（規格的上限 98 % 在 3 個重量與 σ_v = 0 時超過：殘差有下限、自由度照 n − 2，帶子偏寬，寫在報告）', ({ lvp }) => {
     const cases = [];
     for (const loads of [[40, 70, 100], [40, 60, 80, 100], [40, 55, 70, 85, 100, 115]]) { cases.push([loads, 0.03, 0.05]); cases.push([loads, 0.03, 0]); }
-    cases.push([[40, 60, 80, 100], 0.06, 0.02], [[40, 55, 70, 85, 100, 115], 0.06, 0.02]);
+    cases.push([[40, 70, 100], 0.06, 0.02], [[40, 60, 80, 100], 0.06, 0.02], [[40, 55, 70, 85, 100, 115], 0.06, 0.02]);
     for (const [loads, s, sv] of cases) {
       const r = rng(77 + loads.length);
       let cover = 0, N = 0;
@@ -263,8 +270,34 @@ const checks = [
       }
       const c = cover / N;
       assert.ok(N >= 990, `有效的資料組 ${N}`);
-      assert.ok(c >= 0.90 && c <= 0.98, `${loads.length} 個重量、殘差 ${s}、σ_v1RM ${sv}：涵蓋率 ${(c * 100).toFixed(1)} %`);
+      assert.ok(c >= 0.90, `${loads.length} 個重量、殘差 ${s}、σ_v1RM ${sv}：涵蓋率 ${(c * 100).toFixed(1)} %`);
+      if (loads.length >= 6 && sv > 0) assert.ok(c <= 0.98, `6 個重量：涵蓋率 ${(c * 100).toFixed(1)} % 不應該超過 98 %`);
     }
+  }],
+  ['1RM 信心帶：畫面上會顯示的那幾組（跨距 ≥ 30 %、帶子 ≤ 30 %）涵蓋率也 ≥ 85 %（3／4／6 個重量 × 三種情境，每種 2000 組）', ({ lvp }) => {
+    for (const loads of [[40, 70, 100], [40, 60, 80, 100], [40, 55, 70, 85, 100, 115]]) for (const [s, sv] of [[0.03, 0.05], [0.045, 0.03], [0.06, 0.02]]) {
+      const r = rng(500 + loads.length);
+      let shown = 0, cover = 0;
+      for (let k = 0; k < 2000; k++) {
+        const a = 1.25, b = -0.0065, truth = (0.30 + sv * gauss(r) - a) / b;
+        const fit = lvp.fitLoadVelocity(loads.map(L => ({ load: L, v: a + b * L + s * gauss(r) })), 0.30);
+        if (!fit || fit.invalid) continue;
+        const band = lvp.e1rmBand(fit, sv);
+        if (band.narrow || !(band.half95 / band.e1rm <= 0.3)) continue;
+        shown++; if (truth >= band.lo && truth <= band.hi) cover++;
+      }
+      if (shown < 40) continue;   // 幾乎不顯示的情境，比例太少、不判定
+      assert.ok(cover / shown >= 0.85, `${loads.length} 個重量、殘差 ${s}、σ_v ${sv}：顯示 ${shown} 組，涵蓋 ${(cover / shown * 100).toFixed(1)} %`);
+    }
+  }],
+  ['liftScience 用使用者改過的 1RM 速度與它的不確定度（保留次數跟著變）', ({ lift }) => {
+    const mk = (vs) => vs.map((mv, i) => ({ index: i + 1, mv }));
+    const reps = mk([0.80, 0.76, 0.72, 0.68, 0.64, 0.60]).map(r => ({ ...r, iStart: 0, iEnd: 2, duration: 0.8, ecc: null }));
+    const res = { ok: true, kind: 'rep', exercise: 'squat', reps, summary: { bestRep: 1, lossFromBestPct: 25, pctOfBest: reps.map(r => r.mv / 0.8 * 100) }, kin: { vy: [0.5, 0.6, 0.5], ay: [0, 0, 0], dt: 1 / 60, fps: 60, win: 15, t: [0, 1 / 60, 2 / 60] }, scaleSource: 'height', hasBar: false, quality: { fps: 60 }, module: { v1rm: 0.30 } };
+    const a = lift.liftScience(res, null, {}).set.rir, b = lift.liftScience(res, null, { v1rm: 0.40, v1rmSd: 0.02 }).set.rir;
+    assert.ok(Math.abs(a.nFail - 13.5) < 1e-9 && Math.abs(b.nFail - 11) < 1e-9, '1RM 速度 0.40：外推到第 11 下');
+    assert.ok(Math.abs(a.sd - 0.05 / 0.04) < 1e-6 && Math.abs(b.sd - 0.02 / 0.04) < 1e-6, '不確定度 0.02：± 跟著變小');
+    assert.ok(lift.liftScience(res, null, { v1rmSd: 0 }).set.rir.sd < 1e-9, '不確定度 0 也接受（殘差是 0 時 ± 是 0）');
   }],
   ['CSV：沒有要求運科欄位時和以前逐位相同；要求時多出平均功率等欄；體重欄只在有用到體重（深蹲的系統功率）時才有', ({ lift }) => {
     const raw = synthBarRaw('squat', 60);
@@ -372,6 +405,9 @@ const MUTANTS = [
   ['lvp.js', '1RM 信心帶沒有乘 t', [['const half95 = t * sd;', 'const half95 = sd;']]],
   ['lvp.js', '1RM 信心帶用 1.96（不用 t）', [['const t = tQuantile(0.975, df);', 'const t = 1.96;']]],
   ['lvp.js', '殘差沒有下限', [['const floored = s2raw < LV_RESID_FLOOR ** 2;', 'const floored = false;']]],
+  ['lift-science.js', '不用使用者改過的 1RM 速度', [['const v1rm = Number(input.v1rm) > 0 ? Number(input.v1rm) : res.module?.v1rm;', 'const v1rm = res.module?.v1rm;']]],
+  ['lift-science.js', '不用使用者改過的不確定度', [["const v1rmSd = Number(input.v1rmSd) >= 0 && input.v1rmSd !== '' && input.v1rmSd != null ? Number(input.v1rmSd) : P.v1rmSd;", 'const v1rmSd = P.v1rmSd;']]],
+  ['lvp.js', '用了下限時自由度當成無限大', [['const df = !(A > 0) ? Infinity', 'const df = floored || !(A > 0) ? Infinity']]],
   ['lvp.js', '跨距不檢查', [['narrow: !(fit.span >= LV_MIN_SPAN)', 'narrow: false']]],
   ['lift-science.js', '停頓偵測的門檻改成 0.5 秒', [['holdInnerSec: 0.08,', 'holdInnerSec: 0.5,']]],
   ['lift-science.js', '停頓偵測把頭尾的收尾也算進去', [['  let a = rep.iStart; while (a <= rep.iEnd && k.vy[a] < P.holdVThr) a++;\n  let b = rep.iEnd; while (b >= a && k.vy[b] < P.holdVThr) b--;\n', '  const a = rep.iStart, b = rep.iEnd;\n']]],

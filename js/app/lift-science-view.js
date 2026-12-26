@@ -90,9 +90,9 @@ export function renderLiftScience(host, { res, raw, settings, onBodyMass }) {
   });
   host.append(h('div', { class: 'table-wrap' }, h('table', { class: 'lift-rep-table lift-sci-table' }, h('thead', {}, h('tr', {}, head.map(c => h('th', { scope: 'col', text: c })))), h('tbody', {}, rows))));
   const notes = [];
-  if (sci.holdReps.length) notes.push(`第 ${sci.holdReps.join('、')} 下：向心期中間有一段速度幾乎是 0（超過 0.08 秒），逐下切分可能把停留算進了這一下，平均速度與平均功率可能偏低；這幾下的功率不給數字，速度流失與保留次數也跟著受影響。`);
+  if (sci.holdReps.length) notes.push(`第 ${sci.holdReps.join('、')} 下：向心期中間有一段速度幾乎是 0（超過 0.08 秒），逐下切分可能把停留算進了這一下，平均速度與平均功率可能偏低；這幾下的功率不給數字，速度流失與保留次數也跟著受影響。真的在中途卡住、速度幾乎停下的那一下也會被標（那時平均速度本身是對的），只是保守地不給功率。`);
   if (sci.bar) notes.push('峰值功率這一版不顯示：加速度峰值短於約 0.25 秒時會低估（合成的急轉角剖面低 10–30 %），誤差範圍涵蓋不到。');
-  if (rir && !rir.ok) notes.push(`保留次數沒有顯示：${rir.reason}。四個條件（至少 4 下、速度逐下變慢、直線 R² ≥ 0.7、最快的一下不在最後兩下）都成立才估計。`);
+  if (rir && !rir.ok) notes.push(rir.pause ? `保留次數沒有顯示：${rir.reason}，組內的速度趨勢不可靠。` : `保留次數沒有顯示：${rir.reason}。四個條件（至少 4 下、速度逐下變慢、直線 R² ≥ 0.7、最快的一下不在最後兩下）都成立才估計。`);
   notes.push('功率由槓片追蹤的速度與加速度換算，沒有和線性位置感測器比對過；「±」是誤差傳遞算出的 1 個標準差，點「公式」看輸入與限制。');
   notes.push('不提供：力—速度曲線的最大力（外推太遠）、左右不對稱、熱量消耗（單一鏡頭量不到）。');
   if (numbersOnly) notes.push(`${exm?.name || '這個動作'}只給數字，這裡沒有好壞的判讀。`);

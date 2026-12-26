@@ -267,7 +267,7 @@ export function liftScience(res, raw, input = {}) {
   const v1rmSd = Number(input.v1rmSd) >= 0 && input.v1rmSd !== '' && input.v1rmSd != null ? Number(input.v1rmSd) : P.v1rmSd;
   let rir = res.reps.length ? rirEstimate(res.reps, v1rm, v1rmSd) : null;
   // 有幾下可能含停頓時，組內的速度趨勢不可靠：RIR 不給
-  if (rir?.ok && holdReps.length) { const reason = `第 ${holdReps.join('、')} 下可能含停頓，速度數字可能偏低`; rir = { ok: false, reason, e: est(NaN, NaN, { level: 'hidden', hiddenReason: reason }) }; }
+  if (rir?.ok && holdReps.length) { const reason = `第 ${holdReps.join('、')} 下可能含停頓，速度數字可能偏低`; rir = { ok: false, pause: true, reason, e: est(NaN, NaN, { level: 'hidden', hiddenReason: reason }) }; }
   if (rir) rir.e = gated(LIFT_GATES, 'rir', rir.e);
   const vlThr = Number(input.vlThresholdPct) > 0 ? Number(input.vlThresholdPct) : P.vlThresholdPct;
   const loss = sum ? Math.max(0, sum.lossFromBestPct) : null;

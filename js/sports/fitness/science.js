@@ -117,7 +117,7 @@ export function pushupScience(view, frames, o = {}) {
       const tooWide = out.fatigue.err > FIT_SCI.fatigueMaxErrPp;
       out.fatigue.show = !tooWide;
       out.fatigue.reason = tooWide ? `這支影片估不準：誤差約 ±${Math.round(out.fatigue.err)} 個百分點，超過 ${FIT_SCI.fatigueMaxErrPp} 個百分點` : '';
-      out.fatigue.rel = fi.err;   // 說明裡的「約 x %」：± 本身就是百分點
+      out.fatigue.rel = null;     // ± 是百分點，不是相對誤差；畫面（fitness-science-view.js 的 fatigueEl）寫「約 x 個百分點」
     }
     // 後半段 ÷ 前半段節奏：每一下的起訖各 ±1 格
     const tIn = timed.flatMap(r => [{ value: r.tStart, sd: dt }, { value: r.tUp, sd: dt }]);
