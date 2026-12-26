@@ -68,6 +68,9 @@ const odChecks = [
     assert.deepEqual(d1.shots.map(s => s.suggested), [false, false, false, false, true, true]);
     assert.equal(d1.rallies[0].winner, 'B'); assert.equal(d1.winnerText('B'), 'B 隊得分');
     assert.deepEqual(d1.score(5).values, [0, 0]); assert.deepEqual(d1.score(6).values, [0, 1]); assert.deepEqual(d1.score(20).values, [1, 1]);
+    // 比分裡有沒確認的得分方時不當成事實（標頭寫「比分未記錄」）：第 1 回合確認了、第 2 回合沒有
+    assert.equal(d1.score(6).known, true); assert.equal(d1.score(20).known, false);
+    assert.equal(d0.score(6).known, false, '什麼都沒確認');
     const d2 = O.overlayData(res, { confirmed: ['s1', 's2'] });
     assert.notEqual(d2.notice, d0.notice);
     assert.equal(d0.shots.find(s => s.player === '3').group, 'reception');
@@ -100,9 +103,10 @@ test('排球接發評分：記、改、清除都是修正紀錄的一步，可�
   H.undo(); assert.equal(H.opts.recvRatings.r1.s, 3);
   assert.throws(() => applyEdit({}, { type: 'recvRate', key: 'r1', score: 4 }));
   assert.throws(() => applyEdit({}, { type: 'recvRate', key: 'r1', score: 1.5 }));
-  const c = applyEdit(applyEdit({}, { type: 'rallyConfirm', key: 's1' }), { type: 'rallyConfirm', key: 's1' });
-  assert.deepEqual(c.confirmed, ['s1']);
+  const c = applyEdit(applyEdit({}, { type: 'rallyConfirm', key: 's1', fp: 'x' }), { type: 'rallyConfirm', key: 's1', fp: 'y' });
+  assert.deepEqual(c.confirmed, { s1: 'y' }, '存指紋，再確認一次換成新的');
   assert.equal(applyEdit(c, { type: 'rallyUnconfirm', key: 's1' }).confirmed, undefined);
+  assert.deepEqual(applyEdit({ confirmed: ['old'] }, { type: 'rallyConfirm', key: 's2', fp: 'z' }).confirmed, { s2: 'z' }, '舊版的鍵陣列換成新格式');
 });
 test('排球接發評分：修正紀錄的文字不帶分數（練習模式揭曉前不能從修正紀錄看到教練的分數）', () => {
   for (const s of [0, 1, 2, 3]) {
@@ -111,13 +115,13 @@ test('排球接發評分：修正紀錄的文字不帶分數（練習模式揭�
   }
 });
 test('排球接發評分：評分與回合確認不影響分析（analysisOpts 拿掉；其他修正照留）', () => {
-  const o = { labels: { a: 'set' }, recvRatings: { r1: { s: 1, r: '' } }, confirmed: ['s1'] };
+  const o = { labels: { a: 'set' }, recvRatings: { r1: { s: 1, r: '' } }, confirmed: { s1: 'fp' } };
   assert.deepEqual(analysisOpts(o), { labels: { a: 'set' } });
-  assert.deepEqual(o.confirmed, ['s1'], '不改原本的');
+  assert.deepEqual(o.confirmed, { s1: 'fp' }, '不改原本的');
 });
 test('排球接發評分：匯出分析檔再匯入，評分與確認都保留', () => {
   const raw = { width: 1280, height: 720, frames: [{ t: 0, persons: [], balls: [] }] };
-  const opts = { recvRatings: { r1: { s: 3, r: 'good' } }, confirmed: ['s1'] };
+  const opts = { recvRatings: { r1: { s: 3, r: 'good' } }, confirmed: { s1: 'fp' } };
   const imp = parseImport(JSON.stringify(makeExport({ raw, calibPoints: [{ id: 'p', u: 1, v: 2 }], netHeight: 2.43, opts })));
   assert.equal(imp.ok, true);
   assert.deepEqual(imp.data.opts, opts);
@@ -141,7 +145,8 @@ const MUTANTS = [
     ['未確認的事件不標建議', [['suggested: !sureOf[e.rally],', 'suggested: false,']]],
     ['總結卡沒確認也能產生', [['if (!sureIdx.length) return { ok: false,', 'if (false) return { ok: false,']]],
     ['練習模式照樣放教練分數', [['const ratings = o.showRatings ? (o.ratings || {}) : {};', 'const ratings = o.ratings || {};'], ['const anyRated = o.showRatings && ev.some(', 'const anyRated = ev.some(']]],
-    ['比分不看時間', [['for (const x of ends) if (x.t <= t + 1e-9) v[x.w]++;', 'for (const x of ends) v[x.w]++;']]],
+    ['比分不看時間', [['for (const x of ends) if (x.t <= t + 1e-9) { v[x.w]++; if (!x.sure) known = false; }', 'for (const x of ends) { v[x.w]++; if (!x.sure) known = false; }']]],
+    ['沒確認的得分方也當成事實', [['if (!x.sure) known = false;', '']]],
   ]],
 ];
 for (const [file, cs, mutants] of MUTANTS) {

@@ -822,7 +822,7 @@
         <div class="stage" id="vb-video-stage">
           <video id="vb-video" class="stage-video" playsinline muted preload="auto"></video>
           <canvas id="vb-overlay"></canvas>
-          <span class="vb-sim-badge" id="vb-video-badge" hidden>模擬資料・示意畫面</span>
+          <span class="vb-sim-badge" id="vb-video-badge" style="top:auto;bottom:10px" hidden>模擬資料・示意畫面</span>
         </div>
         <p class="fine" id="vb-video-hint">點畫面上的球員可以選取他；選取後可以在下方「修正」改名、換隊或隱藏。</p>
       </div>
@@ -861,6 +861,7 @@
     </div>
     <details class="card" id="vb-live" open>
       <summary><h2>播放中的統計</h2></summary>
+      <p class="fine" id="vb-live-draft" style="color:var(--warn)">自動結果是草稿：事件類型約一半正確，標「建議」的是還沒確認的回合。</p>
       <div id="vb-live-host"></div>
     </details>
     <div class="card" id="vb-edit-card">

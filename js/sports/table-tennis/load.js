@@ -8,7 +8,14 @@
 //
 //   tableTennisLoad(match) → { hasTimes, n, untimed, rallyDur, restDur, ratio, effectiveShare, density, shotsPerRally, shotRate, serveGap, phase, bins, work, rest }
 import { temporalLoad } from '../shared/external-load.js';
-import { est, gated, propagate } from '../shared/estimate.js';
+import { est as est0, gated, propagate } from '../shared/estimate.js';
+
+/** est 的包裝：數值是 0 而 ± 不是 0 時，30 % 的規則算出「±Infinity %」，原因改寫成白話（數字照樣不顯示）。 */
+function est(value, err, o) {
+  const e = est0(value, err, o);
+  if (!e.show && /Infinity/.test(e.reason)) e.reason = `估不準：數值幾乎是 0（± ${Number(err).toFixed(1)}）`;
+  return e;
+}
 import { GATES } from './gates.js';
 import { scoreTimeline } from './rules.js';
 import { SHOT_BINS, shotBin } from './vocab.js';
@@ -41,7 +48,8 @@ function aggregate(list) {
     work += T.work; rest += T.rest; span += T.span; n += T.n; nRest += T.rests.length; untimed += T.untimed;
     durs.push(...T.durations); rests.push(...T.rests);
   }
-  return { work, rest, span, n, nRest, untimed, meanRally: mean(durs), meanRest: mean(rests), ratio: nRest && rest > 0 ? work / rest : null, effectiveShare: span > 0 ? work / span : null, density: span > 0 ? n / (span / 60) : null };
+  // 沒有東西可以算的不顯示成 0：少於 2 個有時間的回合時有效比例與密度不算（一個回合的有效比例一定是 1）
+  return { work, rest, span, n, nRest, untimed, meanRally: mean(durs), meanRest: mean(rests), ratio: nRest && rest > 0 ? work / rest : null, effectiveShare: n >= 2 && span > 0 ? work / span : null, density: n >= 2 && span > 0 ? n / (span / 60) : null };
 }
 
 /** 發球前準備時間：同一局上一回合結束到這一回合第一拍（都有時間才算）。 */
@@ -65,9 +73,11 @@ export function tableTennisLoad(match) {
   list.forEach((x, k) => { if (fin(x.tStart)) { inputs.push({ k, f: 'tStart', value: x.tStart }); inputs.push({ k, f: 'tEnd', value: x.tEnd }); } });
   const rebuild = (vals) => { const l = list.map(x => ({ ...x })); inputs.forEach((p, j) => { l[p.k][p.f] = vals[j]; }); return aggregate(l); };
   const errOf = (key) => propagate((...v) => { const x = rebuild(v)[key]; return fin(x) ? x : NaN; }, inputs.map(p => ({ value: p.value, sd: PRESS_SD }))).err;
-  const note = `回合的開始與結束是看影片按鍵記的，每個時刻 ± ${PRESS_SD} 秒；回合很短（3–4 秒）時比值的誤差會比較大。每一局分開算，局間休息不算。`;
+  const untimedN = list.length - A.n;
+  const note = `回合的開始與結束是看影片按鍵記的，每個時刻 ± ${PRESS_SD} 秒；回合很短（3–4 秒）時比值的誤差會比較大。每一局分開算，局間休息不算。`
+    + (untimedN ? `有 ${untimedN} 個回合沒有時間：不當成 0 秒，但它在比賽時間的範圍裡，有效比賽時間比例會偏低。` : '');
   const timeEst = (key, formula) => gated(GATES, key === 'meanRally' ? 'rallyDur' : key === 'meanRest' ? 'restDur' : key === 'ratio' ? 'workRest' : key === 'effectiveShare' ? 'effective' : 'density',
-    est(A[key], fin(A[key]) ? errOf(key) : NaN, { level: 'estimate', formula, note, refs: REFS, noValueReason: hasTimes ? '回合不夠，算不出來' : '沒有回合時間（要用影片模式記）' }));
+    est(A[key], fin(A[key]) ? errOf(key) : NaN, { level: 'estimate', formula, note, refs: REFS, noValueReason: hasTimes ? '資料不足：有時間的回合不夠（休息要相鄰兩個都有時間；有效比例與密度要至少 2 個）' : '沒有回合時間（要用影片模式記）' }));
   // 擊球：拍數（量測）、拍數 ÷ 回合時間（量測；時間由按鍵記）
   const withShots = list.filter(x => fin(x.shots) && x.shots > 0);
   const rate = withShots.filter(x => fin(x.tStart)).map(x => x.shots / (x.tEnd - x.tStart));

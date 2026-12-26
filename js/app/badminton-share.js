@@ -27,7 +27,7 @@ export function loadUpTo(match, t) {
   if (!c) { c = new Map(); loadCache.set(match, c); }
   if (!c.has(sec)) {
     if (c.size > 600) c.clear();
-    const L = badmintonLoad(match, { upTo: sec + 0.999 });
+    const L = badmintonLoad(match, { upTo: sec + 0.999, light: true });   // 只算四個人的距離（不算工作休息、站位、速度區間）
     c.set(sec, Object.fromEntries(L.players.map(p => [p.code, p.dist])));
   }
   return c.get(sec);

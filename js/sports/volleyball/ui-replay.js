@@ -81,7 +81,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o || {}));
  *   { type: 'ballPoint', t, u, v }（同一格再點一次會取代）/ { type: 'ballPointClear', t }
  *   { type: 'rallyEnd', t, winner? } / { type: 'rallyEndClear', t }
  *   標註（不影響分析，見 analysisOpts）：{ type: 'recvRate', key, score（0–3）, reason } / { type: 'recvRateClear', key }（接發球的教練評分）、
- *   { type: 'rallyConfirm', key } / { type: 'rallyUnconfirm', key }（回合已人工確認；key 見 load.js 的 rallyKey）
+ *   { type: 'rallyConfirm', key, fp } / { type: 'rallyUnconfirm', key }（回合已人工確認；key、fp 見 load.js 的 rallyKey、rallyFingerprint）
  */
 export function applyEdit(opts, edit) {
   const o = clone(opts);
@@ -100,8 +100,9 @@ export function applyEdit(opts, edit) {
     case 'rallyEndClear': o.rallyEnds = (o.rallyEnds || []).filter(e => Math.abs(rt(e) - edit.t) > 1e-6); break;
     case 'recvRate': { if (!(Number.isInteger(edit.score) && edit.score >= 0 && edit.score <= 3)) throw new Error('接發球評分要是 0–3 的整數'); o.recvRatings = { ...(o.recvRatings || {}), [String(edit.key)]: { s: edit.score, r: String(edit.reason || '') } }; break; }
     case 'recvRateClear': { const r = { ...(o.recvRatings || {}) }; delete r[String(edit.key)]; o.recvRatings = r; break; }
-    case 'rallyConfirm': o.confirmed = uniq([...(o.confirmed || []), String(edit.key)]); break;
-    case 'rallyUnconfirm': o.confirmed = (o.confirmed || []).filter(k => k !== String(edit.key)); break;
+    // 確認時一起存回合內容的指紋（load.js 的 rallyFingerprint）；舊版存的鍵陣列直接換成新的格式
+    case 'rallyConfirm': o.confirmed = { ...(o.confirmed && !Array.isArray(o.confirmed) ? o.confirmed : {}), [String(edit.key)]: String(edit.fp ?? '') }; break;
+    case 'rallyUnconfirm': { const c = { ...(o.confirmed && !Array.isArray(o.confirmed) ? o.confirmed : {}) }; delete c[String(edit.key)]; o.confirmed = c; break; }
     default: throw new Error('unknown edit ' + edit.type);
   }
   for (const k of Object.keys(o)) { const v = o[k]; if ((Array.isArray(v) && !v.length) || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)) delete o[k]; }

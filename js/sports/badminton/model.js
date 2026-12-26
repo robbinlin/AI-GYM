@@ -182,7 +182,7 @@ function checkRallyAuto(a, tag, errors) {
   return { conf: a.conf, winnerFrom: a.winnerFrom ?? null, issues: Array.isArray(issues) ? [...issues] : [] };
 }
 /** 檢查 match.track：{ hz, players: { 擊球者代碼: [[t, x, y]…] }, segments?: [[t0, t1]…] }。 */
-function checkTrack(tk, disc, errors) {
+function checkTrack(tk, disc, errors, notes = []) {
   if (!tk || typeof tk !== 'object' || Array.isArray(tk)) { errors.push('球員位置（track）不是物件'); return null; }
   if (!(isNum(tk.hz) && tk.hz > 0)) errors.push(`球員位置的取樣率（track.hz）不正確：${tk.hz}`);
   const codes = TEAMS.flatMap(team => playersOf(team, disc).map(p => `${team}_${p}`));
@@ -194,7 +194,7 @@ function checkTrack(tk, disc, errors) {
     players[code] = arr.map(q => [q[0], q[1], q[2]]);
   }
   // 外部負荷用的校正資訊（運科規格 B.5；load.js 的 trackLoadInfo。新的自動分析才有，舊紀錄沒有時照舊）：{ nearTeam, sigmaK: { near, far } }
-  const load = tk.load != null ? checkTrackLoad(tk.load, errors) : null;
+  const load = tk.load != null ? checkTrackLoad(tk.load, notes) : null;
   const withLoad = (o) => (load ? { ...o, load } : o);
   // 主鏡頭的時段（自動分析才有；舊紀錄沒有時照舊）：[[t0, t1]…]，t0 ≤ t1，依時間排序
   if (tk.segments != null) {
@@ -203,11 +203,24 @@ function checkTrack(tk, disc, errors) {
   }
   return withLoad({ hz: tk.hz, players });
 }
-/** 檢查 track.load：{ nearTeam: 'Us'|'Opp', sigmaK: { near, far }（0–1 的數字）}。 */
-function checkTrackLoad(L, errors) {
-  const okS = (v) => isNum(v) && v >= 0 && v < 1;
-  if (!L || typeof L !== 'object' || !TEAMS.includes(L.nearTeam) || !L.sigmaK || !okS(L.sigmaK.near) || !okS(L.sigmaK.far)) { errors.push('外部負荷的校正資訊（track.load）不正確'); return null; }
+/** track.load 的相對比例尺誤差上限：超過的（± 一定超過 30 %，數字也不會顯示）不存。load.js 的 trackLoadInfo 用同一個值。 */
+export const TRACK_SIGMA_K_MAX = 0.5;
+/**
+ * 檢查 track.load：{ nearTeam: 'Us'|'Opp', sigmaK: { near, far }（0 ≤ σk < TRACK_SIGMA_K_MAX）}。
+ * 它只是選填的附註：不合格時丟掉這一項、在 notes 記一句，比賽紀錄本身照樣能開（不推進 errors）。
+ */
+export function checkTrackLoad(L, notes = []) {
+  const okS = (v) => isNum(v) && v >= 0 && v < TRACK_SIGMA_K_MAX;
+  if (!L || typeof L !== 'object' || !TEAMS.includes(L.nearTeam) || !L.sigmaK || !okS(L.sigmaK.near) || !okS(L.sigmaK.far)) { notes.push('外部負荷的校正資訊（track.load）不合格，已略過：移動距離要重新做一次自動分析才會顯示'); return null; }
   return { nearTeam: L.nearTeam, sigmaK: { near: L.sigmaK.near, far: L.sigmaK.far } };
+}
+/** 存檔前用：track.load 不合格時拿掉（回傳新的 match；合格或沒有時原樣回傳）。 */
+export function cleanTrackLoad(match) {
+  if (!match?.track || match.track.load == null) return match;
+  const L = checkTrackLoad(match.track.load);
+  if (L) return match;
+  const track = { ...match.track }; delete track.load;
+  return { ...match, track };
 }
 
 /**
@@ -340,12 +353,13 @@ export function validateMatch(obj) {
     const last = out.rallies[out.rallies.length - 1];
     (r.shots || []).forEach((s, k) => { if (s.auto != null) last.shots[k].auto = checkShotAuto(s.auto, '', []); });
   });
-  if (obj.track != null) { const tk = checkTrack(obj.track, disc, errors); if (tk) out.track = tk; }
+  const trackNotes = [];
+  if (obj.track != null) { const tk = checkTrack(obj.track, disc, errors, trackNotes); if (tk) out.track = tk; }
   if (errors.length) return fail();
   const synced = syncMatch(out, { touch: false });
   // 擊球隊伍由發球方與輪流推出來；雙打的球員代碼插入、刪除回合後可能暫時不屬於那一隊（見 syncMatch 的說明），
   // 這種情形不拒絕（推導時當成沒填），但回報出來，介面與自動分析都要能看到
-  const warnings = teamPlayerMismatches(synced).map(x => `${x.rallyId} 第 ${x.no} 拍：擊球隊伍是 ${x.team}，球員代碼卻是 ${x.player}`);
+  const warnings = [...teamPlayerMismatches(synced).map(x => `${x.rallyId} 第 ${x.no} 拍：擊球隊伍是 ${x.team}，球員代碼卻是 ${x.player}`), ...trackNotes];
   return { ok: true, errors: [], warnings, match: synced };
 }
 

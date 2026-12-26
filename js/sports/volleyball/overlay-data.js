@@ -7,7 +7,7 @@
 //   - 總結卡只放人工確認過的回合；一個都沒確認時不能產生（reason 說明原因）。
 import { EVENT_NAME } from './events.js';
 import { touches, rallyOutcome } from './ui-values.js';
-import { rallyKey } from './load.js';
+import { rallyKey, confirmState } from './load.js';
 
 export const VB_GROUPS = [
   { id: 'serve', name: '發球' }, { id: 'reception', name: '接發／接球' }, { id: 'dig', name: '防守' },
@@ -19,8 +19,8 @@ const groupOf = (type) => (type === 'receive' ? 'reception' : VB_GROUPS.some(g =
 const defaultLabel = (tr) => (tr.name ? tr.name : `${tr.team}隊 #${tr.id}`);
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 
-/** 已確認的回合鍵（Set）。 */
-export const confirmedSet = (opts) => new Set((opts?.confirmed || []).map(String));
+/** 已確認、而且內容沒變的回合鍵（Set）。res：分析結果；opts：history 的 opts。 */
+export const confirmedSet = (res, opts) => confirmState(res, opts?.confirmed).sure;
 
 /** 回合是否算「已確認」：使用者按過確認。 */
 export function rallySure(r, conf) { return conf.has(rallyKey(r)); }
@@ -42,11 +42,12 @@ export function overlayData(res, o = {}) {
     t: e.t, team: e.team || null, player: e.player != null ? String(e.player) : null, text: EVENT_NAME[e.type] || '觸球',
     suggested: !sureOf[e.rally], group: groupOf(e.type), rally: e.rally,
   }));
-  const ends = rs.map((r, i) => ({ t: r.end, w: rallyOutcome(r).winner, i })).filter(x => x.w && fin(x.t));
+  const ends = rs.map((r, i) => ({ t: r.end, w: rallyOutcome(r).winner, i, sure: sureOf[i] || r.winnerSource === 'manual' })).filter(x => x.w && fin(x.t));
   const all = rs.length > 0 && sureOf.every(Boolean);
   return {
     teams, players, rallies, shots, groups: VB_GROUPS, groupTitle: '事件',
-    score: (t) => { const v = { A: 0, B: 0 }; for (const x of ends) if (x.t <= t + 1e-9) v[x.w]++; return { game: null, values: [v.A, v.B], known: true }; },
+    // 比分：t 以前結束的回合裡有自動判斷、沒確認的得分方時，比分不當成事實（標頭寫「比分未記錄」，橫幅不帶比分）
+    score: (t) => { const v = { A: 0, B: 0 }; let known = true; for (const x of ends) if (x.t <= t + 1e-9) { v[x.w]++; if (!x.sure) known = false; } return { game: null, values: [v.A, v.B], known }; },
     winnerText: (w) => (String(w).endsWith('?') ? `${String(w)[0]} 隊得分（建議）` : `${w} 隊得分`),
     notice: all ? SURE_NOTICE : DRAFT_NOTICE,
     suggestText: '建議',

@@ -63,3 +63,10 @@ export function stillPts(sec, fps, sigma, seed, at = [1, 2]) {
   const n = normalOf(rng(seed));
   return Array.from({ length: Math.round(sec * fps) }, (_, i) => ({ t: i / fps, x: at[0] + sigma * n(), y: at[1] + sigma * n() }));
 }
+
+/** 一階自迴歸的位置雜訊（相鄰樣本相關 rho，邊際標準差 sigma；固定種子）。偵測框「偏一陣子」的近似。 */
+export function ar1Noise(pts, sigma, rho, seed) {
+  const n = normalOf(rng(seed)), c = Math.sqrt(1 - rho * rho);
+  let ex = sigma * n(), ey = sigma * n();
+  return pts.map(p => { if (!(Number.isFinite(p.x) && Number.isFinite(p.y))) return p; const q = { ...p, x: p.x + ex, y: p.y + ey }; ex = rho * ex + sigma * c * n(); ey = rho * ey + sigma * c * n(); return q; });
+}

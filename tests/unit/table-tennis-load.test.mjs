@@ -59,6 +59,10 @@ const checks = [
     const n = L.tableTennisLoad(addRally(none, { winner: 'Us', totalShots: 4 }, NOW));
     assert.equal(n.hasTimes, false); assert.equal(n.rallyDur.show, false); assert.match(n.rallyDur.reason, /沒有回合時間/);
     assert.equal(n.shotsPerRally.value, 4, '只記回合模式的拍數照樣算'); assert.equal(n.shotsPerRally.level, 'measure');
+    // 只有一個有時間的回合：有效比例（一定是 1）、密度、休息、比值寫「資料不足」，不寫 1.00 ± 0.00
+    const one = L.tableTennisLoad(addRally(createMatch({ discipline: 'MS', id: 'tt-one', now: NOW }), { tStart: 3, tEnd: 7, winner: 'Us', totalShots: 4 }, NOW));
+    assert.equal(one.rallyDur.show, true);
+    for (const k of ['restDur', 'ratio', 'effectiveShare', 'density']) { assert.equal(one[k].show, false, k); assert.match(one[k].reason, /資料不足/, k); }
   }],
   ['拍數與擊球頻率是量測；發球前準備時間（上一回合結束 → 下一回合第一拍，同一局）是估計 ±', (L) => {
     const r = L.tableTennisLoad(handMatch());
@@ -96,11 +100,16 @@ const odChecks = [
     assert.equal(s2.game, 2); assert.deepEqual(s2.values, [0, 0]);
     assert.deepEqual(d.score(204).values, [1, 0]);
     assert.equal(d.shots[0].group, 'serve'); assert.equal(d.shots[1].group, 'receive');
+    // 自動找回合來的回合（rally.auto），它的拍子標「建議」
+    const am = handMatch(); am.rallies[0] = { ...am.rallies[0], auto: { conf: 0.7 } };
+    const da = O.overlayData(am, {});
+    assert.ok(da.shots.filter(x => x.rally === 0).every(x => x.suggested) && da.shots.filter(x => x.rally !== 0).every(x => !x.suggested));
   }],
   ['總結卡：說明裡有「沒有移動距離」；各局比分與回合數；沒有時間時說明沒有時間結構', (O) => {
     const m = handMatch();
     const s = O.summarySpec(m, { load: LOAD.tableTennisLoad(m) });
     assert.ok(s.footer.some(([t]) => /沒有移動距離/.test(t)));
+    assert.ok(s.footer.some(([t]) => /工作：休息 \d+\.\d\d ± \d+\.\d\d（估計）/.test(t) && /±0\.4 秒/.test(t)), '估計值帶 ±');
     assert.equal(s.tiles[0].v, '11-0 1-1', '判罰一分也記在比分'); assert.equal(s.tiles[1].v, '12');
     const r = createMatch({ discipline: 'MS', id: 'x', now: NOW });
     const s2 = O.summarySpec(addRally(r, { winner: 'Us', totalShots: 3 }, NOW), { load: LOAD.tableTennisLoad(addRally(r, { winner: 'Us', totalShots: 3 }, NOW)) });
@@ -124,11 +133,14 @@ const MUTANTS = [
     ['按鍵的不確定度沒有用', [['inputs.map(p => ({ value: p.value, sd: PRESS_SD }))', 'inputs.map(p => ({ value: p.value, sd: 0 }))']]],
     ['準備時間不看是不是同一局', [['if (a.game !== b.game || !fin(a.tEnd)', 'if (!fin(a.tEnd)']]],
     ['擊球頻率除錯', [['.map(x => x.shots / (x.tEnd - x.tStart));', '.map(x => x.shots / (x.tEnd - x.tStart + 1));']]],
+    ['一個回合也算有效比例', [['effectiveShare: n >= 2 && span > 0 ? work / span : null', 'effectiveShare: span > 0 ? work / span : null']]],
   ]],
   ['overlay-data.js', odChecks, [
     ['標籤上下反了', [["edgeOf: (team) => (team === 'Us' ? 'bottom' : 'top'),", "edgeOf: (team) => (team === 'Us' ? 'top' : 'bottom'),"]]],
     ['比分不看時間', [['for (const x of ends) if (x.t <= t + 1e-9) last = x;', 'for (const x of ends) last = x;']]],
     ['沒有時刻的拍子也算', [['      if (!fin(s.t)) return;\n', '']]],
+    ['自動找的回合不標建議', [['suggested: !!r.auto,', 'suggested: false,']]],
+    ['卡片上的估計值沒有 ±', [["(e.level === 'estimate' && fin(e.err) ? `${e.value.toFixed(d)} ± ${e.err.toFixed(d)}` : e.value.toFixed(d))", 'e.value.toFixed(d)']]],
   ]],
 ];
 for (const [file, cs, mutants] of MUTANTS) {

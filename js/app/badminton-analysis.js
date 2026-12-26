@@ -259,23 +259,25 @@ export function createAnalysis(app) {
       tile('work', W.work, '秒', 1, '回合時間合計'), tile('rest', W.rest, '秒', 1, '回合間休息合計'), tile('ratio', W.ratio, '', 2, '工作：休息（比值）'),
       tile('eff', W.effectiveShare, '', 2, '有效比賽時間比例'), tile('dens', W.density, '回合／分', 1, '回合密度'),
       tile('rate', L.shotRate.value, '拍／秒', 2, '擊球頻率（回合內）', L.shotRate.suggested ? h('div', { class: 'n' }, h('span', { class: 'bm-src suggest' }, '建議'), ' 自動分析的拍數') : null)),
-      h('p', { class: 'fine', id: 'bm-load-wr-note' }, `${W.n} 個回合有開始與結束時間；每一局分開算、局間休息不算。${W.level === 'measure' ? '回合邊界是人工標記的（量測）。' : '回合邊界是自動分析找的，每個邊界 ±0.5 秒（估計）。'}${W.edited ? '精華剪輯：回合之間不連續，不算休息。' : ''}`));
+      h('p', { class: 'fine', id: 'bm-load-wr-note' }, `${W.n} 個回合有開始與結束時間${W.untimed ? `，${W.untimed} 個沒有（不當成 0 秒，它前後的休息也不算）` : ''}；每一局分開算、局間休息不算。${W.filtered ? '有篩選：休息只算前後相鄰、兩個都選到的回合之間，有效比賽時間比例與回合密度不算。' : ''}${W.level === 'measure' ? '回合邊界是人工標記的（量測）。' : '回合邊界是自動分析找的，每個邊界 ±0.5 秒（估計）。'}${W.edited ? '精華剪輯：回合之間不連續，不算休息。' : ''}`));
     if (!L.has) {
       kids.push(h('p', { class: 'fine', id: 'bm-load-nodist' }, '這場比賽沒有自動分析的球員位置，所以只有時間類的數字；移動距離、高速移動、搭檔間距要用「自動分析影片」才有。'));
       return section('外部負荷', '時間結構', ...kids);
     }
     const ps = L.players.slice().sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
+    // 高速移動次數的閘門是隱藏時（第 1 輪審查第 5 項），整欄不出現
+    const withHsr = ps.some(p => p.hsr.level !== 'hidden');
     const rows = ps.map(p => h('tr', { 'data-code': p.code, 'data-total': String(p.inTotal) },
       h('td', {}, h('i', { class: 'bm-live-dot', style: { background: PLAYER_COLOR[p.code] } }), name(p.code)),
       h('td', { 'data-k': 'dist' }, el(p.dist, 'm', 0, 1)),
       h('td', { 'data-k': 'far' }, p.distFar ? h('span', {}, el(p.distFar, 'm', 0, 1), h('span', { class: 'bm-small', title: '遠端：位置誤差大、距離偏高，不列入全隊加總' }, '信心低')) : h('span', { class: 'dim' }, '—')),
-      h('td', { 'data-k': 'hsr' }, p.hsr.level === 'hidden' ? h('span', { class: 'dim' }, '不顯示') : el(p.hsr, '次', 0, 1)),
+      withHsr ? h('td', { 'data-k': 'hsr' }, p.hsr.level === 'hidden' ? h('span', { class: 'dim' }, '不顯示') : el(p.hsr, '次', 0, 1)) : null,
       h('td', { 'data-k': 'perRally' }, el(p.distPerRally, 'm', 1)),
       h('td', { 'data-k': 'perShot' }, el(p.distPerShot, 'm', 2)),
       h('td', { 'data-k': 'cover' }, el(p.cover, 'm²', 1))));
-    const teamRow = (team) => h('tr', { 'data-team': team, class: 'bm-load-team' }, h('td', {}, h('b', {}, `${teamName(m, team)} 加總（近端）`)), h('td', { 'data-k': 'dist' }, el(L.teams[team].dist, 'm', 0, 1)), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''));
+    const teamRow = (team) => h('tr', { 'data-team': team, class: 'bm-load-team' }, h('td', {}, h('b', {}, `${teamName(m, team)} 加總（近端）`)), h('td', { 'data-k': 'dist' }, el(L.teams[team].dist, 'm', 0, 1)), h('td', {}, ''), withHsr ? h('td', {}, '') : null, h('td', {}, ''), h('td', {}, ''), h('td', {}, ''));
     kids.push(h('h3', {}, '每位球員'), h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-table' },
-      h('thead', {}, h('tr', {}, ...['球員', '移動（近端）', '遠端時段', `高速移動（≥ ${fmtNum(L.opts.hsr, 1)} m/s）`, '每回合', '每拍', '涵蓋面積'].map(x => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ...['球員', '移動（近端）', '遠端時段', ...(withHsr ? [`高速移動（≥ ${fmtNum(L.opts.hsr, 1)} m/s）`] : []), '每回合', '每拍', '涵蓋面積'].map(x => h('th', {}, x)))),
       h('tbody', {}, ...rows, teamRow('Us'), teamRow('Opp')))),
     h('p', { class: 'fine' }, '每一刻依換邊判斷誰在近端（靠鏡頭的半場）。遠端時段的位置誤差可到 1 m 以上、距離會偏高：照樣列出但標信心低，不列入全隊加總，遠端的高速移動不顯示。只算回合進行中、主鏡頭畫面、信心高的位置。'));
     if (L.partner) {
@@ -301,7 +303,7 @@ export function createAnalysis(app) {
     kids.push(h('details', { class: 'bm-load-zones' }, h('summary', {}, '速度區間（暫定門檻，可改）'),
       h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-zones-table' }, h('thead', {}, h('tr', {}, ...zh.map(x => h('th', {}, x)))), h('tbody', {}, ...zr))),
       h('p', { class: 'fine' }, '預設 1.0、2.0、3.5 m/s 與高速門檻 3.5 m/s 是暫定值（羽球沒有共識的切法）；運科團隊有慣用的切法時在這裡改（只存在這台裝置）。'), form, zmsg),
-    h('p', { class: 'fine' }, '加減速次數還沒有驗證，這一版不顯示。'));
+    h('p', { class: 'fine' }, '高速移動次數與加減速次數還沒有通過驗證，這一版不顯示。'));
     if (!L.info) kids.push(h('p', { class: 'fine', id: 'bm-load-noinfo' }, '這筆紀錄是舊版自動分析存的，沒有校正資訊，距離類的數字要重新做一次自動分析後才會顯示。'));
     return section('外部負荷', '估計值，近端時段才列入加總', ...kids);
   }

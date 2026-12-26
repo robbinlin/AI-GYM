@@ -16,7 +16,14 @@
 //   - 遠端或信心低：距離照樣是估計，但標信心低、不列入全隊加總；遠端的高速移動次數隱藏（gates.hsrFar）
 import { loadWithError, sumDistance } from './load-core.js';
 import { temporalLoad } from '../shared/external-load.js';
-import { est, gated, propagate } from '../shared/estimate.js';
+import { est as est0, gated, propagate } from '../shared/estimate.js';
+
+/** est 的包裝：數值是 0 而 ± 不是 0 時，30 % 的規則算出「±Infinity %」，原因改寫成白話（數字照樣不顯示）。 */
+function est(value, err, o) {
+  const e = est0(value, err, o);
+  if (!e.show && /Infinity/.test(e.reason)) e.reason = `估不準：數值幾乎是 0（± ${Number(err).toFixed(1)}）`;
+  return e;
+}
 import { GATES } from './gates.js';
 import { HALF_LEN } from './court.js';
 
@@ -34,6 +41,34 @@ const median = (a) => { const b = a.filter(fin).slice().sort((p, q) => p - q); i
 
 /** 回合的鍵（確認狀態用；第一個觸球的 key，沒有時用開始時刻）。 */
 export const rallyKey = (r) => (r?.eventKeys?.length ? String(r.eventKeys[0]) : `t${fin(r?.start) ? r.start.toFixed(2) : '?'}`);
+
+/**
+ * 回合內容的指紋：開始、結束、得分方、結束原因，以及每一個觸球（key、類型、隊、觸球者）。
+ * 確認時把指紋一起存（opts.confirmed = { 回合鍵: 指紋 }）；之後任何修正讓這個回合的內容變了（類型重判、觸球被刪、邊界改了…），
+ * 指紋就對不上，回合回到「未確認」並提示「內容已變，請重新確認」。
+ */
+export function rallyFingerprint(res, r) {
+  const f2 = (v) => (fin(v) ? v.toFixed(2) : '?');
+  const ev = (res?.events || []).filter(e => e.rally === r.index && e.kind !== 'entry' && e.type !== 'entry').sort((a, b) => a.t - b.t)
+    .map(e => `${e.key}:${e.type}:${e.team ?? '-'}:${e.player ?? '-'}`);
+  return [f2(r.start), f2(r.end), r.inProgress ? 'p' : '', r.winner ?? '-', r.endReason ?? '-', ...ev].join('|');
+}
+
+/**
+ * 確認狀態。stored：opts.confirmed（{ 回合鍵: 指紋 }；舊版存的是鍵的陣列，沒有指紋，一律當成「內容已變」）。
+ * 回傳 { sure: Set（確認而且內容沒變）, changed: Set（確認過、但內容已經變了） }。
+ */
+export function confirmState(res, stored) {
+  const sure = new Set(), changed = new Set();
+  const map = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null;
+  const legacy = Array.isArray(stored) ? new Set(stored.map(String)) : null;
+  for (const r of res?.rallies || []) {
+    const k = rallyKey(r);
+    if (map && Object.prototype.hasOwnProperty.call(map, k)) (map[k] === rallyFingerprint(res, r) ? sure : changed).add(k);
+    else if (legacy?.has(k)) changed.add(k);
+  }
+  return { sure, changed };
+}
 
 /** 一條追蹤的地面樣本 [{ t, x, y }]：優先用原始量測（腳點投影）；落在 holes（和別人重疊被剪掉的區段）裡的當成缺。 */
 export function trackSamples(tr) {
@@ -70,15 +105,20 @@ export function scaleSigma(cam, p) {
   return Math.hypot(fin(a) ? a : 0, fin(b) ? b : 0);
 }
 
-const NOTE_DIST = '由地面追蹤（腳點）算的移動距離：0.4 秒低通、速度低於 0.3 m/s 的不計。跳起來時腳點會往遠處滑，可能偏高。± 由校正的比例尺誤差與位置雜訊（站著不動也會被算出的距離）合成。';
+const NOTE_DIST = '由地面追蹤（腳點）算的移動距離：0.4 秒低通、速度低於 0.3 m/s 的不計。跳起來時腳點會往遠處滑，可能偏高。± 由校正的比例尺誤差、位置雜訊（站著不動也會被算出的距離；相鄰格的誤差相關時用一階自迴歸近似）、低通削掉的與取樣抄捷徑少算的距離合成。';
 const NOTE_FAR = '這位球員在離鏡頭遠的半場，或位置雜訊、校正誤差偏大：位置誤差可到 1 m 以上，距離會偏高，信心低，不列入全隊加總。';
 
 function distEst(r, low) {
-  return est(r.distance.value, r.distance.err, {
+  return noErrReason(est(r.distance.value, r.distance.err, {
     level: 'estimate', inputs: { sigmaK: { value: r.sigmaK, label: '比例尺相對誤差', digits: 3 }, noise: { value: r.noise ?? 0, label: '位置雜訊（m）', digits: 2 } },
-    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項²)', note: low ? `${NOTE_DIST}${NOTE_FAR}` : NOTE_DIST, refs: REFS.load,
+    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項² + 平滑項² + 取樣項²)', note: low ? `${NOTE_DIST}${NOTE_FAR}` : NOTE_DIST, refs: REFS.load,
     missing: fin(r.sigmaK) ? [] : ['校正資料'],
-  });
+  }));
+}
+/** 估不到誤差（樣本太少、估不到位置雜訊）時的白話原因。 */
+export function noErrReason(e) {
+  if (!e.show && e.reason === '算不出誤差範圍') e.reason = '資料不足：樣本太少，估不到位置雜訊，算不出誤差範圍';
+  return e;
 }
 
 /** 次數的估計值：0 次而 ± 不是 0 時，30 % 的規則算不出比例，原因改寫成白話（不顯示數字）。 */
@@ -112,6 +152,8 @@ export function volleyballLoad(res, o = {}) {
     if (r.flags.includes('noisy')) lowWhy.push(`位置雜訊約 ${(r.noise ?? 0).toFixed(2)} m（超過 0.15 m，站著不動也會累積距離）`);
     if (poorCalib) lowWhy.push('校正誤差偏大');
     if (r.flags.includes('noData')) lowWhy.push('沒有足夠的位置樣本');
+    if (r.flags.includes('correlated')) lowWhy.push(`位置誤差在相鄰格之間相關（相關係數約 ${(r.rho ?? 0).toFixed(2)}；偵測框會偏一陣子），± 只是近似`);
+    if (r.flags.includes('noNoise')) lowWhy.push('樣本太少，估不到位置雜訊');
     const low = lowWhy.length > 0;
     const dist = gated(GATES, 'dist', distEst(r, low));
     const hsrKey = side === 'far' || low ? 'hsrFar' : 'hsr';
@@ -135,7 +177,7 @@ export function volleyballLoad(res, o = {}) {
     const s = sumDistance(inc.map(x => x.r));
     teams[team] = {
       n: inc.length, excluded: mine.length - inc.length,
-      dist: inc.length ? gated(GATES, 'dist', est(s.value, s.err, { level: 'estimate', formula: 'Σ 近端、信心不低的球員；比例尺項相加、雜訊項平方和', note: '遠端、信心低的球員不列入。' })) : est(null, null, { level: 'estimate', noValueReason: '沒有可以加總的近端球員' }),
+      dist: inc.length ? gated(GATES, 'dist', est(s.value, s.err, { level: 'estimate', formula: 'Σ 近端、信心不低的球員；比例尺項、平滑項、取樣項相加，雜訊項平方和', note: '遠端、信心低的球員不列入。' })) : est(null, null, { level: 'estimate', noValueReason: '沒有可以加總的近端球員' }),
     };
   }
   const touches = {};
@@ -157,6 +199,10 @@ export function volleyballWorkRest(res, confirmed) {
     tStart: r.inProgress ? null : r.start, tEnd: r.endReason === 'clip_end' ? null : r.end, sure: conf.has(rallyKey(r)),
   }));
   const T = temporalLoad(list);
+  // 沒有東西可以算的不顯示成 0：沒有有時間的回合→工作不算；沒有回合間休息→休息不算；少於 2 個有時間的回合→有效比例與密度不算
+  if (T.n === 0) T.work = null;
+  if (!T.rests.length) T.rest = null;
+  if (T.n < 2) { T.effectiveShare = null; T.density = null; }
   const nConf = list.filter(x => x.sure).length;
   const allSure = list.length > 0 && nConf === list.length;
   // 誤差傳遞：每個未確認回合的開始與結束時間各是一個輸入（σ = BOUNDARY_SD）
@@ -168,15 +214,17 @@ export function volleyballWorkRest(res, confirmed) {
   const rebuild = (vals) => { const l = list.map(x => ({ tStart: x.tStart, tEnd: x.tEnd })); inputs.forEach((p, j) => { l[p.i][p.k] = vals[j]; }); return temporalLoad(l); };
   const prop = (key) => propagate((...vals) => { const v = rebuild(vals)[key]; return fin(v) ? v : NaN; }, inputs.map(p => ({ value: p.value, sd: p.sd })));
   const level = allSure ? 'measure' : 'estimate';
-  const note = allSure ? '回合邊界都經過人工確認。' : `有 ${list.length - nConf} 個回合的邊界是自動判斷、還沒確認（每個邊界 ± ${BOUNDARY_SD} 秒）。`;
-  const mk = (key, formula) => {
+  const note = (allSure ? '回合邊界都經過人工確認。' : `有 ${list.length - nConf} 個回合的邊界是自動判斷、還沒確認（每個邊界 ± ${BOUNDARY_SD} 秒）。`)
+    + (T.untimed ? `有 ${T.untimed} 個回合沒有完整的時間：不當成 0 秒，但它在比賽時間的範圍裡，有效比賽時間比例會偏低。` : '');
+  const mk = (key, formula, why) => {
     const p = fin(T[key]) ? prop(key) : { err: NaN };
-    return gated(GATES, 'workRest', est(T[key], level === 'measure' ? 0 : p.err, { level, formula, note, refs: REFS.workRest, noValueReason: '回合不夠，算不出來' }));
+    return gated(GATES, 'workRest', est(T[key], level === 'measure' ? 0 : p.err, { level, formula, note, refs: REFS.workRest, noValueReason: why }));
   };
+  const few = '資料不足：要至少 2 個有完整時間的回合';
   return {
     n: T.n, untimed: T.untimed, total: list.length, confirmed: nConf, level,
-    work: mk('work', 'Σ 回合時間'), rest: mk('rest', 'Σ 相鄰回合之間的休息'), ratio: mk('ratio', '工作 ÷ 休息'),
-    effectiveShare: mk('effectiveShare', '工作 ÷（第一回合開始到最後回合結束）'), density: mk('density', '回合數 ÷ 分鐘'),
+    work: mk('work', 'Σ 回合時間', '資料不足：沒有開始與結束都看得到的回合'), rest: mk('rest', 'Σ 相鄰回合之間的休息', '資料不足：沒有兩個相鄰、都有時間的回合'), ratio: mk('ratio', '工作 ÷ 休息', '資料不足：沒有回合間休息'),
+    effectiveShare: mk('effectiveShare', '工作 ÷（第一回合開始到最後回合結束）', few), density: mk('density', '回合數 ÷ 分鐘', few),
     meanRally: T.meanRally, meanRest: T.meanRest,
   };
 }

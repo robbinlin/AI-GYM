@@ -13,7 +13,7 @@ import * as LOAD from '../../js/sports/badminton/load.js';
 import { simulateObservations } from '../../js/sports/badminton/auto/sim.js';
 import { analyzeObservations } from '../../js/sports/badminton/auto/index.js';
 import { calibrateBadminton } from '../../js/sports/badminton/auto/court.js';
-import { validateMatch, createMatch } from '../../js/sports/badminton/model.js';
+import { validateMatch, createMatch, cleanTrackLoad, TRACK_SIGMA_K_MAX } from '../../js/sports/badminton/model.js';
 import { movementStats } from '../../js/sports/badminton/stats.js';
 import { coreChecks } from './volleyball-load-checks.mjs';
 import { addNoise } from './volleyball-load-synth.mjs';
@@ -134,6 +134,29 @@ const checks = [
     const E = L.badmintonWorkRest(fakeMatch({ rallies: twoGames, pos: shuttle, edited: true }));
     assert.equal(E.rest.show, false); assert.match(E.rest.reason, /精華剪輯/); assert.equal(E.work.show, true);
   }],
+  ['工作／休息：篩選與沒有時間的回合（第 1 輪審查第 3 項）——沒選到、沒時間的回合不會被當成休息；有篩選時有效比例與密度不算', (L) => {
+    // 五個 10 秒的回合、中間各休息 10 秒（同一局）：真值 工作 50、休息 40、比值 1.25
+    const five = [[0, 10, 1], [20, 30, 1], [40, 50, 1], [60, 70, 1], [80, 90, 1]];
+    const m = fakeMatch({ rallies: five, pos: shuttle });
+    const all = L.badmintonWorkRest(m);
+    close(all.work.value, 50, 1e-9); close(all.rest.value, 40, 1e-9); close(all.ratio.value, 1.25, 1e-12);
+    // 篩選只留 R1、R3、R5：兩兩不相鄰 → 沒有休息可以算（不是 60）
+    const f = L.badmintonWorkRest(m, new Set(['R1', 'R3', 'R5']));
+    close(f.work.value, 30, 1e-9); assert.equal(f.rest.show, false); assert.equal(f.ratio.show, false);
+    assert.equal(f.effectiveShare.show, false); assert.match(f.effectiveShare.reason, /篩選/); assert.equal(f.filtered, true);
+    // 留 R1、R2、R4：只有 R1–R2 相鄰 → 休息 10
+    close(L.badmintonWorkRest(m, new Set(['R1', 'R2', 'R4'])).rest.value, 10, 1e-9);
+    // R2 沒有時間：R1–R2、R2–R3 的休息都不算 → 休息 20（R3–R4、R4–R5）
+    const un = fakeMatch({ rallies: five, pos: shuttle, shots: 0 });
+    un.rallies[1].tStart = null; un.rallies[1].tEnd = null;
+    const u = L.badmintonWorkRest(un);
+    close(u.rest.value, 20, 1e-9); close(u.work.value, 40, 1e-9); assert.equal(u.untimed, 1);
+  }],
+  ['沒有東西可以算的不寫成 0：一個回合時休息、比值、有效比例、密度寫「資料不足」', (L) => {
+    const one = L.badmintonWorkRest(fakeMatch({ rallies: [[2, 9, 1]], pos: shuttle }));
+    assert.equal(one.work.show, true);
+    for (const k of ['rest', 'ratio', 'effectiveShare', 'density']) { assert.equal(one[k].show, false, k); assert.match(one[k].reason, /資料不足/, k); }
+  }],
   ['擊球頻率：人工標記＝量測（平均拍數 ÷ 回合時間）；自動＝估計並標建議', (L) => {
     const m = fakeMatch({ rallies: twoGames, pos: shuttle });
     const r = L.shotRateOf(m);
@@ -141,11 +164,17 @@ const checks = [
     const a = L.shotRateOf(fakeMatch({ rallies: twoGames.map(x => [...x, true]), pos: shuttle }));
     assert.equal(a.value.level, 'estimate'); assert.equal(a.suggested, true); assert.ok(a.value.err > 0);
   }],
-  ['搭檔間距：同隊兩人縱向差 2.5 m、橫向一樣 → 間距中位數 2.5 m、前後站位 100 %；± 有限', (L) => {
-    const m = fakeMatch({ rallies: twoGames, pos: shuttle });
-    const P = L.badmintonLoad(m).partner.Us;
-    close(P.gap.value, 2.5, 1e-6); assert.ok(Number.isFinite(P.gap.err));
+  ['搭檔間距：同隊兩人縱向差 2.5 m、橫向一樣（加 4 cm 抖動）→ 間距中位數約 2.5 m、前後站位 100 %；間距的 ± ＝ √((中位數·σk)² + 2·雜訊²)；比例 100 % 時 ± 也不是 0（加半個）', (L) => {
+    // 位置加一點固定的抖動（約 4 cm），讓雜訊項不是 0
+    const jit = (code, t) => { const [x, y] = shuttle(code, t); const k = code.length; return [x + 0.04 * Math.sin(t * 91.7 + k), y + 0.04 * Math.sin(t * 57.3 + 2 * k)]; };
+    const m = fakeMatch({ rallies: twoGames, pos: jit });
+    const out = L.badmintonLoad(m), P = out.partner.Us;
+    close(P.gap.value, 2.5, 0.1);
+    assert.ok(out.players.filter(p => p.team === 'Us').every(p => p.noise > 0.005), '近端的雜訊估得到');
+    const noise = [out.players.find(p => p.code === 'Us_A').noise, out.players.find(p => p.code === 'Us_B').noise].sort((a, b) => a - b);
+    close(P.gap.err, Math.hypot(P.gap.value * 0.01, Math.SQRT2 * (noise[0] + noise[1]) / 2), 1e-6, '間距的 ±');
     assert.equal(P.frontBack.value, 1);
+    const pt = (5 + 0.5) / 6; close(P.frontBack.err, Math.sqrt(pt * (1 - pt) / 5), 1e-9, '比例的 ±（5 個回合）');
   }],
   ['涵蓋面積：二維常態 σx = 1、σy = 0.5 的 95 % 橢圓 π·5.991·0.5（±8 %）；比例尺項＝2·σk·面積；位置雜訊讓面積偏大的幅度算進 ±', (L) => {
     let a = 1; const R = () => { a = (a * 16807) % 2147483647; return a / 2147483647; };
@@ -164,6 +193,9 @@ const checks = [
     const dN = Math.hypot(0, -14 + 3.35, 6), dF = Math.hypot(0, -14 - 3.35, 6);
     close(i.sigmaK.near, Math.hypot(0.1 / dN, 2 * 0.01 / 13.4), 1e-5); close(i.sigmaK.far, Math.hypot(0.1 / dF, 2 * 0.01 / 13.4), 1e-5);
     assert.equal(i.nearTeam, 'Opp'); assert.equal(L.trackLoadInfo({}), null);
+    // 太大的（≥ 0.5）不存（第 1 輪審查第 1 項：只用四個點校正時可能 > 1，存進去之後整場打不開）
+    assert.equal(L.trackLoadInfo({ ...cam, sigmaC: 8 }), null);
+    assert.equal(L.trackLoadInfo({ ...cam, sigmaC: 0.1, C: [0, -14, 6], groundSigma: () => ({ major: 10 }) }), null);
   }],
   ['閘門：加減速隱藏；輸出裡沒有加減速的數字', (L) => {
     assert.equal(L.GATES.accel, 'hidden');
@@ -178,16 +210,23 @@ test('羽球外部負荷：validateMatch 保留 track.load、拒絕格式錯的�
   const v = validateMatch(m);
   assert.equal(v.ok, true, v.errors?.join());
   assert.deepEqual(v.match.track.load, { nearTeam: 'Us', sigmaK: { near: 0.01, far: 0.02 } });
-  const bad = validateMatch({ ...m, track: { ...m.track, load: { nearTeam: 'X', sigmaK: { near: 0.01, far: 0.02 } } } });
-  assert.equal(bad.ok, false);
+  // 不合格的 track.load（第 1 輪審查第 1 項）：比賽紀錄照樣能開，只是丟掉 track.load、在 warnings 記一句；已經存下來的壞紀錄也能開
+  for (const load of [{ nearTeam: 'X', sigmaK: { near: 0.01, far: 0.02 } }, { nearTeam: 'Us', sigmaK: { near: 1.2, far: 0.3 } }, { nearTeam: 'Us', sigmaK: { near: 0.2, far: 0.6 } }]) {
+    const bad = validateMatch(JSON.parse(JSON.stringify({ ...m, track: { ...m.track, load } })));
+    assert.equal(bad.ok, true, bad.errors?.join());
+    assert.equal(bad.match.track.load, undefined); assert.ok(bad.warnings.some(w => /track\.load/.test(w)));
+    assert.equal(cleanTrackLoad({ ...m, track: { ...m.track, load } }).track.load, undefined, '存檔前拿掉');
+  }
+  assert.equal(cleanTrackLoad(m), m, '合格的原樣');
+  assert.equal(TRACK_SIGMA_K_MAX, 0.5);
   const noLoad = fakeMatch({ rallies: twoGames, pos: shuttle, load: null });
   assert.deepEqual(movementStats(validateMatch(noLoad).match), movementStats(v.match));
   assert.deepEqual(movementStats(validateMatch(noLoad).match), movementStats(noLoad));
 });
 
-test('羽球外部負荷：真的自動分析（模擬觀測 → analyzeObservations → track.load），近端那一隊的距離加總和真值相差 ≤ 15 %（2 場；同隊兩人的身分可能對調，所以比加總）', () => {
-  for (const seed of [3, 5]) {
-  const sim = simulateObservations({ seed, rallies: 6, discipline: 'MD' });
+test('羽球外部負荷：真的自動分析（模擬觀測 → analyzeObservations → track.load），近端那一隊的距離加總和真值相差 ≤ 15 %，而且真值在 ± 2 個標準差內（4 場 × 12 回合；第 1 輪審查第 4 項）', () => {
+  for (const seed of [1, 3, 5, 9]) {
+  const sim = simulateObservations({ seed, rallies: 12, discipline: 'MD' });
   const cam = calibrateBadminton(sim.calibPoints, { width: 1280, height: 720 });
   const out = analyzeObservations({ frames: sim.frames, cam, meta: sim.meta, fps: sim.fps, audio: sim.audio });
   const m = validateMatch({ ...out.match, track: { ...out.match.track, load: LOAD.trackLoadInfo(cam, sim.meta.nearTeam) } }).match;
@@ -203,6 +242,7 @@ test('羽球外部負荷：真的自動分析（模擬觀測 → analyzeObservat
   }
   const team = L.teams[near[0].team].dist;
   assert.ok(Math.abs(team.value - D) / D <= 0.15, `種子 ${seed}：${team.value.toFixed(1)} ± ${team.err.toFixed(1)} vs 真值 ${D.toFixed(1)}`);
+  assert.ok(Math.abs(team.value - D) <= 2 * team.err, `種子 ${seed}：${team.value.toFixed(1)} ± ${team.err.toFixed(1)} 沒有涵蓋真值 ${D.toFixed(1)}`);
   }
 });
 
@@ -216,6 +256,12 @@ const MUTANTS = [
   ['每回合距離除錯數', [["distPerRally: perEst(dist, nearWins.length,", "distPerRally: perEst(dist, wins.length,"]]],
   ['只算回合進行中沒有做', [['near.push(ok && isNear ? p : gap); far.push(ok && !isNear ? p : gap);', 'near.push(isNear ? p : gap); far.push(!isNear ? p : gap);']]],
   ['比例尺誤差少了相機位置那一項', [['const a = fin(cam.sigmaC) && d > 0 ? cam.sigmaC / d : NaN;', 'const a = NaN;']]],
+  ['比例尺誤差沒有上限', [['if (!fin(near) || !fin(far) || near >= TRACK_SIGMA_K_MAX || far >= TRACK_SIGMA_K_MAX) return null;', 'if (!fin(near) || !fin(far)) return null;']]],
+  ['篩選沒選到的回合也當成相鄰', [['const ok = (!want || want.has(r.id)) && fin(a) && fin(b) && b > a;', 'const ok = fin(a) && fin(b) && b > a;'], ['  const list = all.map(r => {', '  const list = all.filter(r => !want || want.has(r.id)).map(r => {']]],
+  ['沒有時間的回合被拿掉（前後變成相鄰）', [['    return { tStart: ok ? a : null, tEnd: ok ? b : null, game: r.game ?? 1, auto: !!r.auto, sel: !want || want.has(r.id) };\n  });', '    return { tStart: ok ? a : null, tEnd: ok ? b : null, game: r.game ?? 1, auto: !!r.auto, sel: !want || want.has(r.id) };\n  }).filter(x => x.tStart != null);']]],
+  ['沒有休息時寫成 0', [['work: n ? work : null, rest: !edited && nr ? rest : null, n,', 'work: n ? work : null, rest: !edited ? rest : null, n,']]],
+  ['間距的 ± 少了雜訊項', [['fin(noise) ? Math.SQRT2 * noise : NaN) : NaN;', '0) : NaN;']]],
+  ['比例的 ± 沒有加半個', [['const pt = fin(fb) && nR > 0 ? (fb * nR + 0.5) / (nR + 1) : NaN;', 'const pt = fin(fb) && nR > 0 ? fb : NaN;']]],
 ];
 test(`羽球 load.js：故意改壞每一處，檢查都會抓到（${MUTANTS.length} 處）`, async () => {
   const src = fs.readFileSync(path.join(DIR, 'load.js'), 'utf8');

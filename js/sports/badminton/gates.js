@@ -5,7 +5,8 @@ export const GATES = {
   // B.5 移動距離、速度區間、高速移動：估計 ±（取代原本「移動」表裡沒有誤差標示的距離；movementStats 本身不改）。遠端的時段信心低、不列入全隊加總
   dist: 'estimate',
   zones: 'estimate',
-  hsr: 'estimate',
+  // B.5 高速移動次數：隱藏（第 1 輪審查第 5 項；理由與打開條件同排球的閘門表）
+  hsr: 'hidden',
   hsrFar: 'hidden',
   // B.5 每回合、每拍的移動距離
   distPerRally: 'estimate',

@@ -6,6 +6,7 @@
 import { scoreTimeline, gameScores } from './rules.js';
 import { deriveMatch, totalShotsOf, durationOf } from './derive.js';
 import { SHOT_GROUPS, groupOf, playersOf, TEAM_NAME } from './vocab.js';
+import { PRESS_SD } from './load.js';
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 const nameOf = (match, code) => {
@@ -69,11 +70,11 @@ export function summarySpec(match, o = {}) {
   const mu = teamMix('Us'), mo = teamMix('Opp');
   const longest = pts.reduce((m, r) => Math.max(m, totalShotsOf(r) || 0), 0);
   const L = o.load;
-  const fmt = (e, d) => (e && e.show && fin(e.value) ? e.value.toFixed(d) : '—');
+  const fmt = (e, d) => (e && e.show && fin(e.value) ? (e.level === 'estimate' && fin(e.err) ? `${e.value.toFixed(d)} ± ${e.err.toFixed(d)}` : e.value.toFixed(d)) : '—');
   const durs = pts.map(durationOf).filter(fin);
   const footer = [
     ['數字來自人工標記；旋轉、技術、落點是標記者的判讀。', 'muted'],
-    L && L.hasTimes ? [`時間是看影片按鍵記的（每個時刻 ±0.4 秒）；工作：休息 ${fmt(L.ratio, 2)}（估計）。`, 'muted'] : ['沒有回合時間（不是用影片記的），所以沒有時間結構。', 'muted'],
+    L && L.hasTimes ? [`時間是看影片按鍵記的（每個時刻 ±${PRESS_SD} 秒）；工作：休息 ${fmt(L.ratio, 2)}（估計）。`, 'muted'] : ['沒有回合時間（不是用影片記的），所以沒有時間結構。', 'muted'],
     ['沒有移動距離：程式沒有追蹤球員的位置。', 'muted'],
     match.meta.demo ? ['模擬資料：示範用，不是真實比賽。', 'warn'] : null,
   ].filter(Boolean);

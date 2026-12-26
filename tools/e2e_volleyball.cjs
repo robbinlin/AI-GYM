@@ -607,11 +607,29 @@ async function scienceChecks(page, { R, check, idle, overflow, shot, W }) {
   await page.waitForTimeout(150);
   await edits(() => page.click('#vb-axis-confirm'));
   const c1 = await R(() => ({ pressed: document.querySelector('#vb-axis-confirm').getAttribute('aria-pressed'), sug: document.querySelectorAll('#vb-axis-chips .matchov-suggest').length, dis: document.querySelector('#vb-card-make').disabled, conf: window.__motionlab.state.volleyball.results.state.history.opts.confirmed }));
-  check('確認回合：按鈕變成已確認、這個回合的事件不再標「建議」、總結卡可以產生', c1.pressed === 'true' && c1.sug === 0 && !c1.dis && c1.conf?.length === 1, JSON.stringify(c1));
+  check('確認回合：按鈕變成已確認、這個回合的事件不再標「建議」、總結卡可以產生', c1.pressed === 'true' && c1.sug === 0 && !c1.dis && Object.keys(c1.conf || {}).length === 1, JSON.stringify(c1));
   await page.click('#vb-card-make');
   await page.waitForSelector('#vb-card-img', { timeout: 20000 });
   const card = await R(() => window.__motionlab.state.volleyball.results.science.state.card);
   check('總結卡：1080×1350、只放 1 個確認的回合', card && card.width === 1080 && card.height === 1350 && card.rallies === 1 && card.size > 20000, JSON.stringify(card));
+  // 確認之後改了這個回合的內容（刪一個觸球 → 事件重新判斷）：回到未確認、提示重新確認、總結卡不能產生；復原之後又是已確認
+  const rk = await R(() => { const s = window.__motionlab.state.volleyball.results.state; return s.res.events.filter(e => e.rally === 0 && e.kind !== 'entry' && e.type !== 'entry')[1]?.key; });
+  await edits(() => R((k) => window.__motionlab.state.volleyball.results.edit({ type: 'contactRemove', key: k }), rk));
+  await R(() => window.__motionlab.state.volleyball.results.seek(window.__motionlab.state.volleyball.results.state.res.rallies[0].start + 0.01));
+  await page.waitForTimeout(150);
+  const chg = await R(() => ({ state: document.querySelector('#vb-axis-confirm').dataset.state, text: document.querySelector('#vb-axis-confirm').textContent, note: !!document.querySelector('#vb-axis-changed'), sug: document.querySelectorAll('#vb-axis-chips .matchov-suggest').length, chips: document.querySelectorAll('#vb-axis-chips .chip').length, card: document.querySelector('#vb-card-make').disabled }));
+  check('確認回合：之後回合的內容變了 → 回到「建議」、提示重新確認、總結卡不能產生', chg.state === 'changed' && chg.note && chg.sug === chg.chips && chg.chips > 0 && chg.card && /重新確認/.test(chg.text), JSON.stringify(chg));
+  await edits(() => page.click('#vb-undo'));
+  await R(() => window.__motionlab.state.volleyball.results.seek(window.__motionlab.state.volleyball.results.state.res.rallies[0].start + 0.01));
+  await page.waitForTimeout(150);
+  check('確認回合：復原那一步之後又是已確認', await R(() => document.querySelector('#vb-axis-confirm').dataset.state === 'sure' && !document.querySelector('#vb-card-make').disabled));
+  // 比分：還有沒確認的得分方時，標頭不把比分當成事實
+  await R(() => { const s = window.__motionlab.state.volleyball.results; s.seek(s.state.replay.t1); });
+  await page.waitForTimeout(200);
+  const sc = await R(() => window.__motionlab.state.volleyball.results.science.state.overlay.last?.header);
+  check('播放標註：有沒確認的得分方時，標頭寫「比分未記錄」', sc && sc.hasScore && sc.known === false, JSON.stringify(sc));
+  await R(() => window.__motionlab.state.volleyball.results.seek(window.__motionlab.state.volleyball.results.state.res.rallies[0].start + 0.01));
+  await page.waitForTimeout(150);
   // 接發評分：教練模式記分、改分、復原、清除
   const recvKeys = await R(() => [...document.querySelectorAll('#vb-rate-table tbody tr')].map(tr => tr.dataset.key));
   check('接發評分：每一次接發球一列', recvKeys.length >= 1, JSON.stringify(recvKeys));
@@ -629,7 +647,7 @@ async function scienceChecks(page, { R, check, idle, overflow, shot, W }) {
   if (k1) await edits(() => page.selectOption(`#vb-rate-table tr[data-key="${k1}"] select`, 'error'));
   // 匯出分析檔保留評分與確認
   const ex = await R(() => JSON.parse(window.__motionlab.state.volleyball.results.exportJson()).opts);
-  check('接發評分：分析檔（JSON）保留評分與回合確認', ex.recvRatings?.[k0]?.s === 3 && (!k1 || ex.recvRatings?.[k1]?.s === 0) && ex.confirmed?.length === 1, JSON.stringify(ex.recvRatings));
+  check('接發評分：分析檔（JSON）保留評分與回合確認', ex.recvRatings?.[k0]?.s === 3 && (!k1 || ex.recvRatings?.[k1]?.s === 0) && Object.keys(ex.confirmed || {}).length === 1, JSON.stringify(ex.recvRatings));
   // 修正紀錄的文字不帶分數
   const hist = await R(() => document.querySelector('.vb-hist')?.textContent || '');
   check('接發評分：修正紀錄只寫「記一次接發球評分」，不帶分數', /記一次接發球評分/.test(hist) && !/[0-3] 分/.test(hist), hist.slice(0, 80));

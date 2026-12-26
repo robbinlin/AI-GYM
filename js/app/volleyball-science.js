@@ -4,7 +4,7 @@
 //   總結卡（只放確認過的回合）與匯出標註影片。
 // 數字全部來自 js/sports/volleyball/{load,rating,overlay-data}.js；這裡只負責排版。評分與回合確認是修正紀錄的一步（api.edit），可以復原。
 // 練習模式在按「揭曉」之前，DOM 裡不會出現教練的分數或原因（列表、平均表、修正紀錄、總結卡都不帶）。
-import { volleyballLoad, rallyKey, VB_LOAD } from '../sports/volleyball/load.js';
+import { volleyballLoad, rallyKey, rallyFingerprint, confirmState, VB_LOAD } from '../sports/volleyball/load.js';
 import { RECV_REASONS, REASON_NAME, ratingRows, receptions, ratingsCsv } from '../sports/volleyball/rating.js';
 import { overlayData, summarySpec, confirmedSet } from '../sports/volleyball/overlay-data.js';
 import { touches } from '../sports/volleyball/ui-values.js';
@@ -47,7 +47,8 @@ export function createScience(api) {
     st.card = null;
     for (const id of ['vb-axis', 'vb-rate', 'vb-load', 'vb-card', 'vb-live-host']) $('#' + id)?.replaceChildren();
   }
-  const conf = () => confirmedSet(api.opts);
+  const conf = () => confirmedSet(api.res, api.opts);
+  const changedSet = () => confirmState(api.res, api.opts?.confirmed).changed;
   const ratings = () => api.opts?.recvRatings || {};
   const label = (tr) => playerLabel(tr);
 
@@ -109,14 +110,14 @@ export function createScience(api) {
     const draft = h('p', { class: 'fine', id: 'vb-axis-draft', style: { color: 'var(--warn)', margin: '0 0 6px' } }, DRAFT_LINE, '：事件類型實測只有約一半正確；虛線框是信心低的事件，標「建議」的是還沒有人工確認的回合。');
     if (!rs.length) { host.replaceChildren(draft, h('p', { class: 'fine', text: '沒有找到回合。' })); return; }
     const i = Math.max(0, ri);
-    const r = rs[i], key = rallyKey(r), sure = conf().has(key);
+    const r = rs[i], key = rallyKey(r), sure = conf().has(key), changed = !sure && changedSet().has(key);
     const go = (k) => { const x = rs[k]; if (x) { api.pause(); api.seek(x.start); } };
     const head = h('div', { class: 'transport wrap', style: { alignItems: 'center' } },
       h('button', { type: 'button', class: 'btn small', id: 'vb-axis-prev', 'aria-label': '上一個回合', disabled: i <= 0 ? true : null, onclick: () => go(i - 1) }, '◀'),
       h('b', { id: 'vb-axis-title', text: `第 ${i + 1} 回合（共 ${rs.length}）${ri < 0 ? '・還沒開始' : ''}` }),
       h('button', { type: 'button', class: 'btn small', id: 'vb-axis-next', 'aria-label': '下一個回合', disabled: i >= rs.length - 1 ? true : null, onclick: () => go(i + 1) }, '▶'),
-      h('button', { type: 'button', class: `btn small${sure ? ' on' : ''}`, id: 'vb-axis-confirm', 'aria-pressed': String(sure), 'data-key': key,
-        onclick: () => api.edit({ type: sure ? 'rallyUnconfirm' : 'rallyConfirm', key }) }, sure ? '已確認（按這裡取消）' : '確認這個回合'));
+      h('button', { type: 'button', class: `btn small${sure ? ' on' : ''}`, id: 'vb-axis-confirm', 'aria-pressed': String(sure), 'data-key': key, 'data-state': sure ? 'sure' : changed ? 'changed' : 'none',
+        onclick: () => api.edit(sure ? { type: 'rallyUnconfirm', key } : { type: 'rallyConfirm', key, fp: rallyFingerprint(api.res, r) }) }, sure ? '已確認（按這裡取消）' : changed ? '重新確認這個回合' : '確認這個回合'));
     const list = ri >= 0 ? ev : touches(api.res).filter(e => e.rally === i);
     const chips = h('div', { class: 'chips', id: 'vb-axis-chips', role: 'list', 'aria-label': `第 ${i + 1} 回合的事件` });
     list.forEach((e, k) => {
@@ -130,8 +131,10 @@ export function createScience(api) {
       }, h('b', { text: EVENT_GLYPH[e.type] || '?' }), EVENT_NAME[e.type] || '觸球', sure ? null : h('span', { class: 'matchov-suggest', text: '建議' })));
     });
     if (!list.length) chips.append(h('span', { class: 'fine', text: '這個回合沒有找到觸球。' }));
-    host.replaceChildren(draft, head, chips,
-      h('p', { class: 'fine', style: { marginTop: '6px' } }, sure ? '這個回合已經人工確認：事件類型、觸球者與得分方會用在總結卡。' : '對照影片檢查事件（類型錯了在下方「事件」表改），沒問題之後按「確認這個回合」；只有確認過的回合會放進總結卡。'));
+    host.replaceChildren(draft, head,
+      changed ? h('p', { class: 'notice', id: 'vb-axis-changed', style: { margin: '6px 0' } }, '內容已變，請重新確認：確認之後這個回合的事件、觸球者、得分方或開始結束時刻被重新判斷過，已經回到「建議」。') : null,
+      chips,
+      h('p', { class: 'fine', style: { marginTop: '6px' } }, sure ? '這個回合已經人工確認：事件類型、觸球者、得分方與回合的開始結束時刻會用在總結卡與工作休息（之後有修正讓內容變了，會自動回到未確認）。' : '對照影片檢查事件（類型錯了在下方「事件」表改）、觸球者、得分方以及回合的開始與結束時刻，沒問題之後按「確認這個回合」；只有確認過的回合會放進總結卡。'));
   }
 
   // ---------- 接發球評分 ----------
@@ -187,7 +190,7 @@ export function createScience(api) {
     });
     const T = ratingRows(api.res, R, { only: st.revealed, self: st.self });
     return h('div', {},
-      h('p', { class: 'fine' }, '先看影片自己評一次，按「揭曉」才會看到教練的分數與原因。下面的平均只算已經揭曉的球，一球一球累計。'),
+      h('p', { class: 'fine' }, '先看影片自己評一次，按「揭曉」才會看到教練的分數與原因。下面的平均只算已經揭曉的球，一球一球累計。這不是保密機制（切回「教練評分」或下載分析檔都看得到分數）：請教練先評完，再把裝置交給球員。'),
       h('div', { class: 'table-wrap vb-scroll' }, h('table', { class: 'vb-table', id: 'vb-practice-table' },
         h('thead', {}, h('tr', {}, ...['時間', '接發者', '自己評', '教練'].map(t => h('th', { text: t })))), h('tbody', {}, ...rows))),
       st.revealed.size ? avgTable(T, true) : h('p', { class: 'fine', id: 'vb-practice-empty', text: '還沒有揭曉任何一球。' }),
@@ -221,17 +224,19 @@ export function createScience(api) {
     const host = $('#vb-load'); if (!host) return;
     const L = loadOf();
     const el = (e, unit, digits = 0, name = '', errDigits = digits) => estEl(e, { unit, digits, errDigits, name }) || h('span', { class: 'fine', text: '—' });
+    // 高速移動次數的閘門是隱藏時（第 1 輪審查第 5 項），整欄不出現
+    const withHsr = L.players.some(p => p.hsr.level !== 'hidden');
     const rows = L.players.map(p => {
       const tr = (api.res.tracks || []).find(t => t.id === p.id);
       return h('tr', { 'data-id': String(p.id), 'data-side': p.side, 'data-low': String(p.low), 'data-total': String(p.inTotal), class: p.low ? 'low' : '' },
         h('td', { class: 'name' }, h('i', { class: 'sw', style: { background: TEAM_COLOR[p.team] } }), h('span', { text: tr ? playerLabel(tr) : `#${p.id}` })),
         h('td', { text: SIDE_NAME[p.side] }),
         h('td', { 'data-k': 'dist' }, el(p.dist, 'm', 0, '移動距離', 1)),
-        h('td', { 'data-k': 'hsr' }, p.hsr.level === 'hidden' ? h('span', { class: 'fine', text: p.side === 'far' ? '不顯示（遠端）' : '不顯示（信心低）' }) : el(p.hsr, '次', 0, '高速移動', 1)),
+        withHsr ? h('td', { 'data-k': 'hsr' }, p.hsr.level === 'hidden' ? h('span', { class: 'fine', text: p.side === 'far' ? '不顯示（遠端）' : '不顯示（信心低）' }) : el(p.hsr, '次', 0, '高速移動', 1)) : null,
         h('td', { 'data-k': 'conf' }, p.low ? h('span', { class: 'conf conf-low', title: p.lowWhy.join('；'), text: '信心低' }) : h('span', { class: 'conf conf-medium', text: '一般' })),
         h('td', { 'data-k': 'why', class: 'reason', text: p.lowWhy.join('；') || '—' }));
     });
-    const teamRow = (team) => { const T = L.teams[team]; return h('tr', { 'data-team': team, style: { fontWeight: '700' } }, h('td', { class: 'name', text: `${team} 隊加總` }), h('td', { text: `${T.n} 人` }), h('td', { 'data-k': 'dist' }, el(T.dist, 'm', 0, `${team} 隊移動距離`, 1)), h('td', { text: '' }), h('td', { text: T.excluded ? `未列入 ${T.excluded} 人` : '' }), h('td', { text: '' })); };
+    const teamRow = (team) => { const T = L.teams[team]; return h('tr', { 'data-team': team, style: { fontWeight: '700' } }, h('td', { class: 'name', text: `${team} 隊加總` }), h('td', { text: `${T.n} 人` }), h('td', { 'data-k': 'dist' }, el(T.dist, 'm', 0, `${team} 隊移動距離`, 1)), withHsr ? h('td', { text: '' }) : null, h('td', { text: T.excluded ? `未列入 ${T.excluded} 人` : '' }), h('td', { text: '' })); };
     const W = L.workRest;
     const tile = (k, e, unit, d, sub) => h('div', { class: 'tile', 'data-k': k }, h('div', { class: 'k', text: sub }), h('div', { class: e?.show ? 'v' : 'n' }, el(e, unit, d, sub)));
     const zoneHead = ['球員', ...L.players[0]?.zones.map(z => `${fmtNum(z.from, 1)}${Number.isFinite(z.to) ? `–${fmtNum(z.to, 1)}` : ' 以上'} m/s`) || []];
@@ -251,9 +256,9 @@ export function createScience(api) {
     host.replaceChildren(
       h('p', { class: 'fine' }, '這些都是由單一鏡頭的地面追蹤算的估計值；追蹤與回合是自動結果（草稿），沒有和穿戴式裝置或其他設備比對過。「估計」旁的 ± 是 1 個標準差，點「公式」看算法與輸入。'),
       h('div', { class: 'table-wrap vb-scroll' }, h('table', { class: 'vb-table', id: 'vb-load-table' },
-        h('thead', {}, h('tr', {}, ...['球員', '位置', '移動距離', `高速移動（≥ ${fmtNum(L.opts.hsr, 1)} m/s）`, '信心', '原因'].map(t => h('th', { text: t })))),
+        h('thead', {}, h('tr', {}, ...['球員', '位置', '移動距離', ...(withHsr ? [`高速移動（≥ ${fmtNum(L.opts.hsr, 1)} m/s）`] : []), '信心', '原因'].map(t => h('th', { text: t })))),
         h('tbody', {}, ...rows, teamRow('A'), teamRow('B')))),
-      h('p', { class: 'fine' }, '遠端（離鏡頭遠的半場）與位置雜訊大的球員：位置誤差可到 1 m 以上、站著也會累積距離，所以標信心低、不列入全隊加總，遠端的高速移動次數不顯示。'),
+      h('p', { class: 'fine' }, '遠端（離鏡頭遠的半場）、位置雜訊大或雜訊在相鄰格之間相關的球員：位置誤差可到 1 m 以上、站著也會累積距離，所以標信心低、不列入全隊加總。距離只給整段片段（每回合的距離只有幾公尺、± 太大，這一版不給）。'),
       h('h3', { text: '回合工作與休息' }),
       h('div', { class: 'tiles', id: 'vb-load-wr' },
         tile('work', W.work, '秒', 1, '回合時間合計'), tile('rest', W.rest, '秒', 1, '回合間休息合計'), tile('ratio', W.ratio, '', 2, '工作：休息（比值）'),
@@ -263,7 +268,7 @@ export function createScience(api) {
         h('div', { class: 'table-wrap vb-scroll' }, h('table', { class: 'vb-table', id: 'vb-load-zones-table' }, h('thead', {}, h('tr', {}, ...zoneHead.map(t => h('th', { text: t })))), h('tbody', {}, ...zoneRows))),
         h('p', { class: 'fine', text: '排球沒有速度區間的共識切法，預設 1.0、2.5、4.0 m/s 是暫定值；運科團隊有慣用的切法時在這裡改（只存在這台裝置）。' }),
         form, h('p', { class: 'fine', id: 'vb-load-zmsg', role: 'status' })),
-      h('p', { class: 'fine' }, '加減速次數與跳躍次數還沒有驗證，這一版不顯示。'));
+      h('p', { class: 'fine' }, '高速移動次數、加減速次數與跳躍次數還沒有通過驗證，這一版不顯示。'));
     scrollCues(host);
   }
 

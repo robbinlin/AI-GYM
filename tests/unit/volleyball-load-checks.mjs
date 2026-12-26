@@ -2,7 +2,7 @@
 // 同一個檔案的「故意改壞」部分把 load-core.js、load.js 各改壞一處，確認至少一項檢查會失敗。
 // 真值：合成軌跡（volleyball-load-synth.mjs，解析的 min-jerk 移動在 400 Hz 下積分）、手寫的回合序列、已知的相機。
 import assert from 'node:assert/strict';
-import { courtPath, addNoise, truthHsr, stillPts } from './volleyball-load-synth.mjs';
+import { courtPath, addNoise, truthHsr, stillPts, ar1Noise } from './volleyball-load-synth.mjs';
 
 const close = (a, b, tol, msg = '') => assert.ok(Math.abs(a - b) <= tol, `${msg} ${a} 應接近 ${b}（±${tol}）`);
 const relErr = (a, b) => (a - b) / b;
@@ -41,13 +41,14 @@ export const coreChecks = [
     for (const sk of [0.02, 0.05]) {
       const r = M.loadWithError(p.pts, { sigmaK: sk });
       close(r.distance.scale, sk * r.distance.value, 0.1 * sk * r.distance.value, `σk=${sk}`);
-      assert.equal(r.distance.bias, 0, '沒有雜訊');
-      close(r.distance.err, Math.hypot(r.distance.scale, r.distance.smooth), 1e-9, '只有比例尺項與平滑項');
+      assert.ok(r.distance.bias < 0.01 * r.distance.value, `沒有雜訊時雜訊項很小 ${r.distance.bias}`);
+      close(r.distance.err, Math.hypot(r.distance.scale, r.distance.bias, r.distance.smooth, r.distance.sampling), 1e-9, '四項的平方和');
+      assert.ok(r.distance.sampling >= 0 && r.distance.smooth >= 0);
     }
     const n = M.loadWithError(addNoise(p.pts, 0.15, 9), { sigmaK: 0 });
     const still = M.loadWithError(stillPts(60, 30, n.noise, 3), { sigmaK: 0 }).distance.value;
     assert.ok(n.distance.bias > 0.5 * still && n.distance.bias < 1.6 * still, `雜訊項 ${n.distance.bias.toFixed(1)}、靜止 ${still.toFixed(1)}`);
-    close(n.distance.err, Math.hypot(n.distance.bias, n.distance.smooth), 1e-9, 'σk = 0 時只有雜訊項與平滑項');
+    close(n.distance.err, Math.hypot(n.distance.bias, n.distance.smooth, n.distance.sampling), 1e-9, 'σk = 0 時沒有比例尺項');
     // 平滑項：沒有雜訊的軌跡，真值落在 ± 2 個標準差內（低通少算的部分有算進 ±）
     for (let k = 1; k <= 8; k++) { const q = courtPath(k, { fps: 10 }); const r = M.loadWithError(q.pts, { sigmaK: 0.005 }); assert.ok(Math.abs(r.distance.value - q.D) <= 2 * r.distance.err, `第 ${k} 條 ${r.distance.value.toFixed(1)} ± ${r.distance.err.toFixed(2)}，真值 ${q.D.toFixed(1)}`); }
     assert.ok(Number.isNaN(M.loadWithError(p.pts, {}).distance.err), '沒有比例尺誤差時 ± 是 NaN（介面寫缺什麼），不是 0');
@@ -59,29 +60,61 @@ export const coreChecks = [
     assert.ok(r.distance.value <= 2 * r.distance.err + 1, `靜止 ${r.distance.value.toFixed(1)} ± ${r.distance.err.toFixed(1)}`);
     assert.ok(M.loadWithError(stillPts(60, 1 / 0.24, 0.2, 12), { sigmaK: 0 }).flags.includes('noisy'));
   }],
+  ['取樣很稀而樣本很少（1.2 秒、6 筆）：估不到雜訊時不當成 0——± 是 NaN、標 noNoise（第 1 輪審查第 7 項）', (M) => {
+    for (const [sigma, seed] of [[0.3, 1], [0.15, 2], [0.3, 3]]) {
+      const r = M.loadWithError(stillPts(1.2, 1 / 0.24, sigma, seed), { sigmaK: 0.01 });
+      assert.equal(r.noise, null, `σ=${sigma}`); assert.ok(Number.isNaN(r.distance.err)); assert.ok(r.flags.includes('noNoise'));
+    }
+  }],
+  ['相鄰格相關的雜訊（一階自迴歸，每秒 30 格 ρ = 0.8、σ = 0.15 m）：估得到相關、標 correlated（各運動降成信心低）；每秒 10 格（ρ ≈ 0.5）時真值落在 ± 2 個標準差內', (M) => {
+    for (let s = 1; s <= 6; s++) {
+      const p = courtPath(s, { fps: 30 });
+      const r = M.loadWithError(ar1Noise(p.pts, 0.15, 0.8, 70 + s), { sigmaK: 0.01 });
+      assert.ok(r.flags.includes('correlated') || r.flags.includes('noisy'), `第 ${s} 條 ρ̂=${r.rho} σ̂=${r.noise}`);
+      assert.ok(r.rho > 0.3, `第 ${s} 條 ρ̂=${r.rho}`);
+      const q = courtPath(s, { fps: 10 });
+      const r10 = M.loadWithError(ar1Noise(q.pts, 0.15, 0.8 ** 3, 80 + s), { sigmaK: 0.01 });
+      assert.ok(Math.abs(r10.distance.value - q.D) <= 2 * r10.distance.err, `10 格第 ${s} 條 ${r10.distance.value.toFixed(1)} ± ${r10.distance.err.toFixed(1)} vs ${q.D.toFixed(1)}`);
+    }
+    // 雜訊項依相關係數模擬：和真的「站著、相關雜訊」的人被算出的距離差不多（white 時差很多）
+    const st = stillPts(60, 30, 0, 1);
+    const real = [1, 2, 3].map(k => M.loadWithError(ar1Noise(st, 0.15, 0.8, 200 + k), { sigmaK: 0 }).L.distance).reduce((a, b) => a + b, 0) / 3;
+    const model = M.stillBias(st, 0.15, {}, 0.8), white = M.stillBias(st, 0.15, {}, 0);
+    assert.ok(Math.abs(model - real) <= 0.35 * real && Math.abs(white - real) > 0.35 * real, `相關 ${model.toFixed(1)}、白雜訊 ${white.toFixed(1)}、真的 ${real.toFixed(1)}`);
+    // 白雜訊與沒有雜訊時不會被當成相關
+    for (const sigma of [0, 0.05]) { const p = courtPath(3, { fps: 30 }); assert.ok(!M.loadWithError(addNoise(p.pts, sigma, 5), { sigmaK: 0.01 }).flags.includes('correlated'), `σ=${sigma}`); }
+  }],
+  ['取樣項：每隔一點取樣再算的差；稀疏的取樣（每秒 4 筆）比密的（每秒 30 筆）大', (M) => {
+    const dense = M.loadWithError(courtPath(4, { fps: 30 }).pts, { sigmaK: 0 }), sparse = M.loadWithError(courtPath(4, { fps: 1 / 0.24 }).pts, { sigmaK: 0 });
+    assert.ok(sparse.distance.sampling > dense.distance.sampling && sparse.distance.sampling > 0, `${sparse.distance.sampling} vs ${dense.distance.sampling}`);
+    assert.equal(M.decimate([{ t: 0, x: 0, y: 0 }, { t: 1, x: 1, y: 0 }, { t: 2, x: 2, y: 0 }, { t: 3, x: null, y: null }, { t: 4, x: 4, y: 0 }]).length, 4);
+  }],
   ['速度區間：四段等速（0.5、2、3、5 m/s 各 10 秒）各區的時間 ±0.6 秒；每區的 ± 都是有限值', (M) => {
     const speeds = [0.5, 2, 3, 5], pts = []; let x = 0;
     for (let k = 0; k < 4; k++) for (let i = 0; i < 300; i++) { pts.push({ t: (k * 300 + i) / 30, x, y: 0 }); x += speeds[k] / 30; }
     const r = M.loadWithError(pts, { sigmaK: 0.02, opts: { zones: [1.0, 2.5, 4.0] } });
     r.zones.forEach((z, k) => { close(z.time.value, 10, 0.6, `區間 ${k}`); assert.ok(Number.isFinite(z.time.err) && Number.isFinite(z.distance.err)); });
+    // 區間距離的 ± 也有雜訊項（σk = 0 時照樣不是 0）
+    const n = M.loadWithError(addNoise(pts, 0.1, 3), { sigmaK: 0, opts: { zones: [1.0, 2.5, 4.0] } });
+    assert.ok(n.zones.some(z => z.distance.value > 1 && z.distance.err > 0.1), '區間距離的雜訊項');
   }],
-  ['高速移動：8 條軌跡的次數和真值相差 ≤ 20 %（σ = 0.05 m、每秒 30 格、門檻 4 m/s）；± 是有限值', (M) => {
-    let err = 0, n = 0;
-    for (let s = 1; s <= 8; s++) {
+  ['高速移動（閘門隱藏，誤差模型保留）：± 最少 1 次、不會是 0；有削峰項（窗寬減半再數一次的差）；12 條軌跡次數偏低、削峰項有反映', (M) => {
+    let atten = 0, under = 0;
+    for (let s = 1; s <= 12; s++) {
       const p = courtPath(s, { fps: 30, vpk: [3.5, 7] });
       const r = M.loadWithError(addNoise(p.pts, 0.05, 40 + s), { sigmaK: 0.01, opts: { hsr: { speed: 4.0 } } });
-      const tr = truthHsr(p, 4.0);
-      err += Math.abs(r.hsr.value - tr); n += tr;
-      assert.ok(Number.isFinite(r.hsr.err));
+      assert.ok(r.hsr.err >= 1, `第 ${s} 條 ±${r.hsr.err}`);
+      close(r.hsr.err, Math.max(1, Math.hypot(r.hsr.thr, r.hsr.timing, r.hsr.atten)), 1e-9);
+      atten += r.hsr.atten; under += truthHsr(p, 4.0) - r.hsr.value;
     }
-    assert.ok(n > 10 && err / n <= 0.2, `高速移動 ${err}/${n}`);
+    assert.ok(atten > 0 && under > 0, `削峰 ${atten}、少數 ${under}`);
   }],
   ['加總：比例尺項直接相加（同一台相機）、雜訊項平方和', (M) => {
     const a = { distance: { value: 100, scale: 3, bias: 4 } }, b = { distance: { value: 50, scale: 1, bias: 3 } };
     const s = M.sumDistance([a, b]);
     close(s.value, 150, 1e-12); close(s.err, Math.hypot(4, 5), 1e-12); assert.equal(s.n, 2);
-    const s2 = M.sumDistance([{ distance: { ...a.distance, smooth: 1 } }, { distance: { ...b.distance, smooth: 2 } }]);
-    close(s2.err, Math.hypot(4, 5, 3), 1e-12, '平滑項直接相加');
+    const s2 = M.sumDistance([{ distance: { ...a.distance, smooth: 1, sampling: 0.5 } }, { distance: { ...b.distance, smooth: 2, sampling: 1.5 } }]);
+    close(s2.err, Math.hypot(4, 5, 5), 1e-12, '平滑項與取樣項直接相加');
   }],
 ];
 
@@ -106,7 +139,7 @@ export const vbChecks = [
     const p3 = out.players.find(p => p.id === 3), p1 = out.players.find(p => p.id === 1);
     assert.equal(p3.side, 'far'); assert.equal(p3.low, true); assert.equal(p3.inTotal, false);
     assert.equal(p3.dist.level, 'estimate'); assert.equal(p3.hsr.level, 'hidden');
-    assert.equal(p1.side, 'near'); assert.equal(p1.inTotal, true); assert.equal(p1.hsr.level, 'estimate');
+    assert.equal(p1.side, 'near'); assert.equal(p1.inTotal, true); assert.equal(p1.hsr.level, 'hidden', '高速移動的閘門隱藏');
     assert.equal(out.teams.B.n, 0, '遠端不加總'); assert.equal(out.teams.B.dist.show, false);
     close(out.teams.A.dist.value, p1.dist.value + out.players.find(p => p.id === 2).dist.value, 1e-9, 'A 隊加總');
   }],
@@ -144,8 +177,43 @@ export const vbChecks = [
     const half = L.volleyballWorkRest({ rallies }, ['k1']);
     close(half.work.err, 0.5 * Math.SQRT2, 1e-6, '只有第 3 回合沒確認');
   }],
+  ['近端球員的距離「估不準」（± 超過 30 %）時也不列入全隊加總', (L) => {
+    const a = courtPath(1, { side: -1 }), b = courtPath(2, { side: -1 });
+    const res = { calib: { ...fakeCam(), sigmaC: 4 }, quality: { calibQuality: 'good' }, tracks: [fakeTrack(1, 'A', addNoise(a.pts, 0.05, 1)), fakeTrack(2, 'A', addNoise(b.pts, 0.05, 2))], rallies: [], events: [] };
+    const out = L.volleyballLoad(res);
+    assert.ok(out.players.every(p => !p.dist.show && p.side === 'near'), out.players.map(p => p.dist.reason).join('|'));
+    assert.ok(out.players.every(p => !p.inTotal)); assert.equal(out.teams.A.n, 0);
+  }],
+  ['相鄰格相關的雜訊：近端球員降成信心低、不列入加總，原因寫明', (L) => {
+    const a = courtPath(5, { side: -1 });
+    const res = { calib: fakeCam(), quality: { calibQuality: 'good' }, tracks: [fakeTrack(1, 'A', ar1Noise(a.pts, 0.15, 0.8, 9))], rallies: [], events: [] };
+    const p = L.volleyballLoad(res).players[0];
+    assert.equal(p.low, true); assert.equal(p.inTotal, false); assert.ok(p.lowWhy.some(w => /相關|雜訊/.test(w)), p.lowWhy.join());
+  }],
+  ['沒有東西可以算的不寫成 0：一個回合時休息、比值、有效比例、密度寫「資料不足」；沒有回合時工作也是', (L) => {
+    const one = L.volleyballWorkRest({ rallies: [{ index: 0, start: 2, end: 9, eventKeys: ['a'] }] }, []);
+    assert.equal(one.work.show, true);
+    for (const k of ['rest', 'ratio', 'effectiveShare', 'density']) { assert.equal(one[k].show, false, k); assert.match(one[k].reason, /資料不足/, k); }
+    const none = L.volleyballWorkRest({ rallies: [] }, []);
+    assert.equal(none.work.show, false); assert.match(none.work.reason, /資料不足/);
+  }],
+  ['回合確認：存指紋；之後回合的事件類型、觸球者、觸球數或邊界變了就回到未確認（changed）；舊版的鍵陣列一律當成內容已變', (L) => {
+    const ev = (key, t, type, team, player) => ({ key, t, type, team, player, rally: 0, kind: 'contact' });
+    const res = { rallies: [{ index: 0, start: 1, end: 6, eventKeys: ['s1', 'r1'], winner: 'B', endReason: 'in' }], events: [ev('s1', 1.2, 'serve', 'A', 7), ev('r1', 2, 'reception', 'B', 3)] };
+    const fp = L.rallyFingerprint(res, res.rallies[0]);
+    assert.deepEqual([...L.confirmState(res, { s1: fp }).sure], ['s1']);
+    const retyped = { ...res, events: [res.events[0], { ...res.events[1], type: 'dig' }] };
+    const c = L.confirmState(retyped, { s1: fp });
+    assert.equal(c.sure.size, 0); assert.deepEqual([...c.changed], ['s1']);
+    const removed = { ...res, events: [res.events[0]] };
+    assert.equal(L.confirmState(removed, { s1: fp }).sure.size, 0, '觸球被刪');
+    const moved = { ...res, rallies: [{ ...res.rallies[0], end: 6.5 }] };
+    assert.equal(L.confirmState(moved, { s1: fp }).sure.size, 0, '結束時刻變了');
+    const leg = L.confirmState(res, ['s1']);
+    assert.equal(leg.sure.size, 0); assert.equal(leg.changed.size, 1);
+  }],
   ['閘門：加減速、跳躍次數、自動接發評分是隱藏；輸出裡沒有加減速的數字', (L) => {
-    assert.equal(L.GATES.accel, 'hidden'); assert.equal(L.GATES.jumpCount, 'hidden'); assert.equal(L.GATES.recvAutoGrade, 'hidden');
+    assert.equal(L.GATES.accel, 'hidden'); assert.equal(L.GATES.jumpCount, 'hidden'); assert.equal(L.GATES.recvAutoGrade, 'hidden'); assert.equal(L.GATES.hsr, 'hidden');
     const res = { calib: fakeCam(), quality: {}, tracks: [fakeTrack(1, 'A', courtPath(1).pts)], rallies: [], events: [] };
     const p = L.volleyballLoad(res).players[0];
     assert.ok(!('accel' in p) && !('accelCount' in p) && !('decel' in p));

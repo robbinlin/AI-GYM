@@ -12,12 +12,20 @@
 //   trackLoadInfo(cam, nearTeam) → track.load
 import { loadWithError, sumDistance } from './load-core.js';
 import { temporalLoad, pairSpacing } from '../shared/external-load.js';
-import { est, gated, propagate } from '../shared/estimate.js';
+import { est as est0, gated, propagate } from '../shared/estimate.js';
+
+/** est 的包裝：數值是 0 而 ± 不是 0 時，30 % 的規則算出「±Infinity %」，原因改寫成白話（數字照樣不顯示）。 */
+function est(value, err, o) {
+  const e = est0(value, err, o);
+  if (!e.show && /Infinity/.test(e.reason)) e.reason = `估不準：數值幾乎是 0（± ${Number(err).toFixed(1)}）`;
+  return e;
+}
 import { GATES } from './gates.js';
 import { COURT } from './replay.js';
 import { nearTeamAt, sideChangesOf, isEdited } from './rules.js';
 import { playersOf, isDoubles } from './vocab.js';
 import { rallyStartTime, rallyEndTime } from './stats.js';
+import { TRACK_SIGMA_K_MAX } from './model.js';
 
 export { GATES };
 export const BM_LOAD = { zones: [1.0, 2.0, 3.5], hsr: 3.5 };
@@ -26,12 +34,12 @@ export const BOUNDARY_SD = 0.5;
 export const REFS = { load: ['Phomsoupha & Laffaye 2015（羽球比賽特性回顧）'], time: ['Cabello Manrique & González-Badillo 2003', 'Abián-Vicén et al. 2013'] };
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 const median = (a) => { const b = a.filter(fin).slice().sort((p, q) => p - q); if (!b.length) return null; const k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
-const NOTE_DIST = '由自動分析的地面位置（腳點，每秒 5 筆、只有主機位與信心高的樣本）算的移動距離：0.4 秒低通、速度低於 0.3 m/s 的不計，只算回合進行中。± 由校正的比例尺誤差與位置雜訊合成。';
+const NOTE_DIST = '由自動分析的地面位置（腳點，約每 0.24 秒一筆、只有主機位與信心高的樣本）算的移動距離：0.4 秒低通、速度低於 0.3 m/s 的不計，只算回合進行中。± 由校正的比例尺誤差、位置雜訊、低通與稀疏取樣少算的距離合成；在模擬比賽的真的自動分析上，數字比真值低 3–9 %（± 有涵蓋）。同隊兩人的身分可能對調，所以個人的數字要搭配身分檢查。';
 const NOTE_FAR = '這段時間在離鏡頭遠的半場：位置誤差大、距離會偏高，信心低，不列入全隊加總。';
 
 /**
  * 寫進 track.load 的資訊：相對比例尺誤差（相機位置的不確定 ÷ 相機到半場中心的距離，與重投影誤差 × 每像素公尺數 ÷ 球場長 13.4 m 的平方和）。
- * 球場座標裡近端是 y < 0。cam：校正的相機（calibrateBadminton）。算不出來時回傳 null。
+ * 球場座標裡近端是 y < 0。cam：校正的相機（calibrateBadminton）。算不出來、或任一半場 ≥ TRACK_SIGMA_K_MAX（0.5）時回傳 null。
  */
 export function trackLoadInfo(cam, nearTeam = 'Us') {
   if (!cam?.C) return null;
@@ -44,7 +52,8 @@ export function trackLoadInfo(cam, nearTeam = 'Us') {
     return Math.hypot(fin(a) ? a : 0, fin(b) ? b : 0);
   };
   const near = sig([0, -COURT.halfLength / 2]), far = sig([0, COURT.halfLength / 2]);
-  if (!fin(near) || !fin(far)) return null;
+  // 太大的（只用四個點在遠的半場校正時可能 > 1）不存：± 一定超過 30 %，數字本來就不會顯示；也和 validateMatch 的上限一致
+  if (!fin(near) || !fin(far) || near >= TRACK_SIGMA_K_MAX || far >= TRACK_SIGMA_K_MAX) return null;
   return { nearTeam: nearTeam === 'Opp' ? 'Opp' : 'Us', sigmaK: { near: +near.toFixed(5), far: +far.toFixed(5) } };
 }
 
@@ -79,11 +88,13 @@ export function splitSamples(match, code, o = {}) {
 const nValid = (s) => s.filter(p => fin(p.x)).length;
 
 function distEst(r, low, info) {
-  return est(r.distance.value, r.distance.err, {
+  const e = est(r.distance.value, r.distance.err, {
     level: 'estimate', inputs: { sigmaK: { value: r.sigmaK, label: '比例尺相對誤差', digits: 3 }, noise: { value: r.noise ?? 0, label: '位置雜訊（m）', digits: 2 } },
-    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項²)', note: low ? `${NOTE_DIST}${NOTE_FAR}` : NOTE_DIST, refs: REFS.load,
+    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項² + 平滑項² + 取樣項²)', note: low ? `${NOTE_DIST}${NOTE_FAR}` : NOTE_DIST, refs: REFS.load,
     missing: info ? [] : ['自動分析的校正資訊（重新自動分析後顯示）'],
   });
+  if (!e.show && e.reason === '算不出誤差範圍') e.reason = '資料不足：樣本太少，估不到位置雜訊，算不出誤差範圍';
+  return e;
 }
 /** 次數的估計值：0 次而 ± 不是 0 時改寫原因（30 % 的規則算不出比例）。 */
 export function countEst(value, err, o) {
@@ -129,9 +140,15 @@ export function badmintonLoad(match, o = {}) {
     for (const code of codes) {
       if (!match.track.players[code]) continue;
       const { near, far, team } = splitSamples(match, code, { wins, upTo: o.upTo });
-      const rN = loadWithError(near, { sigmaK: info ? info.sigmaK.near : NaN, opts });
+      const only = o.light ? 'distance' : undefined;
+      const rN = loadWithError(near, { sigmaK: info ? info.sigmaK.near : NaN, opts, only });
+      if (o.light) {
+        const noNear = nValid(near) < 2, lowL = rN.flags.includes('noisy') || rN.flags.includes('correlated');
+        players.push({ code, team, low: lowL, dist: noNear ? est(null, null, { level: 'estimate', noValueReason: '分析的片段裡一直在遠端，沒有近端的位置', missing: info ? [] : ['自動分析的校正資訊（重新自動分析後顯示）'] }) : gated(GATES, 'dist', distEst(rN, lowL, info)) });
+        continue;
+      }
       const rF = loadWithError(far, { sigmaK: info ? info.sigmaK.far : NaN, opts });
-      const lowN = rN.flags.includes('noisy');
+      const lowN = rN.flags.includes('noisy') || rN.flags.includes('correlated');
       const noNear = nValid(near) < 2;
       const dist = noNear ? est(null, null, { level: 'estimate', noValueReason: '分析的片段裡一直在遠端，沒有近端的位置', missing: info ? [] : ['自動分析的校正資訊（重新自動分析後顯示）'] }) : gated(GATES, 'dist', distEst(rN, lowN, info));
       const distFar = nValid(far) >= 2 ? gated(GATES, 'dist', distEst(rF, true, info)) : null;
@@ -155,28 +172,34 @@ export function badmintonLoad(match, o = {}) {
       raw.push({ code, team, r: rN, inTotal: dist.show && !lowN });
     }
   }
+  if (o.light) return { has, info, players, light: true };
   const teams = {};
   for (const team of ['Us', 'Opp']) {
     const inc = raw.filter(x => x.team === team && x.inTotal);
     const s = sumDistance(inc.map(x => x.r));
-    teams[team] = { n: inc.length, dist: inc.length ? gated(GATES, 'dist', est(s.value, s.err, { level: 'estimate', formula: 'Σ 這一隊球員在近端時段的距離；比例尺項相加、雜訊項平方和', note: '遠端的時段不列入加總。' })) : est(null, null, { level: 'estimate', noValueReason: '沒有可以加總的近端時段', missing: has && !info ? ['自動分析的校正資訊（重新自動分析後顯示）'] : [] }) };
+    teams[team] = { n: inc.length, dist: inc.length ? gated(GATES, 'dist', est(s.value, s.err, { level: 'estimate', formula: 'Σ 這一隊球員在近端時段的距離；比例尺項、平滑項、取樣項相加，雜訊項平方和', note: '遠端的時段不列入加總。' })) : est(null, null, { level: 'estimate', noValueReason: '沒有可以加總的近端時段', missing: has && !info ? ['自動分析的校正資訊（重新自動分析後顯示）'] : [] }) };
   }
   return {
     has, info, players, teams, opts: { zones, hsr: hsrSpeed },
-    workRest: badmintonWorkRest(match, wins), shotRate: shotRateOf(match, wins),
+    workRest: badmintonWorkRest(match, want), shotRate: shotRateOf(match, wins),
     partner: isDoubles(disc) && has ? partnerOf(match, players, wins, info, o.upTo) : null,
   };
 }
 
-/** 回合的時間與它的不確定度：自動分析的回合（rally.auto）每個邊界 ± BOUNDARY_SD 秒；人工標記的視為量測。 */
-function timed(wins) { return wins.map(w => ({ tStart: w.a, tEnd: w.b, game: w.r.game ?? 1, auto: !!w.r.auto })); }
-
 /**
- * 工作／休息（規格 B.5）：每一局分開算（局間休息不算進回合間休息），再合計。精華剪輯（回合之間不連續）不算休息。
- * 全部人工標記：量測；有自動的回合：估計（propagate，每個自動邊界 ± BOUNDARY_SD 秒）。
+ * 工作／休息（規格 B.5）：照比賽的順序列出**全部**回合，沒有時間的、和篩選沒選到的回合時間記成空的——
+ * 所以只有「前後相鄰、兩個都選到、都有時間」的回合之間才算休息（沒選到的回合不會被當成休息）。每一局分開算（局間休息不算），再合計。
+ * 有篩選（只選了一部分回合）時，有效比賽時間比例與回合密度不算（選到的回合之間夾著沒選的）；精華剪輯不算休息。
+ * 全部人工標記：量測；有自動的回合：估計（propagate，每個自動邊界 ± BOUNDARY_SD 秒）。want：要算的回合 id（Set；null＝全部）。
  */
-export function badmintonWorkRest(match, wins = windows(match, null)) {
-  const list = timed(wins);
+export function badmintonWorkRest(match, want = null) {
+  const all = match.rallies || [];
+  const filtered = !!want && all.some(r => !want.has(r.id));
+  const list = all.map(r => {
+    const a = fin(r.tStart) ? r.tStart : rallyStartTime(r), b = rallyEndTime(r);
+    const ok = (!want || want.has(r.id)) && fin(a) && fin(b) && b > a;
+    return { tStart: ok ? a : null, tEnd: ok ? b : null, game: r.game ?? 1, auto: !!r.auto, sel: !want || want.has(r.id) };
+  });
   const edited = isEdited(match);
   const games = [...new Set(list.map(x => x.game))];
   const agg = (l) => {
@@ -185,23 +208,34 @@ export function badmintonWorkRest(match, wins = windows(match, null)) {
       const T = temporalLoad(l.filter(x => x.game === g));
       work += T.work; rest += T.rest; span += T.span; n += T.n; nr += T.rests.length;
     }
-    return { work, rest, n, ratio: !edited && nr && rest > 0 ? work / rest : null, effectiveShare: !edited && span > 0 ? work / span : null, density: !edited && span > 0 ? n / (span / 60) : null, rest2: edited ? null : rest };
+    return {
+      work: n ? work : null, rest: !edited && nr ? rest : null, n,
+      ratio: !edited && nr && rest > 0 ? work / rest : null,
+      effectiveShare: !edited && !filtered && n >= 2 && span > 0 ? work / span : null,
+      density: !edited && !filtered && n >= 2 && span > 0 ? n / (span / 60) : null,
+    };
   };
   const A = agg(list);
-  const anyAuto = list.some(x => x.auto);
+  const timedSel = list.filter(x => fin(x.tStart));
+  const anyAuto = timedSel.some(x => x.auto);
+  const untimed = list.filter(x => x.sel && !fin(x.tStart)).length;
   const inputs = [];
-  list.forEach((x, i) => { inputs.push({ i, k: 'tStart', value: x.tStart, sd: x.auto ? BOUNDARY_SD : 0 }); inputs.push({ i, k: 'tEnd', value: x.tEnd, sd: x.auto ? BOUNDARY_SD : 0 }); });
+  list.forEach((x, i) => { if (fin(x.tStart)) { inputs.push({ i, k: 'tStart', value: x.tStart, sd: x.auto ? BOUNDARY_SD : 0 }); inputs.push({ i, k: 'tEnd', value: x.tEnd, sd: x.auto ? BOUNDARY_SD : 0 }); } });
   const rebuild = (vals) => { const l = list.map(x => ({ ...x })); inputs.forEach((p, j) => { l[p.i][p.k] = vals[j]; }); return agg(l); };
   const level = anyAuto ? 'estimate' : 'measure';
-  const note = anyAuto ? `回合邊界是自動分析找的（每個邊界 ± ${BOUNDARY_SD} 秒）。` : '回合邊界是人工標記的。';
-  const mk = (key, formula, val = A[key]) => {
+  const note = (anyAuto ? `回合邊界是自動分析找的（每個邊界 ± ${BOUNDARY_SD} 秒）。` : '回合邊界是人工標記的。')
+    + (filtered ? '有篩選：只算選到的回合；休息只算前後相鄰、兩個都選到的回合之間。' : '')
+    + (untimed ? `有 ${untimed} 個回合沒有時間：不當成 0 秒，它前後的休息也不算。` : '');
+  const mk = (key, formula, why) => {
+    const val = A[key];
     const err = level === 'measure' ? 0 : fin(val) ? propagate((...v) => { const x = rebuild(v)[key]; return fin(x) ? x : NaN; }, inputs.map(p => ({ value: p.value, sd: p.sd }))).err : NaN;
-    return gated(GATES, 'workRest', est(val, err, { level, formula, note, refs: REFS.time, noValueReason: edited ? '精華剪輯：回合之間不連續，不算休息' : '回合不夠，算不出來' }));
+    return gated(GATES, 'workRest', est(val, err, { level, formula, note, refs: REFS.time, noValueReason: edited && key !== 'work' ? '精華剪輯：回合之間不連續，不算休息' : why }));
   };
+  const few = filtered ? '有篩選時不算（選到的回合之間夾著沒選的）' : '資料不足：要至少 2 個有時間的回合';
   return {
-    n: A.n, level, edited,
-    work: mk('work', 'Σ 回合時間'), rest: mk('rest2', 'Σ 同一局相鄰回合之間的休息', A.rest2),
-    ratio: mk('ratio', '工作 ÷ 休息'), effectiveShare: mk('effectiveShare', '工作 ÷ 比賽時間（局間休息不算）'), density: mk('density', '回合數 ÷ 分鐘'),
+    n: A.n, level, edited, filtered, untimed,
+    work: mk('work', 'Σ 回合時間', '資料不足：沒有有時間的回合'), rest: mk('rest', 'Σ 同一局、前後相鄰的回合之間的休息', '資料不足：沒有前後相鄰、都有時間的回合'),
+    ratio: mk('ratio', '工作 ÷ 休息', '資料不足：沒有回合間休息'), effectiveShare: mk('effectiveShare', '工作 ÷ 比賽時間（局間休息不算）', few), density: mk('density', '回合數 ÷ 分鐘', few),
   };
 }
 
@@ -219,7 +253,7 @@ export function shotRateOf(match, wins = windows(match, null)) {
   return { value: e, suggested: auto, n: list.length };
 }
 
-/** 雙打兩人間距（近端時段、同隊兩人）：中位數 ± √((中位數·σk)² + 2·雜訊²)；前後站位比例 ± 以回合為單位的二項標準誤。 */
+/** 雙打兩人間距（近端時段、同隊兩人）：中位數 ± √((中位數·σk)² + 2·雜訊²)（估不到雜訊時 ± 是 NaN）；前後站位比例 ± 以回合為單位的二項標準誤（加半個）。 */
 function partnerOf(match, players, wins, info, upTo) {
   const out = {};
   for (const team of ['Us', 'Opp']) {
@@ -230,12 +264,14 @@ function partnerOf(match, players, wins, info, upTo) {
     const noise = median(players.filter(p => p.team === team).map(p => p.noise));
     const sk = info ? info.sigmaK.near : NaN;
     const nR = wins.filter(w => (info ? nearTeamAt(sideChangesOf(match), (w.a + w.b) / 2, info.nearTeam) === team : false)).length;
-    const gapErr = P.n ? Math.hypot(fin(sk) ? P.dist.median * sk : NaN, Math.SQRT2 * (noise || 0)) : NaN;
+    const gapErr = P.n ? Math.hypot(fin(sk) ? P.dist.median * sk : NaN, fin(noise) ? Math.SQRT2 * noise : NaN) : NaN;
     const fb = P.frontBack;
+    // 比例的 ±：以回合為單位的二項標準誤，用「加半個」的比例（(k + 0.5) ÷ (n + 1)）算，0 % 或 100 % 時也不會寫成 ± 0
+    const pt = fin(fb) && nR > 0 ? (fb * nR + 0.5) / (nR + 1) : NaN;
     out[team] = {
       n: P.n,
       gap: gated(GATES, 'partnerGap', est(P.dist.median, gapErr, { level: 'estimate', missing: info ? [] : ['自動分析的校正資訊（重新自動分析後顯示）'], formula: '同隊兩人地面距離的中位數', note: `第 10–90 百分位 ${fin(P.dist.p10) ? P.dist.p10.toFixed(1) : '—'}–${fin(P.dist.p90) ? P.dist.p90.toFixed(1) : '—'} m；只算兩人都在近端的時刻。`, noValueReason: '兩人同時有位置的時刻太少' })),
-      frontBack: gated(GATES, 'partnerGap', est(fb, fin(fb) && nR > 0 ? Math.sqrt(fb * (1 - fb) / nR) : NaN, { level: 'estimate', formula: '縱向差 > 橫向差的時間比例', note: `± 以回合（${nR} 個）為單位的二項標準誤。`, noValueReason: '兩人同時有位置的時刻太少' })),
+      frontBack: gated(GATES, 'partnerGap', est(fb, fin(pt) ? Math.sqrt(pt * (1 - pt) / nR) : NaN, { level: 'estimate', formula: '縱向差 > 橫向差的時間比例', note: `± 以回合（${nR} 個）為單位的二項標準誤（加半個的比例）。`, noValueReason: '資料不足：兩人同時有位置的時刻太少' })),
     };
   }
   return out;
