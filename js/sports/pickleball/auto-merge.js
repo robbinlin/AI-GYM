@@ -31,6 +31,8 @@ export function toRecord(result, meta = {}) {
     players: result.players.map(p => ({ code: p.code, calSig: p.calSig ?? null,
       s: p.samples.map(q => [r2(q.t), r3(q.x), r3(q.y), r3(q.sig), r3(q.sx), r3(q.sy), q.far ? 1 : 0, q.meas ? 1 : 0]) })),
     rallies: result.rallies.map(r => ({ tStart: r2(r.tStart), tEnd: r2(r.tEnd), hits: r.hits ?? null, served: !!r.served, src: r.src || 'auto' })),
+    swapRisk: result.swapRisk ? { Us: (result.swapRisk.Us || []).map(r2), Opp: (result.swapRisk.Opp || []).map(r2) } : null,
+    merged: meta.merged ?? null,
     warnings: (result.warnings || []).slice(0, 20),
     audio: result.audio ? { used: !!result.audio.used, onsets: result.audio.onsets ?? 0, offset: r2(result.audio.offset), offsetApplied: !!result.audio.offsetApplied } : null,
   };
@@ -39,6 +41,7 @@ export function toRecord(result, meta = {}) {
 export function fromRecord(rec) {
   return {
     ok: true, fps: rec.fps, nearTeam: rec.nearTeam, span: rec.span, rallies: rec.rallies.map(r => ({ ...r })), warnings: rec.warnings || [], audio: rec.audio,
+    swapRisk: rec.swapRisk ?? null, merged: rec.merged ?? null,
     camera: rec.camera, calib: rec.calib,
     players: rec.players.map(p => ({ code: p.code, team: teamOfCode(p.code), idx: p.code.endsWith('1') ? 1 : 0, calSig: p.calSig,
       samples: p.s.map(([t, x, y, sig, sx, sy, far, meas]) => ({ t, x, y, sig, sx, sy, far: !!far, meas: !!meas })) })),
@@ -71,11 +74,14 @@ const overlap = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, 
  * 把自動切分的回合邊界併到標記的比賽。rallies：[{ tStart, tEnd }]。
  * - 和某個人工回合重疊（≥ minOverlap 秒，或人工回合只有一個時刻而落在自動回合裡）：只補人工回合缺的 tStart／tEnd，其他不動。
  * - 沒有對應的：依時間插入一個新回合（kind 'point'、沒有得分方、備註 AUTO_NOTE）。
- * 回傳 { match, added, filled, kept }（kept：對到人工回合、什麼都沒改的數目）。
+ * 補上的時間不會把人工記的拍切在回合外面（開始最晚到第一拍、結束最早到最後一拍）。
+ * 回傳 { match, added, filled, kept, times }（kept：對到人工回合、什麼都沒改的數目；times：由自動切分補上的邊界 [{ kind:'start'|'end', t }]，
+ * 存在自動分析的紀錄裡（record.merged），標記分析頁用它分辨哪些回合時間是自動的）。
  */
 export function mergeAutoIntoMatch(match, rallies, o = {}) {
   const minOv = o.minOverlap ?? 0.3;
   let m = match, added = 0, filled = 0, kept = 0;
+  const times = [];   // 由自動切分補上的邊界（之後在標記分析頁把它們當成估計，±0.5 秒）
   const auto = (rallies || []).filter(r => fin(r.tStart) && fin(r.tEnd)).slice().sort((a, b) => a.tStart - b.tStart);
   for (const ar of auto) {
     const spans = m.rallies.map(rallySpan);
@@ -87,17 +93,38 @@ export function mergeAutoIntoMatch(match, rallies, o = {}) {
     });
     if (hit >= 0) {
       const r = m.rallies[hit], patch = {};
-      if (!fin(r.tStart)) patch.tStart = ar.tStart;
-      if (!fin(r.tEnd)) patch.tEnd = ar.tEnd;
+      // 補上的邊界不能把人工記的拍切在回合外面：開始取「自動的開始」和「第一拍」較早的、結束取較晚的
+      const ts = (r.shots || []).map(x => x.t).filter(fin);
+      if (!fin(r.tStart)) { patch.tStart = ts.length ? Math.min(ar.tStart, ...ts) : ar.tStart; times.push({ kind: 'start', t: patch.tStart }); }
+      if (!fin(r.tEnd)) { patch.tEnd = ts.length ? Math.max(ar.tEnd, ...ts) : ar.tEnd; times.push({ kind: 'end', t: patch.tEnd }); }
       if (Object.keys(patch).length) { m = updateRally(m, hit, patch, o.opts); filled++; } else kept++;
       continue;
     }
     let at = m.rallies.length;
     for (let i = 0; i < m.rallies.length; i++) { const s = spans[i]; if (s && s.a > ar.tStart) { at = i; break; } }
     m = addRally(m, { kind: 'point', tStart: ar.tStart, tEnd: ar.tEnd, note: AUTO_NOTE }, at, o.opts);
+    times.push({ kind: 'start', t: ar.tStart }, { kind: 'end', t: ar.tEnd });
     added++;
   }
-  return { match: m, added, filled, kept };
+  return { match: m, added, filled, kept, times };
+}
+
+/**
+ * 標記紀錄的回合時間，每個邊界帶不確定度：人工標的 0；併入時由自動切分補上的（merged.times 裡有同一個值、使用者之後沒改過）
+ * BOUNDARY_SD（0.5 秒）。沒有 tStart 的回合用第一拍（人工）當開始。回傳 [{ tStart, tEnd, sdStart, sdEnd, auto }]。
+ */
+export function taggedRallies(match, merged, sd = 0.5) {
+  const auto = merged?.times || [];
+  const isAuto = (kind, t) => fin(t) && auto.some(a => a.kind === kind && Math.abs(a.t - t) < 0.006);
+  const out = [];
+  for (const r of match.rallies) {
+    if (r.kind === 'let') continue;
+    const sp = rallySpan(r);
+    if (!sp || !(sp.b > sp.a)) continue;
+    const aS = fin(r.tStart) && isAuto('start', r.tStart), aE = fin(r.tEnd) && isAuto('end', r.tEnd);
+    out.push({ tStart: sp.a, tEnd: sp.b, sdStart: aS ? sd : 0, sdEnd: aE ? sd : 0, auto: aS || aE });
+  }
+  return out;
 }
 
 /**
@@ -135,9 +162,10 @@ export function kitchenCompare(match, result) {
 // ---------- 3D 重播 ----------
 /**
  * court-viewer3d 的 replay。時間用影片的秒數（setTime 直接給影片的 currentTime）。
+ * o.marks：true 時每一拍的落點也畫一個圈（共用重播的 end：'in'）；預設不畫，和示意弧線一起由介面的勾選打開。
  * shots：只有人工標記了時間、而且直接填了落點（1–9；不含由下一拍起點推出的落點）的拍，畫成「示意」弧線（不是偵測到的球路）；沒有比賽紀錄時是空的。
  */
-export function buildReplay(result, match = null) {
+export function buildReplay(result, match = null, o = {}) {
   const players = PLAYER_CODES.map(code => ({ id: code, team: teamOfCode(code) }));
   const byCode = Object.fromEntries(result.players.map(p => [p.code, p.samples.filter(q => q.x != null)]));
   const shots = [];
@@ -152,7 +180,7 @@ export function buildReplay(result, match = null) {
         const t1 = next && fin(next.t) && next.t > s.t ? Math.min(next.t, s.t + 2.5) : s.t + 1.2;
         const from = teamPosAt(result, byCode, s.team, s.t, s.startZone);
         if (!from || !to) return;
-        shots.push({ no: shots.length + 1, t0: s.t, t1, hitter: null, end: 'in', from, to, schematic: true, rally: d.id });
+        shots.push({ no: shots.length + 1, t0: s.t, t1, hitter: null, end: o.marks ? 'in' : null, from, to, schematic: true, rally: d.id });
       });
     }
   }

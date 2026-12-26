@@ -38,3 +38,13 @@ CSS 因為平台的範圍規則（每條規則要以運動前綴開頭）不能�
    +  if (R.serverFrontMost !== false && frontMost(seg, me.side, t) !== slotKey) return null;
    ```
    （`RALLY_DEFAULTS` 加 `serverFrontMost: true`。）匹克球目前用的參數見 `js/sports/pickleball/auto-analyze.js` 的 `PB_RALLY`。
+
+   **第一輪審查的補充（2026-12-26）**：只改 `serveScore` 不夠。`segmentRallies` 只拿每一側「最靠網」的那個人去問 `serveScore`——
+   一處是篩選「站位像發球的起動」（`serveOnsets`：`const k = frontMost(seg, sd, o + R.onsetLag); … serveScore(seg, k, …)`），
+   另一處是每個起動補「推測的發球」候選（`for (const side of ['N', 'F']) { const k = frontMost(seg, side, t); … }`）。
+   `serverFrontMost: false` 時這兩處都要改成「這一側的每一個人都試」（取分數高的那位），真正的發球者才會被試到。
+   `receiverLunge`／`formationScore` 也假設羽球的站位（接發方的搭檔站在非截擊區線，會被當成「最靠網、而且不動」的人）。
+   審查者確認：預設值不變時羽球完全不受影響（羽球用自己的 `badminton/auto/rally.js`）；要求共用版本的等價測試與羽球 e2e 照過。
+   因為匹克球不用發球者是誰，這只影響回合的召回（相鄰兩分黏在一起，公開影片裡有一個 16 秒的回合），應該和 C.3 的實拍驗證一起做。
+   合成資料上預設參數（`PB_PARAMS`）的結果：8 組 48 個回合找到 42 個、切出的 40 個裡 36 個對得上，但只有 2 個被認成「看到發球」
+   （模擬的發球站位是羽球的，所以這不是匹克球的驗證）。

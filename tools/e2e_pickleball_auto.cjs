@@ -156,8 +156,14 @@ async function run(browser, W, H, video) {
   const resText = await text('#pickleball-auto-results');
   check(`${tag} 結果：固定的「自動結果是估計」說明與「模擬資料」標示`, /自動結果是估計/.test(resText) && /不畫球/.test(resText) && /模擬資料/.test(resText));
   check(`${tag} 結果：四位球員各一張卡`, (await page.$$eval('#pickleball-auto-players [data-player]', r => r.length)) === 4);
-  const nEst = await page.$$eval('#pickleball-auto-players .est-estimate', r => r.length);
-  check(`${tag} 結果：數字帶「估計」標籤與 ±（${nEst} 格）`, nEst >= 8 && (await page.$$eval('#pickleball-auto-players .est-estimate .est-pm', r => r.length)) >= 4);
+  const nEst = await page.$$eval('#pickleball-auto-results .est-estimate', r => r.length);
+  check(`${tag} 結果：數字帶「估計」標籤與 ±（${nEst} 格）`, nEst >= 8 && (await page.$$eval('#pickleball-auto-results .est-estimate .est-pm', r => r.length)) >= 4);
+  check(`${tag} 結果：兩隊合計（進入非截擊區、移動距離都有估計與 ±）`, (await page.$$eval('#pickleball-auto-teams [data-team-total]', r => r.length)) === 2 && (await page.$$eval('#pickleball-auto-teams .est-pm', r => r.length)) >= 2);
+  check(`${tag} 結果：說明甲乙是誰、兩條軌跡可能對調`, /片段開始時站在那一隊左邊/.test(await text('#pickleball-auto-identity')) && /可能對調/.test(await text('#pickleball-auto-identity')));
+  const swapInfo = await R(() => { const v = window.__motionlab.state.pickleball.auto.test.view.metrics; return Object.fromEntries(['Us', 'Opp'].map(t => [t, v.teams[t].split])); });
+  const hiddenOk = await page.evaluate((sw) => ['Us', 'Opp'].every(t => sw[t] || [...document.querySelectorAll(`#pickleball-auto-players [data-player^="${t}"]`)].every(c => /只看兩人合計/.test(c.textContent))), swapInfo);
+  check(`${tag} 結果：有身分互換風險的隊，個人的次數與距離不分開列`, hiddenOk, JSON.stringify(swapInfo));
+  check(`${tag} 結果：距離的 ± 說明含模型誤差`, /模型誤差/.test(resText));
   check(`${tag} 結果：沒有 NaN、undefined、Infinity`, !/NaN|undefined|Infinity/.test(resText));
   check(`${tag} 結果：沒有任何違規判定的字眼`, !/違規|犯規/.test(resText));
   check(`${tag} 結果：搭檔間距（兩隊）、速度區間、回合`, (await page.$$eval('#pickleball-auto-partners [data-team]', r => r.length)) === 2 && !!(await page.$('#pickleball-auto-zones')) && (await page.$$eval('#pickleball-auto-rallies li', r => r.length)) >= 1);
@@ -182,8 +188,8 @@ async function run(browser, W, H, video) {
   check(`${tag} 3D 重播：沒有影片時用自己的時鐘播放`, info2.t !== info1.t, `${info1.t} → ${info2.t}`);
   check(`${tag} 結果：沒有人工標記的落點時，說明為什麼沒有球`, /球沒有被偵測/.test(resText) && !(await page.$('#pickleball-auto-arcs')));
   // 公式的展開
-  await page.click('#pickleball-auto-players .est-detail summary');
-  check(`${tag} 結果：點「公式」看得到算法與 ±`, /± 是誤差傳遞算出來的/.test(await text('#pickleball-auto-players .est-detail[open]')));
+  await page.click('#pickleball-auto-teams .est-detail summary');
+  check(`${tag} 結果：點「公式」看得到算法與 ±`, /± 是誤差傳遞算出來的/.test(await text('#pickleball-auto-teams .est-detail[open]')));
   check(`${tag} 結果畫面不溢出`, (await overflow()) <= 0, String(await overflow()));
   await page.screenshot({ path: path.join(OUT, `pba_results_${W}.png`), fullPage: true });
   const nRallies = await page.$$eval('#pickleball-auto-rallies li', r => r.length);
@@ -202,13 +208,32 @@ async function run(browser, W, H, video) {
   const secText = await text('[data-sec="自動分析（位置）"]');
   check(`${tag} 標記的分析頁：多一區「自動分析（位置）」（用標記的回合時間）`, /有時間的回合/.test(secText) && /到網前：標記的與位置的/.test(secText));
   check(`${tag} 標記的分析頁：沒有起點格時說明還不能比`, /還沒有可以比的回合/.test(secText));
+  check(`${tag} 標記的分析頁：自動補上的回合時間是估計（± 0.5 秒），不是量測`, /自動切分補上的/.test(secText) && /含自動切分/.test(secText) && !/人工標記）/.test(secText)
+    && (await page.$$eval('[data-sec="自動分析（位置）"] .est-estimate .est-pm', r => r.length)) >= 3 && (await page.$$eval('[data-sec="自動分析（位置）"] .est-measure', r => r.length)) === 0);
   check(`${tag} 標記的分析頁：既有的區塊都還在（≥ 11 區）`, (await page.$$eval('.pickleball-sections .pickleball-sec', s => s.length)) >= 11);
   check(`${tag} 標記的分析頁：自動那一區沒有違規判定的字眼`, !/違規|犯規/.test(secText));
   check(`${tag} 分析頁不溢出`, (await overflow()) <= 0, String(await overflow()));
   await page.screenshot({ path: path.join(OUT, `pba_tagged_${W}.png`), fullPage: true });
+  // 在裝置上的標記紀錄裡，替第一個回合加一拍人工填的落點（5 區），看 3D 的示意弧線與落點圈
+  await R((id) => {
+    const k = Object.keys(localStorage).find(x => x.startsWith('motionlab.pickleball.matches.r.') && localStorage.getItem(x).includes(id));
+    const rec = JSON.parse(localStorage.getItem(k));
+    const r0 = rec.match.rallies[0];
+    r0.shots.push({ no: 1, t: r0.tStart + 0.3, team: null, player: null, startZone: null, endZone: 5, type: null, hand: null, direction: null, initiative: null, contact: null });
+    localStorage.setItem(k, JSON.stringify(rec));
+  }, tagState.id);
   await page.click('#pickleball-auto-open');
   await page.waitForSelector('#pickleball-auto-results', { timeout: 10000 });
   check(`${tag} 從分析頁回到 3D 重播與完整數字`, /自動分析/.test(await text('#pickleball-auto-results h2')));
+  const arcs = await page.$('#pickleball-auto-arcs');
+  const ends0 = await R(() => window.__motionlab.state.pickleball.auto.test.view.replay.shots.map(s => s.end));
+  const vi0 = await R(() => window.__motionlab.state.pickleball.auto.test.view.viewer.info());
+  check(`${tag} 3D：人工填的落點有示意弧線的勾選，預設不畫弧線也不畫落點圈`, !!arcs && !(await page.$eval('#pickleball-auto-arcs', e => e.checked)) && ends0.length === 1 && ends0.every(e => e === null) && vi0.pathsVisible === 0, JSON.stringify({ ends0, vi0 }));
+  check(`${tag} 3D：勾選的說明寫「示意」，弧線與落點圈都是示意`, /示意/.test(await text('#pickleball-auto-arcs-label')) && /落點圈/.test(await text('#pickleball-auto-arcs-label')));
+  await page.click('#pickleball-auto-arcs');
+  const ends1 = await R(() => window.__motionlab.state.pickleball.auto.test.view.replay.shots.map(s => s.end));
+  const vi1 = await R(() => window.__motionlab.state.pickleball.auto.test.view.viewer.info());
+  check(`${tag} 3D：勾選之後才畫示意弧線與落點圈；仍然沒有球`, ends1.every(e => e === 'in') && vi1.pathsVisible === 1 && !vi1.ball, JSON.stringify({ ends1, vi1 }));
 
   // ---------- 首頁列出存起來的自動分析；重新整理後還在 ----------
   await page.click('#pickleball-auto-close');

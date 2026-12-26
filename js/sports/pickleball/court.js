@@ -62,6 +62,7 @@ export const OBSERVE_COURT = { halfW: HALF_W, halfLen: HALF_LEN, groundLines: [.
 export function viewerCourt() {
   const W = HALF_W, K = KITCHEN;
   return {
+    // netDepth：3D 裡網子從網頂往下畫多寬（只是外觀；匹克球網約 0.76 m 高的網面，下緣離地約 0.1 m）
     halfLen: HALF_LEN, halfW: HALF_W, netCenter: NET_CENTER, netPost: NET_POST, netDepth: 0.76,
     lines: groundLines().map(([a, b]) => [a[0], a[1], b[0], b[1], 'b']),
     fills: [{ x0: -W, y0: -K, x1: W, y1: 0, color: 0x6b4f2a, opacity: 0.55 }, { x0: -W, y0: 0, x1: W, y1: K, color: 0x6b4f2a, opacity: 0.55 }],

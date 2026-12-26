@@ -179,6 +179,9 @@ export function createAutoFlow(ctx, tag, o = {}) {
     const sv = tag.store.save({ id: m.id, at: m.updatedAt, v: 1, match: m });
     if (!sv.ok) { alert('裝置上的空間不夠，沒有併入。請先匯出、刪掉舊的紀錄。'); return; }
     rec.matchId = m.id;
+    // 由自動切分補上的回合邊界（標記分析頁把它們當成估計）；併到同一場時累加
+    const prev = rec.merged?.matchId === m.id ? rec.merged.times : [];
+    rec.merged = { matchId: m.id, times: [...prev, ...out.times.map(x => ({ kind: x.kind, t: Math.round(x.t * 1000) / 1000 }))] };
     if (st.recordId) store.save(rec);
     st.merged = { added: out.added, filled: out.filled, kept: out.kept, matchId: m.id };
     st.view?.dispose(); st.view = null;

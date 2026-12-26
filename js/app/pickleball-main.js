@@ -1,7 +1,7 @@
 // 匹克球的介面入口（規格 docs/racket-variants/SPEC.md；平台介面 docs/PLATFORM.md 5.1）。
 // 做好的是「比賽標記」（A），依規格的上線門檻先隱藏（manifest 'planned'）；單人揮拍分析（C）要等平台提供網球分析核心的共用版本（docs/pickleball/PLATFORM_REQUESTS.md），規格第 0 節說不各自複製網球核心。
 // 自動分析雙打影片（docs/SPORTS_SCIENCE_SPEC.md C）：入口由 js/sports/pickleball/auto-gates.js 的 AUTO_ENTRY 決定（C.3 第 3 點），
-// 關著的時候連程式都不載入；打開時在首頁加一區、在標記的分析頁加「自動分析（位置）」一區（pickleball-auto-flow.js）。
+// 關著的時候不載入自動分析的介面與核心（只讀這個閘門檔本身）；打開時在首頁加一區、在標記的分析頁加「自動分析（位置）」一區（pickleball-auto-flow.js）。
 import { createTagApp } from './pickleball-tagui.js';
 import { PLUG } from './pickleball-plug.js';
 import { AUTO_ENTRY } from '../sports/pickleball/auto-gates.js';

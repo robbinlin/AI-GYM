@@ -15,7 +15,7 @@ import * as X from '../../js/sports/pickleball/auto-merge.js';
 import { createMatch, addRally, updateShot, addShot } from '../../js/sports/pickleball/model.js';
 import { serveScore, RALLY_DEFAULTS, relabelPoints } from '../../js/sports/shared/court-auto.js';
 import manifest from '../../js/sports/pickleball/manifest.js';
-import { simCase, positionErrors, pickleballClicks, metricChecks, trackOf, TOL, median } from './pickleball-auto-checks.mjs';
+import { simCase, positionErrors, pickleballClicks, metricChecks, trackOf, TOL, median, modelErrors } from './pickleball-auto-checks.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -118,6 +118,49 @@ for (const variant of [{ name: '模擬觀測', jitter: 0 }, { name: '模擬觀�
   });
 }
 
+// ---------- 模型誤差（auto-metrics.js 的 DIST_MODEL、KITCHEN_MODEL、ZONE_MODEL）----------
+test('模型誤差的常數就是第 1–16 組模擬的校正結果（改了分析流程要重新校正）', () => {
+  const r = modelErrors(A, M, Array.from({ length: 16 }, (_, k) => k + 1));
+  for (const side of ['near', 'far']) {
+    assert.ok(Math.abs(r[side].dist - M.DIST_MODEL[side]) < 0.0015, `${side} 距離 ${r[side].dist}`);
+    r[side].zones.forEach((z, i) => assert.ok(Math.abs(z - M.ZONE_MODEL[side][i]) < 0.0015, `${side} 區間 ${i}：${z}`));
+  }
+  assert.ok(Math.abs(Math.max(r.near.kitchen, r.far.kitchen) - M.KITCHEN_MODEL) < 0.0015, `非截擊區 ${r.near.kitchen}／${r.far.kitchen}`);
+});
+// 涵蓋率在沒有用來校正的第 21–28 組上檢查；門檻 90 %（2 倍 ± 名目上是 95 %），寫測試之前訂的
+const HELD_OUT = Array.from({ length: 8 }, (_, k) => k + 21);
+let heldOut = null;
+const held = () => (heldOut ||= modelErrors(A, M, HELD_OUT));
+test('移動距離的 ±：沒有用來校正的 8 組模擬（32 人），|估計 − 真值| ≤ 2 倍 ± 的比例 ≥ 90 %', () => {
+  const rows = held().rows;
+  const cov = rows.filter(x => Math.abs(x.dist.est - x.dist.truth) <= 2 * x.dist.err).length / rows.length;
+  assert.ok(cov >= 0.9, `涵蓋 ${(cov * 100).toFixed(1)} %`);
+});
+test('進入非截擊區次數的 ±：沒有用來校正的 8 組模擬，2 倍 ± 的涵蓋率 ≥ 90 %', { todo: '目前 84 %（27／32）：模型誤差只用一個比例常數，在校正組之外不夠；見 TEST_REPORT 10.7' }, () => {
+  const rows = held().rows;
+  const cov = rows.filter(x => Math.abs(x.kitchen.est - x.kitchen.truth) <= 2 * x.kitchen.err).length / rows.length;
+  assert.ok(cov >= 0.9, `涵蓋 ${(cov * 100).toFixed(1)} %`);
+});
+
+test('匹克球的預設參數（PB_PARAMS）走完整個分析：每一組都有回合、回合在影片範圍裡；回合的召回與精確（只是健全檢查，不是驗證）', () => {
+  let found = 0, total = 0, matched = 0, pred = 0, served = 0;
+  const ov = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+  for (let seed = 1; seed <= 8; seed++) {
+    const c = simCase(seed);
+    const r = A.analyzePickleball(c.input);   // 預設參數
+    assert.ok(r.ok && r.rallies.length >= 1, `seed ${seed}：沒有回合`);
+    assert.equal(r.params.rally.serveDepth[0], A.PB_RALLY.serveDepth[0]);
+    for (const p of r.rallies) assert.ok(p.tStart >= r.span.t0 - 1 && p.tEnd <= r.span.t1 + 1.5 && p.tEnd > p.tStart);
+    total += c.truth.rallies.length; pred += r.rallies.length; served += r.rallies.filter(x => x.served).length;
+    for (const t of c.truth.rallies) if (r.rallies.some(p => ov(t.tStart, t.tEnd, p.tStart, p.tEnd) > 0.5 * (t.tEnd - t.tStart))) found++;
+    for (const p of r.rallies) if (c.truth.rallies.some(t => ov(t.tStart, t.tEnd, p.tStart, p.tEnd) > 0.5 * (p.tEnd - p.tStart))) matched++;
+  }
+  // 健全檢查的下限（不是 C.3 的 85 %）；模擬的發球站位是羽球的，所以預設參數幾乎認不出發球（served），回合靠「推測的發球」與動作切出來
+  assert.ok(found / total >= 0.5, `召回 ${found}/${total}`);
+  assert.ok(matched / pred >= 0.5, `精確 ${matched}/${pred}`);
+  assert.ok(served <= pred, `served ${served}`);
+});
+
 test('外部負荷的 ±：位置加 σ = 0.05／0.15／0.30 m 的白雜訊，|距離 − 沒有雜訊的距離| ≤ 2 倍 ± 的比例 ≥ 85 %（每種 40 次）', () => {
   const track = (R, s) => { const a = []; for (let t = 0; t <= 60 + 1e-9; t += 0.08) { const ph = (t % 8) / 8; const x = -3 + 6 * (ph < 0.5 ? ph * 2 : 2 - ph * 2); a.push({ t: +t.toFixed(3), x: x + (s ? R.normal(0, s) : 0), y: -4 + (s ? R.normal(0, s) : 0), sig: s * Math.SQRT2, sx: s, sy: s, far: false, meas: true }); } return a; };
   const base = M.playerLoad(track(null, 0), { calSig: 0 }).load.distance;
@@ -163,7 +206,7 @@ test('估計值：等級來自閘門表、± 超過 30 % 不顯示並說明、�
 
 test('沒有回合時：非截擊區改用整段、到網前與工作／休息不給數字（不是 0）', () => {
   const pl = A.PLAYER_CODES.map(code => ({ code, team: A.teamOfCode(code), samples: trackOf(t => 3 - 2 * Math.sin(t), { t1: 20, team: A.teamOfCode(code) }), calSig: 0.05 }));
-  const am = M.autoMetrics({ players: pl, rallies: [], span: { t0: 0, t1: 20 } });
+  const am = M.autoMetrics({ players: pl, rallies: [], span: { t0: 0, t1: 20 }, swapRisk: { Us: [], Opp: [] } });
   assert.ok(am.windows.whole);
   assert.ok(am.notes.some(n => /沒有回合/.test(n)));
   assert.equal(am.perPlayer.Us0.toNet.show, false);
@@ -182,6 +225,13 @@ test('匹克球的回合參數：底線的發球站位算得到發球（羽球�
   const bm = serveScore(seg, 'N0', 2.0, { ...RALLY_DEFAULTS, court }, [1.9]);
   assert.ok(pb != null, '匹克球的參數應該認得底線發球');
   assert.equal(bm, null, '羽球的預設不認得（前發球線附近才算）');
+  // 已知的限制（平台請求 3.2）：搭檔站得和發球者一樣前面或更前面時，共用的判斷要求「發球者是自己隊最靠網的人」，兩個人都不算發球
+  for (const partnerY of [-6.9, -6.7, -6.0]) {
+    const seg2 = { ...seg, slots: [seg.slots[0], mkSlot('N', 1, () => [-1.5, partnerY]), seg.slots[2], seg.slots[3]] };
+    const R = { ...RALLY_DEFAULTS, ...A.PB_RALLY, court };
+    if (partnerY > -6.9) assert.equal(serveScore(seg2, 'N0', 2.0, R, [1.9]), null, `搭檔在 ${partnerY}：發球者不算（已知的限制）`);
+    assert.equal(serveScore(seg2, 'N1', 2.0, R, [1.9]), null, `搭檔在 ${partnerY}：搭檔也不算（沒有對角的接發者）`);
+  }
 });
 
 test('紀錄：存起來再讀回來數字相同；壞掉的紀錄被拒絕', () => {
@@ -247,7 +297,8 @@ test('3D 重播：球一律不畫；只有人工標了時間與落點的拍才�
   m = addShot(m, 2, { t: 53.5, endZone: 8 });
   const rp = X.buildReplay(res, m);
   assert.equal(rp.shots.length, 2);
-  assert.ok(rp.shots.every(s => s.schematic && s.end === 'in'));
+  assert.ok(rp.shots.every(s => s.schematic && s.end === null), '落點圈預設不畫');
+  assert.ok(X.buildReplay(res, m, { marks: true }).shots.every(s => s.end === 'in'), '勾選之後才畫落點圈');
   for (let t = 0; t <= 80; t += 0.7) assert.equal(X.sampleAt(rp, t).ball, null);
   const s0 = X.sampleAt(rp, 20);
   assert.equal(s0.players.length, 4);

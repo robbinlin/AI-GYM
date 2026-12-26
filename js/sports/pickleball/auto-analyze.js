@@ -143,6 +143,20 @@ export function playerTracks(tracks, cam) {
 
 const gapSample = (t) => ({ t: r3(t), x: null, y: null, conf: 0, meas: false, far: null, sig: null, sx: null, sy: null });
 
+/**
+ * 同隊兩人可能互換身分的時刻：共用追蹤在同隊兩條軌跡靠得很近（< swapDist，0.9 m）時記下的時刻（seg.swaps），換成隊伍。
+ * 追蹤器在這種時候可能把兩個人對調，之後「甲」「乙」的數字就混在一起（auto-metrics.js 依它決定要不要分開顯示兩個人）。
+ * 回傳 { Us:[t…], Opp:[t…] }。
+ */
+export function swapRiskOf(tracks) {
+  const out = { Us: [], Opp: [] };
+  for (const seg of tracks.segments || []) {
+    const near = seg.nearTeam || tracks.nearTeam || 'Us';
+    for (const w of seg.swaps || []) out[w.side === 'N' ? near : (near === 'Us' ? 'Opp' : 'Us')].push(r3(w.t));
+  }
+  return out;
+}
+
 /** 回合整理成可存的樣子：{ tStart, tEnd, hits（拍數）, served, src:'auto' }。 */
 const rallyOut = (r) => ({ tStart: r3(r.tStart), tEnd: r3(r.tEnd), hits: r.hits.length, served: !!r.served, src: 'auto' });
 
@@ -159,11 +173,12 @@ export function analyzePickleball(input, opts = {}) {
   const params = opts.params ?? PB_PARAMS;
   const res = AUTO.analyze({ frames, cam, fps, audio, meta: { doubles: true, nearTeam, sideChanges: [] } }, params);
   const players = playerTracks(res.tracks, cam);
+  const swapRisk = swapRiskOf(res.tracks);
   const ts = (frames || []).map(f => f.t).filter(fin);
   const warnings = [...res.warnings];
   if (!res.rallies.length) warnings.push('沒有找到回合：外部負荷與非截擊區的統計改用整段主機位畫面，回合工作／休息不顯示。');
   return {
-    ok: true, camera: cam, players, rallies: res.rallies.map(rallyOut), segments: res.segments, audio: res.audio, warnings, nearTeam, fps,
+    ok: true, camera: cam, players, swapRisk, rallies: res.rallies.map(rallyOut), segments: res.segments, audio: res.audio, warnings, nearTeam, fps,
     span: { t0: ts.length ? Math.min(...ts) : 0, t1: ts.length ? Math.max(...ts) : 0 }, timing: res.timing,
     params: { rally: { ...RALLY_DEFAULTS, ...(params.rally || {}) } },
   };

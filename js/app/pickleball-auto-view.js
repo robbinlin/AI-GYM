@@ -7,7 +7,7 @@ import { estEl } from './shared/estimate-view.js';
 import { createCourtViewer, createCourt2d, PRESETS } from './shared/court-viewer3d.js';
 import { viewerCourt } from '../sports/pickleball/court.js';
 import { autoMetrics, LOAD_ZONES, WIDE_GAP } from '../sports/pickleball/auto-metrics.js';
-import { buildReplay, sampleAt, arcAt, kitchenCompare, rallySpan } from '../sports/pickleball/auto-merge.js';
+import { buildReplay, sampleAt, arcAt, kitchenCompare, taggedRallies } from '../sports/pickleball/auto-merge.js';
 import { PLAYER_CODES, PLAYER_NAME } from '../sports/pickleball/auto-analyze.js';
 
 export const COLORS = { Us0: 0xEE6C4D, Us1: 0xF2A65A, Opp0: 0x2FAFC0, Opp1: 0x7BD389 };
@@ -38,7 +38,7 @@ export function renderResults(host, o) {
     ...(res.warnings?.length || am.notes.length ? [h('ul', { class: 'fine', id: 'pickleball-auto-warnings' }, [...am.notes, ...res.warnings].map(w => h('li', {}, w)))] : []));
 
   // ---------- 影片與 3D 重播 ----------
-  const replay = buildReplay(res, o.match);
+  let replay = buildReplay(res, o.match);   // 落點圈（end）預設不畫：和示意弧線一起由勾選打開
   const vid = o.url ? h('video', { src: o.url, controls: true, muted: true, playsinline: true, preload: 'auto', id: 'pickleball-auto-video', style: { width: '100%', display: 'block', borderRadius: '8px', background: '#000' } }) : null;
   const v3 = h('div', { id: 'pickleball-auto-3d', style: { position: 'relative', width: '100%', height: '320px', borderRadius: '8px', overflow: 'hidden', background: 'var(--bg, #070d13)' } });
   const panes = h('div', { style: { display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))' } },
@@ -49,8 +49,8 @@ export function renderResults(host, o) {
   const playBtn = h('button', { type: 'button', class: 'btn small', id: 'pickleball-auto-play' }, '播放');
   const presetRow = h('div', { class: 'transport wrap', role: 'group', 'aria-label': '視角' }, Object.entries(PRESETS).map(([k, label]) => h('button', { type: 'button', class: 'btn small ghost', 'data-preset': k, onclick: () => viewer?.setPreset(k) }, label)));
   const legend = h('div', { class: 'fine', id: 'pickleball-auto-legend', style: { display: 'flex', flexWrap: 'wrap', gap: '10px' } }, PLAYER_CODES.map(c => h('span', {}, dot(c), PLAYER_NAME[c])));
-  const arcsBox = replay.shots.length ? h('label', { class: 'check', id: 'pickleball-auto-arcs-label' }, h('input', { type: 'checkbox', id: 'pickleball-auto-arcs', onchange: (e) => viewer?.setShowAll(e.target.checked) }),
-    `顯示人工標記落點的示意弧線（${replay.shots.length} 拍）：示意，依你標的落點格畫的，不是偵測到的球路`) : h('p', { class: 'fine' }, '球沒有被偵測，所以重播裡沒有球；併入標記紀錄、標了落點之後，可以顯示人工標記落點的示意弧線。');
+  const arcsBox = replay.shots.length ? h('label', { class: 'check', id: 'pickleball-auto-arcs-label' }, h('input', { type: 'checkbox', id: 'pickleball-auto-arcs', onchange: (e) => { const on = e.target.checked; replay = buildReplay(res, o.match, { marks: on }); viewer?.setReplay(replay); viewer?.setShowAll(on); setTime(tNow); } }),
+    `顯示人工標記落點的示意弧線與落點圈（${replay.shots.length} 拍）：示意，依你標的落點格（格子中心）畫的，不是偵測到的球路或落點`) : h('p', { class: 'fine' }, '球沒有被偵測，所以重播裡沒有球；併入標記紀錄、標了落點之後，可以顯示人工標記落點的示意弧線。');
   wrap.append(card('影片與 3D 重播', panes, h('div', { class: 'transport wrap', style: { alignItems: 'center' } }, playBtn, slider, tLabel), presetRow, legend, arcsBox,
     h('p', { class: 'fine' }, '3D 裡的人是追蹤到的腳點位置（估計），身高與姿勢是固定的示意。')));
   let viewer = null;
@@ -78,26 +78,34 @@ export function renderResults(host, o) {
 
   // ---------- 四位球員 ----------
   const pp = am.perPlayer;
-  const posCell = (p) => (p.position.level === 'hidden' ? '' : p.position.show ? h('span', { class: 'est est-estimate', 'data-level': 'estimate' }, `約 ± ${p.position.value.toFixed(2)} m`, h('span', { class: 'est-tag' }, '估計')) : h('span', { class: 'est est-na' }, p.position.reason));
+  const posCell = (p) => (p.position.level === 'hidden' ? '' : p.position.show ? h('span', { class: 'est est-estimate', 'data-level': 'estimate', title: p.position.note }, `約 ± ${p.position.value.toFixed(2)} m`, h('span', { class: 'est-tag' }, '估計')) : h('span', { class: 'est est-na' }, p.position.reason));
   const kv = (label, value) => h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', padding: '3px 0', borderBottom: '1px solid var(--line, #234)' } }, h('span', { class: 'fine' }, label), h('span', { style: { textAlign: 'right', maxWidth: '100%' } }, value));
   const pcard = (c) => h('div', { 'data-player': c, style: { border: '1px solid var(--line, #345)', borderRadius: '8px', padding: '8px 10px', minWidth: 0 } },
     h('div', { style: { fontWeight: '600' } }, dot(c), pp[c].name), pp[c].lowConf ? h('div', { class: 'fine', style: { color: 'var(--amber, #e0a93b)' } }, `信心低：${pp[c].why.join('；')}`) : null,
-    kv('位置誤差', posCell(pp[c])),
+    kv('位置不確定度（只含像素雜訊）', posCell(pp[c])),
     kv('進入非截擊區', cell(pp[c].kitchen, { digits: 0, errDigits: 1, unit: '次', name: `${pp[c].name}進入非截擊區` })),
     kv('每次停留', cell(pp[c].dwell, { digits: 1, unit: '秒', name: `${pp[c].name}每次停留` })),
     kv('到網前（中位數）', cell(pp[c].toNet, { digits: 1, unit: '秒', name: `${pp[c].name}到網前` })),
     kv('移動距離', cell(pp[c].dist, { digits: 0, errDigits: 1, unit: 'm', name: `${pp[c].name}移動距離` })));
+  const tm = am.teams;
+  const teamCard = (team) => { const t = tm[team]; if (!t) return null; return h('div', { 'data-team-total': team, style: { border: '1px solid var(--line, #345)', borderRadius: '8px', padding: '8px 10px', minWidth: 0 } },
+    h('div', { style: { fontWeight: '600' } }, `${team === 'Us' ? '我方' : '對方'}兩人合計`), t.far ? h('div', { class: 'fine', style: { color: 'var(--amber, #e0a93b)' } }, '信心低：在遠端半場（位置誤差大，距離常偏高）') : null,
+    kv('進入非截擊區', cell(t.kitchen, { digits: 0, errDigits: 1, unit: '次' })), kv('移動距離', cell(t.dist, { digits: 0, errDigits: 1, unit: 'm' })),
+    h('p', { class: 'fine', style: { margin: '4px 0 0' } }, t.split ? '這一隊兩人沒有靠得很近過，下面也分開列出兩個人。' : `兩人曾經靠得很近${t.risk ? `（${t.risk} 次）` : ''}，追蹤可能把兩人對調，所以個人的次數與距離不分開列，只看合計。`)); };
+  wrap.append(card('兩隊合計',
+    h('div', { id: 'pickleball-auto-teams', style: { display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))' } }, teamCard('Us'), teamCard('Opp'))));
   wrap.append(card('四位球員',
+    h('p', { class: 'fine', id: 'pickleball-auto-identity' }, '「甲」是分析片段開始時站在那一隊左邊（從那一隊自己的半場看）的人，「乙」是另一位。程式不知道誰是誰，而且同隊兩人靠近或交叉跑位時，兩條軌跡可能對調，所以「甲」的數字可能一部分是另一個人的。'),
     h('div', { id: 'pickleball-auto-players', style: { display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))' } }, PLAYER_CODES.map(pcard)),
     h('p', { class: 'fine' }, `進入非截擊區：腳點離網小於 1.83 m 才算進去、大於 2.43 m 才算出來（非截擊區線 2.13 m ± 0.3 m 的遲滯，在線上來回不會重複算）；只在回合裡算。這裡只描述腳點的位置，是不是截擊、腳有沒有踩線，單一鏡頭判斷不了，不做判斷。到網前：回合開始後第一次到非截擊區線前 0.5 m 以內。`),
-    h('p', { class: 'fine' }, '遠端半場的球員離鏡頭遠，位置誤差大、移動距離常偏高，標「信心低」；四個人的數字不加總成全隊。')));
+    h('p', { class: 'fine' }, '遠端半場的球員離鏡頭遠，位置誤差大、移動距離常偏高，標「信心低」。距離的 ± 含合成測試校正的模型誤差（近端約 11 %、遠端約 16 %），真實影片上還沒有驗證。')));
   wrap.append(card('速度區間（秒，暫定的門檻）',
     table(['球員', ...pp.Us0.zones.map(z => (z.to === Infinity ? `≥ ${z.from} m/s` : `${z.from}–${z.to} m/s`))], PLAYER_CODES.map(c => [h('span', {}, dot(c), pp[c].name), ...pp[c].zones.map(z => cell(z.time, { digits: 0, errDigits: 1, unit: '秒' }))]), 'pickleball-auto-zones'),
     h('p', { class: 'fine' }, `門檻 ${LOAD_ZONES.join('、')} m/s 沿用羽球外部負荷的暫定值（沒有匹克球的共識）；含回合之間的走動。加減速與高速衝刺的次數沒有驗證，不顯示。`)));
 
   // ---------- 搭檔間距 ----------
   const tcard = (team) => { const p = am.partners[team]; return h('div', { 'data-team': team, style: { border: '1px solid var(--line, #345)', borderRadius: '8px', padding: '8px 10px', minWidth: 0 } }, h('div', { style: { fontWeight: '600' } }, team === 'Us' ? '我方' : '對方'),
-    ...(p ? [kv('橫向間距（中位數）', cell(p.lateral, { digits: 1, unit: 'm' })), kv('縱向落差（中位數）', cell(p.depth, { digits: 1, unit: 'm' })), kv(`間距 > ${WIDE_GAP} m 的時間`, cell(p.wide, { digits: 0, unit: '%' })), kv('兩人都在非截擊區線後 1 m 內', cell(p.together, { digits: 0, unit: '%' }))] : [h('p', { class: 'fine' }, '兩人同時有位置的時刻太少。')])); };
+    ...(p ? [kv('橫向間距（中位數）', cell(p.lateral, { digits: 1, unit: 'm' })), kv('縱向落差（中位數）', cell(p.depth, { digits: 1, unit: 'm' })), kv(`兩人直線距離 > ${WIDE_GAP} m 的時間`, cell(p.wide, { digits: 0, unit: '%' })), kv('兩人都在非截擊區線後 1 m 內', cell(p.together, { digits: 0, unit: '%' }))] : [h('p', { class: 'fine' }, '兩人同時有位置的時刻太少。')])); };
   wrap.append(card('搭檔間距（回合裡）',
     h('div', { id: 'pickleball-auto-partners', style: { display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))' } }, tcard('Us'), tcard('Opp')),
     h('p', { class: 'fine' }, `間距 ${WIDE_GAP} m 是暫定的參考，不是好壞的門檻。點「公式」可以看第 10–90 百分位與算法。`)));
@@ -121,7 +129,7 @@ export function renderResults(host, o) {
   wrap.append(h('div', { class: 'transport' }, h('button', { type: 'button', class: 'btn', id: 'pickleball-auto-close', onclick: () => o.onClose?.() }, '回首頁')));
 
   return {
-    viewer, setTime, metrics: am,
+    viewer, setTime, metrics: am, get replay() { return replay; },
     dispose() { cancelAnimationFrame(raf); playing = false; try { viewer?.dispose(); } catch { /* 忽略 */ } if (vid) { vid.pause(); vid.removeAttribute('src'); try { vid.load(); } catch { /* 忽略 */ } } host.textContent = ''; },
   };
 }
@@ -132,17 +140,19 @@ export function renderResults(host, o) {
  */
 export function taggedSection(m, result, H, onOpen) {
   const { h: hh } = H;
-  const rallies = m.rallies.filter(r => r.kind !== 'let').map(rallySpan).filter(s => s && s.b > s.a).map(s => ({ tStart: s.a, tEnd: s.b }));
+  // 每個回合邊界帶不確定度：人工標的 0；併入時由自動切分補上的 0.5 秒（之後就是估計，不是量測）
+  const rallies = taggedRallies(m, result.merged);
+  const nAuto = rallies.filter(r => r.auto).length;
   const am = autoMetrics(result, { rallies, tagged: true });
   const kc = kitchenCompare(m, result);
   const pp = am.perPlayer;
   const team = (t) => (t === 'Us' ? H.teamName('Us') : t === 'Opp' ? H.teamName('Opp') : '沒有');
   const dis = kc.rows.filter(r => r.comparable && !r.agree);
   return H.section('自動分析（位置）',
-    hh('p', { class: 'fine' }, `${NOTICE} 回合的時間用你標記的時間（${rallies.length} 個有時間的回合）。`),
+    hh('p', { class: 'fine', id: 'pickleball-auto-tagged-note' }, `${NOTICE} 回合的時間用這場紀錄裡的時間（${rallies.length} 個有時間的回合${nAuto ? `；其中 ${nAuto} 個的開始或結束是自動切分補上的，所以下面回合時間的數字是估計（± 0.5 秒）；在標記畫面重新記過開始、結束的時間後才算人工標的` : '，都是人工標的'}）。`),
     H.table(['球員', '進入非截擊區（次）', '到網前（秒，中位數）'], PLAYER_CODES.map(c => [pp[c].name, cell(pp[c].kitchen, { digits: 0, errDigits: 1, unit: '次' }), cell(pp[c].toNet, { digits: 1, unit: '秒' })])),
     H.table(['隊', '橫向間距', '縱向落差', '一起上網'], ['Us', 'Opp'].map(t => { const p = am.partners[t]; return [team(t), p ? cell(p.lateral, { digits: 1, unit: 'm' }) : '—', p ? cell(p.depth, { digits: 1, unit: 'm' }) : '—', p ? cell(p.together, { digits: 0, unit: '%' }) : '—']; })),
-    am.workRest.meanRally ? H.table(['平均回合時間（標記）', '平均休息', '工作／休息比'], [[cell(am.workRest.meanRally, { digits: 1, unit: '秒' }), cell(am.workRest.meanRest, { digits: 1, unit: '秒' }), cell(am.workRest.ratio, { digits: 2 })]]) : null,
+    am.workRest.meanRally ? H.table([am.workRest.humanOnly ? '平均回合時間（人工標記）' : '平均回合時間（含自動切分）', '平均休息', '工作／休息比'], [[cell(am.workRest.meanRally, { digits: 1, unit: '秒' }), cell(am.workRest.meanRest, { digits: 1, unit: '秒' }), cell(am.workRest.ratio, { digits: 2 })]]) : null,
     hh('h4', {}, '到網前：標記的與位置的'),
     hh('p', { class: 'fine' }, '標記的＝這一回合第一次有人在第 1 排擊球的是哪一隊（起點格沒填的回合不比）；位置的＝哪一隊先有人走到非截擊區線前 0.5 m 內。兩者定義不同，不一致只是提醒你檢查那一回合。'),
     H.table(['回合', '標記的（拍序）', '位置的（秒）', ''], kc.rows.filter(r => r.comparable).map(r => [r.id, r.tagged.team ? `${team(r.tagged.team)}（第 ${r.tagged.shot} 拍）` : '都沒有', r.position.team ? `${team(r.position.team)}（${r.position.t.toFixed(1)} 秒）` : '都沒有', r.agree ? '一致' : hh('b', { class: 'pickleball-auto-disagree' }, '不一致，請檢查')])),

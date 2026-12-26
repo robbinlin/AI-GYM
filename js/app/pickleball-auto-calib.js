@@ -53,7 +53,7 @@ export function createCalibUI(host, o) {
   nearSel.value = nearTeam;
   host.textContent = '';
   host.append(h('div', { style: { display: 'grid', gap: '10px' } },
-    h('p', { class: 'fine' }, '在畫面上依序點出球場的地標：先選下面的名稱（或照順序），再點畫面上的那個位置；點錯可以拖曳調整。至少 4 個地面點，點越多越準。看不到的點可以跳過。'),
+    h('p', { class: 'fine' }, '在畫面上依序點出球場的地標：先選下面的名稱（或照順序），再點畫面上的那個位置；點錯可以拖曳調整。點在線的正中間（球場尺寸量到線的外緣，差約 2.5 cm，在這個精度下沒有影響）。至少 4 個地面點，點越多越準。看不到的點可以跳過。'),
     stage,
     h('div', { style: { display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-start' } }, sch, h('div', { style: { flex: '1 1 220px', display: 'grid', gap: '8px' } }, list,
       h('div', { class: 'transport wrap' },
