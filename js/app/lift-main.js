@@ -623,11 +623,13 @@ function renderScience(raw, res, settings) {
   card.hidden = res.kind === 'olympic' || !res.reps.length;
   if (card.hidden) return null;
   const body = card.querySelector('.lift-sci-body');
-  const prefs = loadPrefs();
-  const draw = (loadKg) => renderLiftScience(body, { res, raw, settings: { ...settings, loadKg: loadKg ?? settings.loadKg, v1rmSd: prefs.v1rmSd }, onBodyMass: (kg) => { setBodyMass(kg); settings.bodyMassKg = kg; state.sci = draw(state.sciLoad); refreshCsv(); } });
+  // 負荷–速度卡片裡改的重量、1RM 時的速度與它的不確定度，都會傳到這裡（保留次數用同一組數字）
+  const sd0 = Number(loadPrefs().v1rmSd);
+  state.sciIn = { loadKg: settings.loadKg, v1rm: getExercise(res.exercise).v1rm, v1rmSd: Number.isFinite(sd0) && sd0 >= 0 ? sd0 : undefined };
+  const draw = () => renderLiftScience(body, { res, raw, settings: { ...settings, ...state.sciIn }, onBodyMass: (kg) => { setBodyMass(kg); settings.bodyMassKg = kg; state.sci = draw(); refreshCsv(); } });
   state.sciLoad = settings.loadKg;
-  state.redrawScience = (loadKg) => { state.sciLoad = loadKg; state.sci = draw(loadKg); refreshCsv(); };
-  state.sci = draw(settings.loadKg);
+  state.redrawScience = (patch = {}) => { state.sciIn = { ...state.sciIn, ...patch }; state.sciLoad = state.sciIn.loadKg; state.sci = draw(); refreshCsv(); };
+  state.sci = draw();
   return state.sci;
 }
 /** 運科數字改了（補填重量或體重）：CSV 文字跟著更新。 */
@@ -824,7 +826,8 @@ function renderLvp(res, settings) {
   const ex = res.exercise;
   let load = settings.loadKg || 0;
   let v1rm = getExercise(ex).v1rm ?? V1RM_DEFAULT[ex] ?? 0.3;
-  let v1rmSd = Number(loadPrefs().v1rmSd) > 0 ? Number(loadPrefs().v1rmSd) : V1RM_SD_DEFAULT;
+  const sdPref = Number(loadPrefs().v1rmSd);
+  let v1rmSd = Number.isFinite(sdPref) && sdPref >= 0 ? sdPref : V1RM_SD_DEFAULT;
   const draw = () => {
     body.textContent = '';
     const hist = (state.demo ? DEMO_HISTORY : loadHistory()).filter(e => e.exercise === ex);
@@ -834,10 +837,10 @@ function renderLvp(res, settings) {
     const fit = fitLoadVelocity(all.map(p => ({ load: p.x, v: p.y })), v1rm);
     const loadIn = h('input', { type: 'number', inputmode: 'decimal', min: '0', max: '500', step: '0.5', value: load || '', placeholder: 'kg' });
     const vIn = h('input', { type: 'number', inputmode: 'decimal', min: '0.05', max: '1', step: '0.01', value: v1rm });
-    loadIn.addEventListener('change', () => { load = parseFloat(loadIn.value) || 0; draw(); state.redrawScience?.(load); state.redrawCompare?.(load); });
-    vIn.addEventListener('change', () => { const v = parseFloat(vIn.value); if (v > 0) { v1rm = v; draw(); } });
+    loadIn.addEventListener('change', () => { load = parseFloat(loadIn.value) || 0; draw(); state.redrawScience?.({ loadKg: load }); state.redrawCompare?.(load); });
+    vIn.addEventListener('change', () => { const v = parseFloat(vIn.value); if (v > 0) { v1rm = v; draw(); state.redrawScience?.({ v1rm: v }); } });
     const sdIn = h('input', { type: 'number', inputmode: 'decimal', min: '0', max: '0.3', step: '0.01', value: v1rmSd, id: 'lvp-v1rm-sd' });
-    sdIn.addEventListener('change', () => { const v = parseFloat(sdIn.value); if (v >= 0 && v <= 0.3) { v1rmSd = v; savePrefs({ ...loadPrefs(), v1rmSd: v }); draw(); } });
+    sdIn.addEventListener('change', () => { const v = parseFloat(sdIn.value); if (v >= 0 && v <= 0.3) { v1rmSd = v; savePrefs({ ...loadPrefs(), v1rmSd: v }); draw(); state.redrawScience?.({ v1rmSd: v }); } });
     const saveBtn = h('button', { type: 'button', class: 'btn small', text: '存下這一組', disabled: !(load > 0) || state.demo });
     saveBtn.addEventListener('click', () => {
       // 舊格式照寫（曲線用）；完整摘要與最快那一下的骨架另存（時間線與兩次對照用）
@@ -847,7 +850,7 @@ function renderLvp(res, settings) {
       history.save({
         exercise: ex, loadKg: load, bestMv: +res.summary.best.toFixed(3), reps: res.summary.count, lossPct: +res.summary.lossFromBestPct.toFixed(1),
         repVals: repValues(res), view: res.view ? { yawDeg: res.view.yawDeg, side: res.view.side } : null,
-        sci: { e1rm: band && !band.twoPoint ? +band.e1rm.toFixed(1) : (fit && !fit.invalid ? +fit.e1rm.toFixed(1) : null), e1rmHalf95: band && !band.twoPoint ? +band.half95.toFixed(1) : null, pMean: bestPm?.show && state.sciLoad === load ? Math.round(bestPm.value) : null, pMeanErr: bestPm?.show && state.sciLoad === load ? Math.round(bestPm.err) : null },
+        sci: { e1rm: fit && !fit.invalid ? +fit.e1rm.toFixed(1) : null, e1rmHalf95: band && !band.twoPoint && !band.narrow && band.half95 / Math.abs(band.e1rm) <= 0.3 ? +band.half95.toFixed(1) : null, pMean: bestPm?.show && state.sciLoad === load ? Math.round(bestPm.value) : null, pMeanErr: bestPm?.show && state.sciLoad === load ? Math.round(bestPm.err) : null },
         clip: res.hasPose ? makeRepClip(state.raw, res, bestRep) : null,
       });
       load = 0; draw(); state.charts.redrawTimeline?.(); state.redrawCompare?.(settings.loadKg);

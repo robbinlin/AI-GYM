@@ -42,12 +42,60 @@ export function fitLoadVelocity(points, v1rm) {
 
 /** v1RM 的不確定度預設值（m/s，暫定；docs/SPORTS_SCIENCE_SPEC.md B.1）。負荷–速度卡片的進階選項可以改。 */
 export const V1RM_SD_DEFAULT = 0.05;
+/** 直線殘差的下限（m/s）：每個點是一下的平均速度，本身就有約 ±0.03 m/s 的誤差（規格 B.1 的 vl 列），殘差估得比它小只是運氣。 */
+export const LV_RESID_FLOOR = 0.03;
+/** 信心帶要重量跨距至少是推估 1RM 的這個比例才顯示（規格 B.1：「三種重量、跨 30 % 以上」）。 */
+export const LV_MIN_SPAN = 0.3;
+
+// ---------- Student t 分位數（信心帶用；不連外、不用套件） ----------
+function lgamma(x) {
+  const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let y = x, tmp = x + 5.5; tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015; for (const ci of c) ser += ci / ++y;
+  return -tmp + Math.log(2.5066282746310005 * ser / x);
+}
+function betacf(x, a, b) {
+  const qab = a + b, qap = a + 1, qam = a - 1;
+  let c = 1, d = 1 - qab * x / qap; if (Math.abs(d) < 1e-300) d = 1e-300; d = 1 / d; let hh = d;
+  for (let m = 1; m <= 300; m++) {
+    const m2 = 2 * m;
+    let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+    d = 1 + aa * d; if (Math.abs(d) < 1e-300) d = 1e-300; c = 1 + aa / c; if (Math.abs(c) < 1e-300) c = 1e-300; d = 1 / d; hh *= d * c;
+    aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+    d = 1 + aa * d; if (Math.abs(d) < 1e-300) d = 1e-300; c = 1 + aa / c; if (Math.abs(c) < 1e-300) c = 1e-300; d = 1 / d;
+    const del = d * c; hh *= del; if (Math.abs(del - 1) < 1e-12) break;
+  }
+  return hh;
+}
+/** 正規化的不完全 beta 函數 I_x(a, b)。 */
+function ibeta(x, a, b) {
+  if (x <= 0) return 0; if (x >= 1) return 1;
+  const bt = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2) ? bt * betacf(x, a, b) / a : 1 - bt * betacf(1 - x, b, a) / b;
+}
+/** Student t 分布（自由度 df，可以是小數）的累積機率。 */
+export function tCdf(t, df) {
+  const x = df / (df + t * t), ib = ibeta(x, df / 2, 0.5);
+  return t >= 0 ? 1 - ib / 2 : ib / 2;
+}
+/** Student t 分布的分位數（p > 0.5）；自由度很大時就是常態的分位數。 */
+export function tQuantile(p, df) {
+  if (!(df > 0)) return NaN;
+  if (df > 1e7) df = 1e7;
+  let lo = 0, hi = 1e4;
+  for (let i = 0; i < 200 && hi - lo > 1e-12; i++) { const m = (lo + hi) / 2; if (tCdf(m, df) < p) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
 
 /**
  * 推估 1RM 的信心帶（校正問題的 delta 法，docs/SPORTS_SCIENCE_SPEC.md B.1）：
  *   σ² = (s²/b²)·(1/n + (e1RM − L̄)²/Sxx) + (σ_v1RM/b)²，s² 是直線的殘差變異數（自由度 n − 2）。
- * 顯示 ±1.96σ。只有兩個重量時直線一定通過兩點、沒有殘差，回傳 { twoPoint: true }（介面寫「兩點推估，無法給誤差範圍」）。
- * fit：fitLoadVelocity 的結果；回傳 null（沒有可用的直線）或 { e1rm, sd, half95, lo, hi, n, s, twoPoint }。
+ * 95 % 信心帶 = ±t·σ。殘差那一項是由 n − 2 個自由度估出來的，所以用 Student t 的分位數，自由度用 Welch–Satterthwaite 合併
+ * （σ_v1RM 當成已知）：ν = σ⁴ ÷（殘差項² ÷ (n − 2)）。σ_v1RM 很大時 t → 1.96；殘差主導、只有三個重量時 t 可到 12.7（審查第 1 輪：用 1.96 時實際只涵蓋 70–90 %）。
+ * 殘差的標準差不小於 LV_RESID_FLOOR（小於它時用下限，這一項當成已知、自由度無限大）。重量跨距不到 LV_MIN_SPAN 時 narrow = true（介面不顯示信心帶）。
+ * 涵蓋率（1000–4000 組合成資料，各種情境）寫在 docs/lifts/TEST_REPORT.md D.5。
+ * 只有兩個重量時直線一定通過兩點、沒有殘差，回傳 { twoPoint: true }（介面寫「兩點推估，無法給誤差範圍」）。
+ * fit：fitLoadVelocity 的結果；回傳 null（沒有可用的直線）或 { e1rm, sd, half95, lo, hi, n, s, df, t, twoPoint }。
  */
 export function e1rmBand(fit, sigmaV1rm = V1RM_SD_DEFAULT) {
   if (!fit || fit.invalid || !Number.isFinite(fit.e1rm)) return null;
@@ -56,9 +104,14 @@ export function e1rmBand(fit, sigmaV1rm = V1RM_SD_DEFAULT) {
   const Lm = L.reduce((s, x) => s + x, 0) / n;
   let sxx = 0, sse = 0;
   for (let i = 0; i < n; i++) { sxx += (L[i] - Lm) ** 2; sse += (V[i] - (a + b * L[i])) ** 2; }
-  const s2 = sse / (n - 2);
+  const s2raw = sse / (n - 2);
+  const floored = s2raw < LV_RESID_FLOOR ** 2;
+  const s2 = floored ? LV_RESID_FLOOR ** 2 : s2raw;
   const sv = Number.isFinite(sigmaV1rm) && sigmaV1rm >= 0 ? sigmaV1rm : V1RM_SD_DEFAULT;
-  const sd = Math.sqrt((s2 / (b * b)) * (1 / n + (fit.e1rm - Lm) ** 2 / sxx) + (sv / b) ** 2);
-  const half95 = 1.96 * sd;
-  return { twoPoint: false, e1rm: fit.e1rm, sd, half95, lo: fit.e1rm - half95, hi: fit.e1rm + half95, n, s: Math.sqrt(s2), sigmaV1rm: sv };
+  const A = (s2 / (b * b)) * (1 / n + (fit.e1rm - Lm) ** 2 / sxx), B = (sv / b) ** 2;
+  const sd = Math.sqrt(A + B);
+  const df = floored || !(A > 0) ? Infinity : (A + B) ** 2 / (A * A / (n - 2));
+  const t = tQuantile(0.975, df);
+  const half95 = t * sd;
+  return { twoPoint: false, e1rm: fit.e1rm, sd, half95, lo: fit.e1rm - half95, hi: fit.e1rm + half95, n, s: Math.sqrt(s2raw), sUsed: Math.sqrt(s2), floored, sigmaV1rm: sv, df, t, narrow: !(fit.span >= LV_MIN_SPAN) };
 }

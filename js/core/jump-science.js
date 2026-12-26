@@ -61,8 +61,17 @@ export function hipDownSpeed(series, t0, t1, fps) {
   return { v: best, t: t[iBest], sd: sigY * Math.sqrt(g2) };
 }
 
+/** 線性內插序列在時刻 t 的值（series：{ t, hipM }）。 */
+function hipAt(series, t) {
+  const ts = series.t, v = series.hipM;
+  if (!ts?.length || !fin(t)) return NaN;
+  if (t <= ts[0]) return v[0];
+  for (let i = 1; i < ts.length; i++) if (ts[i] >= t) { const f = (t - ts[i - 1]) / Math.max(1e-9, ts[i] - ts[i - 1]); return v[i - 1] + f * (v[i] - v[i - 1]); }
+  return v[v.length - 1];
+}
+
 const REF_SAYERS = ['Sayers et al. 1999（用蹲跳資料推得）'];
-const NOTE_SAYERS = 'Sayers 公式是用「蹲跳」（沒有反向動作）的資料推得的；這裡量的是反向跳，原文指出套用在反向跳資料時約高估 2.7 %。由跳躍高度和體重推估，不是量到的力或功率。';
+const NOTE_SAYERS = 'Sayers 公式是用「蹲跳」（沒有反向動作）的資料推得的；這裡量的是反向跳，原文指出套用在反向跳資料時約高估 2.7 %。原公式的高度是摸高法量的；這裡用滯空時間法，高度通常較低，所以功率可能偏低（每少 1 cm 約少 61 W，沒有算進 ±）。由跳躍高度和體重推估，不是量到的力或功率。';
 
 /** 整段的估計值。res：computeJumpResults 的結果；input：{ bodyMassKg }。 */
 export function jumpScience(res, input = {}) {
@@ -90,6 +99,8 @@ export function jumpScience(res, input = {}) {
     }));
     const sw = propagate(({ h, b }) => sayers(h, b) / b, { h: inH, b: { ...inBm, value: bm ?? 1 } }, { extra: [bm ? P.sayersSeeW / bm : NaN] });
     out.ppSayersWkg = gated(JUMP_GATES, 'ppSayers', est(bm ? sw.value : NaN, sw.err, { inputs: { h: inH, b: inBm }, formula: 'Sayers 峰值功率 ÷ 體重', refs: REF_SAYERS, note: NOTE_SAYERS }));
+    // 誤差超過 30 % 多半是公式本身的估計標準誤（355 W）對輕、跳得低的人太大，不是影片的問題：照實說
+    for (const e of [out.ppSayers, out.ppSayersWkg]) if (bm && !e.show && e.level === 'estimate' && fin(e.value) && e.rel > 0.3) e.reason = `公式本身的誤差（±${P.sayersSeeW} W）超過這一跳功率的 30 %，不顯示`;
     // 淨衝量 = BM·vTo
     const im = propagate(({ b, tf }) => b * (G * tf) / 2, { b: { ...inBm, value: bm ?? 0 }, tf: { value: j.flightS, sd: tfSd } });
     out.impulse = gated(JUMP_GATES, 'impulse', est(bm ? im.value : NaN, im.err, {
@@ -98,10 +109,13 @@ export function jumpScience(res, input = {}) {
       note: '由起跳速度換算，不是量到的力。',
     }));
     // Samozino：推蹬期平均力與平均功率；推蹬距離用下蹲深度
-    const hpo = j.cm?.depthM;
+    // 推蹬距離 h_po：最低點 → 離地。下蹲深度只到「站直」，離地時腳跟已經抬起、髖比站直時高，所以加上離地那一刻髖部高出站直的量
+    // （審查第 1 輪：只用下蹲深度時，合成模型的 F̄ 偏高約 15 %）
+    const rise = j.cm && res.jump?.series ? Math.max(0, hipAt(res.jump.series, j.tTakeoff)) : NaN;
+    const hpo = j.cm && fin(j.cm.depthM) ? j.cm.depthM + (fin(rise) ? rise : 0) : NaN;
     const lowConf = j.confidence === 'low' || poorView;
     const whyHidden = !j.cm ? '這一跳沒有明顯的下蹲（反向動作），量不到推蹬距離' : lowConf ? (poorView ? '拍攝角度偏離側面太多，下蹲深度不可靠' : '這一跳的可信度低，下蹲深度不可靠') : '';
-    const samIn = { b: inBm, h: { value: j.heightM, sd: j.heightErrM, unit: 'm', label: '跳躍高度', digits: 3 }, hpo: { value: fin(hpo) ? hpo : NaN, sd: P.hpoSdM, unit: 'm', label: '推蹬距離（用下蹲深度）', digits: 2 } };
+    const samIn = { b: inBm, h: { value: j.heightM, sd: j.heightErrM, unit: 'm', label: '跳躍高度', digits: 3 }, hpo: { value: fin(hpo) ? hpo : NaN, sd: P.hpoSdM, unit: 'm', label: `推蹬距離（下蹲深度 ${fin(j.cm?.depthM) ? (j.cm.depthM * 100).toFixed(0) : '?'} cm ＋ 離地時髖部高出站直 ${fin(rise) ? (rise * 100).toFixed(0) : '?'} cm）`, digits: 2 } };
     const samErr = (key) => {
       // 推蹬距離的誤差在 F ∝ 1/h_po 上是不對稱的：取 ±σ 兩側變化較大的一邊（sigma-point），其他輸入用一階誤差傳遞
       if (!bm || !fin(hpo)) return { value: NaN, err: NaN };
@@ -112,7 +126,7 @@ export function jumpScience(res, input = {}) {
       return { value: v0, err: Math.hypot(base.err, Math.max(up, dn)) };
     };
     const fF = samErr('F'), fP = samErr('P');
-    const samNote = '推蹬期假設為等加速度；推蹬距離用下蹲深度代替（靠身高換算比例尺，約 ±4 cm），沒有算到踮腳那一段。由跳躍高度、體重與下蹲深度推估，不是量到的力。';
+    const samNote = '推蹬期假設為等加速度；推蹬距離＝下蹲深度＋離地那一刻髖部高出站直的量（踮腳那一段），都靠身高換算比例尺，約 ±4 cm。由跳躍高度、體重與推蹬距離推估，不是量到的力。';
     const lvSam = j.cm && !lowConf ? 'estimate' : 'hidden';
     out.fMean = gated(JUMP_GATES, 'fMean', est(fF.value, fF.err, { level: lvSam, hiddenReason: whyHidden, inputs: samIn, formula: 'F̄ = 體重 × g ×（h ÷ h_po ＋ 1）', refs: ['Samozino et al. 2008'], note: samNote }));
     out.pMeanJump = gated(JUMP_GATES, 'pMeanJump', est(fP.value, fP.err, { level: lvSam, hiddenReason: whyHidden, inputs: samIn, formula: 'P̄ = F̄ × v̄；v̄ = √(g × h ÷ 2)', refs: ['Samozino et al. 2008'], note: samNote }));
@@ -123,7 +137,7 @@ export function jumpScience(res, input = {}) {
       const rr = propagate(({ h, c }) => h / c, { h: { value: j.heightM, sd: j.heightErrM }, c: { value: j.contactS, sd: dt } });
       out.rsi = gated(JUMP_GATES, 'rsi', measure ? est(j.rsi, 0, { level: 'measure' }) : est(j.rsi, rr.err, {
         level: 'estimate', inputs: { h: { value: j.heightM, sd: j.heightErrM, unit: 'm', label: '跳躍高度', digits: 3 }, c: { value: j.contactS, sd: dt, unit: 's', label: '觸地時間（±1 格）', digits: 3 } },
-        formula: 'RSI = 跳躍高度 ÷ 觸地時間', refs: ['Ebben & Petushek 2010'], note: `每秒只有 ${fps.toFixed(0)} 格，觸地時間只準到一格左右，所以標成估計。`,
+        formula: 'RSI = 跳躍高度 ÷ 觸地時間', refs: ['Ebben & Petushek 2010'], note: `每秒只有 ${fin(fps) ? fps.toFixed(0) : '不到 60'} 格，觸地時間只準到一格左右，所以標成估計。`,
       }));
     } else out.rsi = null;
     // 離心：向心時間比、下蹲速度峰值

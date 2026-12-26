@@ -35,6 +35,11 @@ const checks = [
     assert.equal(s.ppHarman.level, 'hidden');
     assert.match(s.ppSayers.note, /Harman/);
     assert.match(s.ppSayers.note, /2\.7 %/, '說明要寫 Sayers 用蹲跳資料推得、套在反向跳約高估 2.7 %');
+    assert.match(s.ppSayers.note, /摸高/, '說明要寫原公式的高度是摸高法、這裡是滯空時間法');
+    // 輕、跳得低的人：公式的估計標準誤超過 30 %，原因要說是公式，不是影片
+    const light = js.jumpScience(fakeRes({ heightM: 0.15, heightErrM: 0.005, flightS: Math.sqrt(8 * 0.15 / G) }), { bodyMassKg: 50 }).jumps[0];
+    assert.equal(light.ppSayers.show, false); assert.match(light.ppSayers.reason, /公式本身的誤差/);
+    assert.equal(js.jumpScienceCsv({ ok: true, bodyMassKg: 50, jumps: [light] }).rows[0][0], '', '畫面上不給的數字，CSV 也留空');
   }],
   ['Sayers 的 ±：公式的估計標準誤 355 W、高度每 1 cm 61 W、體重 ±0.5 kg，平方和合併', ({ js }) => {
     const s = js.jumpScience(fakeRes({}), { bodyMassKg: 75 }).jumps[0];
@@ -82,6 +87,14 @@ const checks = [
       assert.ok(Math.abs(s.pMeanJump.value - truth.P) <= s.pMeanJump.err, `h_po ${hpo}${d > 0 ? '+' : ''}${d}：P`);
     }
   }],
+  ['Samozino 走完整條流程（60 fps、4 跳）：推蹬距離加上離地時髖部高出站直，F̄ 和真值差 ≤ 3 %', ({ js }) => {
+    for (const [depth, height] of [[0.24, 0.25], [0.30, 0.35], [0.34, 0.28], [0.28, 0.40]]) {
+      const { s, res } = jumpRes(60, [{ at: 1.0, height, depth }]);
+      const j = js.jumpScience(res, { bodyMassKg: 75 }).jumps[0];
+      const F = js.samozino({ bm: 75, h: s.truth[0].heightM, hpo: depth + 0.10 }).F;
+      assert.ok(Math.abs(j.fMean.value / F - 1) <= 0.03, `${depth}/${height}：${j.fMean.value.toFixed(0)} vs ${F.toFixed(0)}`);
+    }
+  }],
   ['Samozino：沒有下蹲、可信度低、拍攝角度偏時隱藏', ({ js }) => {
     assert.equal(js.jumpScience(fakeRes({ cm: null }), { bodyMassKg: 70 }).jumps[0].fMean.level, 'hidden');
     assert.equal(js.jumpScience(fakeRes({ confidence: 'low' }), { bodyMassKg: 70 }).jumps[0].pMeanJump.level, 'hidden');
@@ -93,6 +106,7 @@ const checks = [
     const hi = js.jumpScience(fakeRes(j), {}).jumps[0];
     assert.equal(hi.rsi.level, 'measure');
     const lo = js.jumpScience(fakeRes(j, { quality: { fps: 30, dt: 1 / 30 } }), {}).jumps[0];
+    assert.doesNotThrow(() => js.jumpScience(fakeRes(j, { quality: { dt: 1 / 30 } }), {}), '沒有幀率也不會丟錯');
     assert.equal(lo.rsi.level, 'estimate');
     const want = 2 * Math.hypot(0.012 / 0.40, (1 / 30) / 0.20);
     assert.ok(Math.abs(lo.rsi.err - want) < 1e-6, `${lo.rsi.err} vs ${want}`);
@@ -136,12 +150,27 @@ test('閘門表：起跳速度量測、Harman 只列在公式、其餘估計', (
   for (const k of ['ppSayers', 'impulse', 'fMean', 'pMeanJump', 'eccCon']) assert.equal(JUMP_GATES[k], 'estimate');
 });
 
-test('只量不當通過條件：合成跳躍走完整條流程時，用下蹲深度當推蹬距離的偏差（模型會踮腳 10 cm）', () => {
-  const { res, s } = jumpRes(60, [{ at: 1.0, height: 0.35, depth: 0.30 }]);
-  const sci = JS.jumpScience(res, { bodyMassKg: 75 }).jumps[0];
-  const hpoTrue = 0.30 + 0.10, h = s.truth[0].heightM;
-  const F = JS.samozino({ bm: 75, h, hpo: hpoTrue }).F;
-  console.log(`推蹬距離用下蹲深度 ${(res.jumps[0].cm.depthM * 100).toFixed(1)} cm（真的推蹬距離 ${(hpoTrue * 100).toFixed(0)} cm）：F̄ ${sci.fMean.value.toFixed(0)} ± ${sci.fMean.err.toFixed(0)} N，以真推蹬距離算 ${F.toFixed(0)} N（${((sci.fMean.value / F - 1) * 100).toFixed(1)} %）`);
+test('Samozino 走完整條流程：推蹬距離＝下蹲深度＋離地時髖部高出站直（合成模型踮腳 10 cm）；60／120 fps 誤差 ≤ 3 %，30／60／120 fps 的 ± 都涵蓋真值', () => {
+  const rows = [];
+  for (const fps of [30, 60, 120]) {
+    let n = 0, cover = 0, worst = 0;
+    for (let k = 0; k < 12; k++) {
+      const depth = 0.22 + 0.02 * (k % 7), height = 0.22 + 0.03 * (k % 6);
+      const s = makeJumpFrames({ fps, noisePx: 1.2, seed: 300 + k, jumps: [{ at: 1, height, depth }] });
+      const res = computeJumpResults(rawOf(s));
+      if (!res.ok || res.jumps.length !== 1) continue;
+      const j = JS.jumpScience(res, { bodyMassKg: 75 }).jumps[0];
+      assert.equal(j.fMean.level, 'estimate');
+      const F = JS.samozino({ bm: 75, h: s.truth[0].heightM, hpo: depth + 0.10 }).F;
+      n++; const e = j.fMean.value / F - 1; worst = Math.max(worst, Math.abs(e));
+      if (Math.abs(j.fMean.value - F) <= j.fMean.err) cover++;
+      if (fps >= 60) assert.ok(Math.abs(e) <= 0.03, `${fps} fps k=${k}：${(e * 100).toFixed(1)} %`);
+    }
+    assert.ok(n >= 10);
+    assert.equal(cover, n, `${fps} fps：± 涵蓋 ${cover}/${n}`);
+    rows.push(`${fps} fps：最差 ${(worst * 100).toFixed(1)} %，± 涵蓋 ${cover}/${n}`);
+  }
+  console.log('Samozino 整條流程 ' + rows.join('；'));
 });
 
 // ---------- 故意改壞 ----------
@@ -157,6 +186,9 @@ const MUTANTS = [
   ['Sayers 的體重係數寫成 Harman 的', [['export const sayers = (hCm, bm) => 60.7 * hCm + 45.3 * bm - 2055;', 'export const sayers = (hCm, bm) => 60.7 * hCm + 36.0 * bm - 2055;']]],
   ['Sayers 的估計標準誤沒有合併', [['{ extra: [P.sayersSeeW] }', '{ extra: [] }']]],
   ['Sayers 的說明漏了 2.7 %', [["原文指出套用在反向跳資料時約高估 2.7 %。", "。"]]],
+  ['推蹬距離沒有加離地時的髖部上升', [['const hpo = j.cm && fin(j.cm.depthM) ? j.cm.depthM + (fin(rise) ? rise : 0) : NaN;', 'const hpo = j.cm && fin(j.cm.depthM) ? j.cm.depthM : NaN;']]],
+  ['Sayers 的說明漏了摸高法', [['原公式的高度是摸高法量的；這裡用滯空時間法，高度通常較低，所以功率可能偏低（每少 1 cm 約少 61 W，沒有算進 ±）。', '']]],
+  ['jump CSV 不看能不能顯示', [["const f = (e, d = 0) => (e && e.show && e.level !== 'hidden'", "const f = (e, d = 0) => (e && e.level !== 'hidden'"]]],
   ['Samozino 少了 +1', [['const F = bm * G * (h / hpo + 1);', 'const F = bm * G * (h / hpo);']]],
   ['Samozino 的平均速度少除 2', [['const v = Math.sqrt((G * h) / 2);', 'const v = Math.sqrt(G * h);']]],
   ['推蹬距離的誤差只取一階（不對稱的那一邊沒有算到）', [['return { value: v0, err: Math.hypot(base.err, Math.max(up, dn)) };', 'return { value: v0, err: Math.hypot(base.err, Math.min(up, dn)) };']]],

@@ -24,6 +24,10 @@ export const LIFT_SCI = {
   peakMinFps: 59,        // 峰值功率要每秒 60 格以上（59.94 的影片算 60）
   v1rmSd: 0.05,          // v1RM 的不確定度（m/s，暫定；可在負荷–速度卡片的進階選項改）
   rirMinReps: 4, rirMinR2: 0.7, rirLastTwo: 2,
+  rirMaxSd: 3,           // RIR 的 ± 超過 3 下就不顯示（外推下數的 30 % 之外另加的絕對上限）
+  holdVThr: 0.05,        // 「這一下可能含停頓」：向心窗裡、頭尾慢慢加速與減速的那一段以外，速度低於 0.05 m/s（和 reps.js 的核心門檻相同）……
+  holdInnerSec: 0.08,    // ……的時間超過 0.08 秒。審查第 1 輪建議「整個向心窗累計 > 0.12 秒」；那個算法在平滑的剖面上（示範資料、min-jerk）沒有雜訊就有約 40 % 誤報，
+                         // 只算「夾在兩段較快的動作中間」的低速時間，在實際追蹤器的抖動量（≤ 0.4 mm）下沒有誤報。抓率與誤報率見 docs/lifts/TEST_REPORT.md D.5
   vlMarks: [10, 20, 30],
   vlThresholdPct: 20,    // 速度流失門檻的預設值（使用者可改）
 };
@@ -94,6 +98,23 @@ export function vlMarks(reps, marks = LIFT_SCI.vlMarks, key = 'mv') {
   });
 }
 
+/**
+ * 「這一下可能含停頓」：既有的逐下切分（reps.js，不改）在位置抖動大時，偶爾把頂端的停留或底部的停頓併進一下
+ * （停留時的抖動冒出一小段 > 0.05 m/s 的「核心」，被當成卡點合併），行程不變、時間變長，平均速度與平均功率都偏低。
+ * 偵測：向心窗 [iStart, iEnd] 先去掉開頭與結尾連續低於 holdVThr 的那一段（正常的起步與收尾），剩下的部分裡低於 holdVThr 的時間超過 holdInnerSec。
+ * 回傳 { sec（中間低速的秒數）, flag }。
+ */
+export function holdSuspect(k, rep, o = {}) {
+  const P = { ...LIFT_SCI, ...o };
+  let a = rep.iStart; while (a <= rep.iEnd && k.vy[a] < P.holdVThr) a++;
+  let b = rep.iEnd; while (b >= a && k.vy[b] < P.holdVThr) b--;
+  let n = 0;
+  for (let i = a; i <= b; i++) if (k.vy[i] < P.holdVThr) n++;
+  const sec = n * k.dt;
+  return { sec, flag: sec > P.holdInnerSec + 1e-9 };
+}
+export const HOLD_TEXT = '這一下可能含停頓，數字可能偏低';
+
 /** 動作時間（量測，±1 格）：每一下的離心、底部停頓、向心秒數與整組受力時間。 */
 export function tutOf(reps) {
   const per = reps.map(r => ({ index: r.index, ecc: r.ecc?.duration ?? null, pause: r.ecc ? Math.max(0, r.ecc.pause) : null, con: r.duration, total: (r.ecc ? r.ecc.duration + Math.max(0, r.ecc.pause) : 0) + r.duration }));
@@ -127,7 +148,7 @@ export function rirEstimate(reps, v1rm, v1rmSd = LIFT_SCI.v1rmSd, o = {}) {
   const sd = Math.sqrt((s2 / (fit.b * fit.b)) * (1 / n + (nFail - xm) ** 2 / sxx) + (v1rmSd / fit.b) ** 2);
   const raw = nFail - n;
   const rir = Math.max(0, Math.round(raw));
-  const tooWide = !(sd <= 0.3 * Math.max(nFail, 1e-9));
+  const tooWide = !(sd <= 0.3 * Math.max(nFail, 1e-9)) || !(sd <= P.rirMaxSd);
   const inputs = { v1RM: { value: v1rm, sd: v1rmSd, unit: 'm/s', label: '1RM 時的速度', digits: 2 }, 下數: { value: n, label: '已做下數', digits: 0 } };
   const e = est(rir, sd, {
     level: 'estimate', inputs, maxRel: 1e9,   // 30 % 的規則改套在外推下數上（下面的 tooWide）；est 只認有限的 maxRel
@@ -137,7 +158,7 @@ export function rirEstimate(reps, v1rm, v1rmSd = LIFT_SCI.v1rmSd, o = {}) {
   });
   // 顯示與否只看外推下數的 30 %（est 的相對誤差在 RIR 取整數是 0 時會變成無限大）
   e.show = !tooWide;
-  e.reason = tooWide ? `這一組估不準：外推的誤差約 ±${sd.toFixed(1)} 下，超過外推下數的 30 %` : '';
+  e.reason = !tooWide ? '' : sd > P.rirMaxSd ? `這一組估不準：外推的誤差約 ±${sd.toFixed(1)} 下，超過 ${P.rirMaxSd} 下` : `這一組估不準：外推的誤差約 ±${sd.toFixed(1)} 下，超過外推下數的 30 %`;
   e.rel = nFail > 0 ? sd / nFail : null;   // 相對於外推下數
   return { ok: true, rir, raw, nFail, sd, fit, e };
 }
@@ -198,6 +219,7 @@ export function liftScience(res, raw, input = {}) {
 
   const reps = res.reps.map(rep => {
     const { v, a, aw } = bar ? concentric(k, acc, rep) : { v: [], a: [], aw: [] };
+    const hold = holdSuspect(k, rep);
     const pmFn = ({ m, ks, kv }) => powerStats(v, a, m, ks, kv).mean;
     const ppFn = ({ m, ks, kv }) => powerStats(v, a, m, ks, kv).max;
     const base = { m: { ...inMass, value: load ?? 0 }, ks: inScale, kv: inVel };
@@ -219,7 +241,7 @@ export function liftScience(res, raw, input = {}) {
         inputs: { m: inMass, ks: inScale, kv: inVel, noise: { value: fin(noise) ? noise * 1000 : null, unit: 'mm', label: '槓片位置的雜訊（由這支影片估計）', digits: 2 } },
         formula: 'P(t) = m·(g + a(t))·v(t) 的最大值；a 是位置的 Savitzky–Golay 二次微分',
         refs: REFS_POWER,
-        note: '二次微分會放大雜訊：± 含比例尺、速度、由這支影片的位置雜訊算出的加速度誤差，以及平滑視窗的影響（平滑會把很短的尖峰壓低，峰值多半偏低）。',
+        note: '二次微分會放大雜訊：± 含比例尺、速度、由這支影片的位置雜訊算出的加速度誤差，以及平滑視窗的影響。加速度峰值短於約 0.25 秒時會低估：合成的急轉角剖面低 10–30 %，± 涵蓋不到。',
       });
       if (SYSTEM_POWER[exercise]) {
         const sysFn = ({ m, bm: b, c, ks, kv }) => powerStats(v, a, m + c * b, ks, kv).mean;
@@ -232,19 +254,26 @@ export function liftScience(res, raw, input = {}) {
         });
       }
     }
-    return { index: rep.index, pMean: gated(LIFT_GATES, 'pMean', pMean), pPeak: gated(LIFT_GATES, 'pPeak', pPeak), pSys: pSys ? gated(LIFT_GATES, 'pSys', pSys) : null };
+    // 可能含停頓的那一下：平均功率不給數字（± 只涵蓋追蹤雜訊，涵蓋不到切分多算的時間）
+    const refuse = (e) => { if (!e || !hold.flag || e.level === 'hidden' || !e.show) return e; return { ...e, show: false, reason: HOLD_TEXT }; };
+    const pPeakRaw = pPeak;
+    return { index: rep.index, hold, pMean: refuse(gated(LIFT_GATES, 'pMean', pMean)), pPeak: gated(LIFT_GATES, 'pPeak', pPeak), pPeakRaw, pSys: pSys ? refuse(gated(LIFT_GATES, 'pSys', pSys)) : null };
   });
+  const holdReps = reps.filter(r => r.hold.flag).map(r => r.index);
 
   const sum = res.summary;
   const bestRep = sum ? sum.bestRep : null;
   const v1rm = Number(input.v1rm) > 0 ? Number(input.v1rm) : res.module?.v1rm;
-  const rir = res.reps.length ? rirEstimate(res.reps, v1rm, Number(input.v1rmSd) > 0 ? Number(input.v1rmSd) : P.v1rmSd) : null;
+  const v1rmSd = Number(input.v1rmSd) >= 0 && input.v1rmSd !== '' && input.v1rmSd != null ? Number(input.v1rmSd) : P.v1rmSd;
+  let rir = res.reps.length ? rirEstimate(res.reps, v1rm, v1rmSd) : null;
+  // 有幾下可能含停頓時，組內的速度趨勢不可靠：RIR 不給
+  if (rir?.ok && holdReps.length) { const reason = `第 ${holdReps.join('、')} 下可能含停頓，速度數字可能偏低`; rir = { ok: false, reason, e: est(NaN, NaN, { level: 'hidden', hiddenReason: reason }) }; }
   if (rir) rir.e = gated(LIFT_GATES, 'rir', rir.e);
   const vlThr = Number(input.vlThresholdPct) > 0 ? Number(input.vlThresholdPct) : P.vlThresholdPct;
   const loss = sum ? Math.max(0, sum.lossFromBestPct) : null;
   return {
-    ok: true, exercise, fps, bar, noise, sigV, sigA, peakOk, load, bodyMassKg: bm,
-    reps,
+    ok: true, exercise, fps, bar, noise, sigV, sigA, peakOk, load, bodyMassKg: bm, v1rm, v1rmSd,
+    reps, holdReps,
     set: {
       bestRep,
       best: bestRep ? reps[bestRep - 1] : null,
@@ -263,10 +292,11 @@ export function scienceCsv(sci) {
   if (!sci?.ok) return null;
   const hasSys = !!SYSTEM_POWER[sci.exercise];
   const peakShown = sci.reps.some(r => r.pPeak.level !== 'hidden');
-  const header = ['mean_power_w', 'mean_power_err_w', ...(peakShown ? ['peak_power_w', 'peak_power_err_w'] : []), ...(hasSys ? ['system_power_w', 'system_power_err_w'] : []), 'tut_s', 'body_mass_kg'];
+  // 體重欄只在有用到體重的項目（系統功率）時才放
+  const header = ['mean_power_w', 'mean_power_err_w', ...(peakShown ? ['peak_power_w', 'peak_power_err_w'] : []), ...(hasSys ? ['system_power_w', 'system_power_err_w'] : []), 'tut_s', 'possible_pause', ...(hasSys ? ['body_mass_kg'] : [])];
   const f = (e, d = 0) => (e && e.show && e.level !== 'hidden' && fin(e.value) ? e.value.toFixed(d) : '');
   const fe = (e, d = 0) => (e && e.show && e.level === 'estimate' && fin(e.err) ? e.err.toFixed(d) : '');
-  const rows = sci.reps.map((r, i) => [f(r.pMean), fe(r.pMean), ...(peakShown ? [f(r.pPeak), fe(r.pPeak)] : []), ...(hasSys ? [f(r.pSys), fe(r.pSys)] : []), sci.set.tut.per[i].total.toFixed(2), sci.bodyMassKg != null ? String(sci.bodyMassKg) : '']);
+  const rows = sci.reps.map((r, i) => [f(r.pMean), fe(r.pMean), ...(peakShown ? [f(r.pPeak), fe(r.pPeak)] : []), ...(hasSys ? [f(r.pSys), fe(r.pSys)] : []), sci.set.tut.per[i].total.toFixed(2), r.hold.flag ? 1 : 0, ...(hasSys ? [sci.bodyMassKg != null ? String(sci.bodyMassKg) : ''] : [])]);
   const info = [];
   const rir = sci.set.rir;
   if (rir?.ok && rir.e.show && rir.e.level !== 'hidden') info.push(`# reps_in_reserve_estimate,${rir.e.value}`, `# reps_in_reserve_err,${rir.e.err.toFixed(1)}`);

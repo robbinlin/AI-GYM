@@ -70,6 +70,20 @@ const checks = [
       assert.ok(sci.halfRatio.value < 1, '後半段比較慢');
     }
   }],
+  ['疲勞指數在 0 附近（節奏穩定的組）照樣顯示：用絕對誤差（± ≤ 10 個百分點），不會出現「±Infinity %」', ({ fs: m }) => {
+    for (const fps of [30, 60]) {
+      const { s, view } = pushRun({ fps });   // 10 下、每一下一樣快
+      const sci = m.pushupScience(view, s.frames, { fps });
+      assert.equal(sci.fatigue.show, true, sci.fatigue.reason);
+      assert.ok(Math.abs(sci.fatigue.value) < 5, `${sci.fatigue.value}`);
+      assert.ok(sci.fatigue.err <= 10 && sci.fatigue.err > 0);
+      assert.ok(!/Infinity/.test(JSON.stringify(sci.fatigue)));
+    }
+    // 每秒 5 格、每一下 0.5 秒：± 超過 10 個百分點 → 不顯示，原因寫百分點
+    const v = fakeView(Array.from({ length: 8 }, (_, i) => rep(i + 1, i, i + 0.25, i + 0.5)), { quality: { fps: 5, view: { level: 'good', yawDeg: 5, side: 'L' } } });
+    const wide = m.pushupScience(v, [], { fps: 5 });
+    assert.equal(wide.fatigue.show, false); assert.match(wide.fatigue.reason, /個百分點/);
+  }],
   ['最長停頓：相鄰兩下之間停在撐直位置的最長時間', ({ fs: m }) => {
     const v = fakeView([rep(1, 0, 0.8, 1.5), rep(2, 2.0, 2.8, 3.5), rep(3, 6.0, 6.8, 7.5), rep(4, 8.0, 8.8, 9.5)]);
     const sci = m.pushupScience(v, [], { fps: 30 });
@@ -91,6 +105,9 @@ const checks = [
     assert.equal(ob.rom.level, 'hidden');
     const sh = m.pushupScience({ ...view, mode: 'shoulder' }, s.frames, { fps: 30 });
     assert.equal(sh.rom.level, 'hidden');
+    // 抖動量不出來（沒有影格）：不叫使用者去「填」什麼
+    const nf = m.pushupScience(view, [], { fps: 30 });
+    assert.equal(nf.rom.show, false); assert.ok(!/^填/.test(nf.rom.reason), nf.rom.reason);
   }],
   ['機械功：隱藏（程式與測試保留）；公式 0.7 × 體重 × g × 肩部位移 × 下數', ({ fs: m }) => {
     assert.ok(Math.abs(m.pushupWork({ bm: 70, dropM: 0.3, reps: 10 }) - 0.7 * 70 * 9.81 * 0.3 * 10) < 1e-9);
@@ -144,6 +161,9 @@ const MUTANTS = [
   ['分段用下降的時刻', [['const k = Math.min(n - 1, Math.floor((r.tUp - t0) / binSec));', 'const k = Math.min(n - 1, Math.floor((r.tStart - t0) / binSec));']]],
   ['最後一段也當滿 15 秒', [['b.perMin = len > 0.5 ? b.count / len * 60 : null;', 'b.perMin = b.count / binSec * 60;']]],
   ['疲勞指數沒除最前 3 下', [['return (b - a) / a;', 'return b - a;']]],
+  ['疲勞指數用相對誤差（0 附近就估不準）', [['      out.fatigue.show = !tooWide;\n', '      out.fatigue.show = !tooWide && Math.abs(out.fatigue.err / out.fatigue.value) <= 0.3;\n']]],
+  ['疲勞指數的絕對上限改成 50 個百分點', [['fatigueMaxErrPp: 10,', 'fatigueMaxErrPp: 50,']]],
+  ['角度範圍的抖動量不出來時叫人去填', [['      missing: [],   // 抖動量不出來', '      // 抖動量不出來']]],
   ['疲勞指數的門檻改成 6 下', [['fatigueMinReps: 8,', 'fatigueMinReps: 6,']]],
   ['停頓取成最短', [['if (!(p <= pause)) { pause = p;', 'if (!(p >= pause)) { pause = p;']]],
   ['斜拍也給角度範圍', [['const oblique = !vw || vw.yawDeg > FIT_SCI.yawMax || view.mode === \'shoulder\';', 'const oblique = !vw || view.mode === \'shoulder\';']]],

@@ -14,6 +14,7 @@ import { SCIENCE_GATES } from './science-gates.js';
 
 export const FIT_SCI = {
   fatigueMinReps: 8,   // 疲勞指數至少 8 下（規格 B.7）
+  fatigueMaxErrPp: 10, // 疲勞指數是差值、常在 0 附近：用絕對誤差判斷，± 超過 10 個百分點（規格 B.7 寫的量級）才說估不準
   binSec: 15,          // 每 15 秒一段的節奏
   workCoef: 0.7,       // 機械功：支撐體重的比例（Suprak et al. 2011 的方向；0.7 摘要裡沒有，要讀全文確認）
   romSmoothSec: PUSHUP_DEFAULTS.smoothSec,
@@ -108,8 +109,16 @@ export function pushupScience(view, frames, o = {}) {
       inputs: { first: { value: mean(durs.slice(0, 3)), unit: 's', label: '最前 3 下的平均時間', digits: 2 }, last: { value: mean(durs.slice(-3)), unit: 's', label: '最後 3 下的平均時間', digits: 2 }, frame: { value: dt, unit: 's', label: '每一下起訖的時間誤差（各 ±1 格）', digits: 3 } },
       formula: '（最後 3 下的平均時間 − 最前 3 下的平均時間）÷ 最前 3 下的平均時間',
       refs: ['組內速度下降反映疲勞的概念：Sánchez-Medina & González-Badillo 2011；套到徒手動作是這裡的延伸，暫定'],
-      note: '正值＝後面幾下花的時間比較長。只描述這一組的節奏變化，不是體能評分。',
+      note: '正值＝後面幾下花的時間比較長。只描述這一組的節奏變化，不是體能評分。± 把每一下的起訖各當成 1 格的標準差（均勻分布的 ±1 格只有 0.58 格），是保守的算法。',
+      maxRel: 1e9,
     }));
+    // 差值在 0 附近時相對誤差沒有意義（數值是 0 時是無限大）：改用絕對誤差（百分點）
+    if (out.fatigue.level === 'estimate' && Number.isFinite(out.fatigue.err)) {
+      const tooWide = out.fatigue.err > FIT_SCI.fatigueMaxErrPp;
+      out.fatigue.show = !tooWide;
+      out.fatigue.reason = tooWide ? `這支影片估不準：誤差約 ±${Math.round(out.fatigue.err)} 個百分點，超過 ${FIT_SCI.fatigueMaxErrPp} 個百分點` : '';
+      out.fatigue.rel = fi.err;   // 說明裡的「約 x %」：± 本身就是百分點
+    }
     // 後半段 ÷ 前半段節奏：每一下的起訖各 ±1 格
     const tIn = timed.flatMap(r => [{ value: r.tStart, sd: dt }, { value: r.tUp, sd: dt }]);
     const hr = propagate((...ts) => halfCadenceRatio(timed.map((r, i) => ({ tStart: ts[2 * i], tUp: ts[2 * i + 1] }))), tIn);
@@ -131,6 +140,7 @@ export function pushupScience(view, frames, o = {}) {
     const rr = propagate(({ top, bottom }) => top - bottom, { top: { value: med, sd: sa ?? NaN }, bottom: { value: 0, sd: sa ?? NaN } });
     out.rom = gated(g, 'rom', est(med, isNum(sa) ? rr.err : NaN, {
       inputs: { sd: { value: sa, unit: '°', label: '手肘角的抖動（由這支影片估計）', digits: 1 } },
+      missing: [],   // 抖動量不出來不是使用者要填的東西：改由下面的「算不出誤差範圍」說明
       formula: '每一下最高與最低的手肘角之差，取中位數', refs: ['側面 2D 影像的肩–肘–腕夾角'],
       note: '最低與最高各有一份手肘角的抖動。斜拍時不顯示。',
     }));

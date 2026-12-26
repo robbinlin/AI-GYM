@@ -94,9 +94,11 @@ const { chromium } = require('playwright');
   await page.waitForTimeout(1200);
   await page.evaluate(() => { const s = window.__motionlab.state; s.player.seek(s.res.reps[s.res.reps.length - 1].tEnd + 0.05); });
   await page.waitForTimeout(200);
-  const dl = await page.evaluate(() => ({ ring: document.querySelector('#lift-ring .ring')?.textContent || '', label: document.querySelector('#lift-ring .ring-label')?.hidden, pts: document.querySelector('#lift-ring .ring-points')?.hidden, sci: document.querySelector('#card-science')?.textContent || '', ex: window.__motionlab.state.res.exercise }));
+  const dl = await page.evaluate(() => ({ csvHead: document.querySelector('#csv-text').value.split('\n').find(l => l.startsWith('rep,')), bmSet: document.querySelector('#settings [name="bodyMassKg"]').value, ring: document.querySelector('#lift-ring .ring')?.textContent || '', label: document.querySelector('#lift-ring .ring-label')?.hidden, pts: document.querySelector('#lift-ring .ring-points')?.hidden, sci: document.querySelector('#card-science')?.textContent || '', ex: window.__motionlab.state.res.exercise }));
   check('硬舉示範：環上只有計數與平均速度，沒有評語、沒有分數', dl.ex === 'deadlift' && dl.label === true && dl.pts === true && /m\/s/.test(dl.ring) && !/(做得好|差一點|再調整|分)/.test(dl.ring.replace(/m\/s/g, '')), dl.ring);
   check('硬舉示範：沒有系統功率、說明只給數字', !/系統平均功率/.test(dl.sci) && /只給數字/.test(dl.sci));
+  check('硬舉示範：首頁填了體重（80），但硬舉沒有用到體重 → CSV 沒有體重欄', dl.bmSet === '80' && !/body_mass_kg/.test(dl.csvHead), dl.csvHead);
+  check('峰值功率這一版不顯示（說明原因）', !/峰值功率（槓鈴）/.test(dl.sci) && /峰值功率這一版不顯示/.test(dl.sci));
   check('硬舉示範：不橫向溢出', (await overflow()) <= 0);
 
   // ---------- 存一組（真的影片才會存；這裡用分析好的示範資料改成「不是示範」來測存檔與時間線） ----------
@@ -146,7 +148,7 @@ const { chromium } = require('playwright');
   await page.waitForTimeout(600);
   const jp = await txt('#jp-card-science');
   check('垂直跳示範：運科數據卡出現，沒填體重時寫「填體重後顯示」', /運科數據/.test(jp) && /填體重後顯示/.test(jp) && !/NaN/.test(jp), jp.slice(0, 80));
-  check('垂直跳示範：說明 Sayers 公式是蹲跳資料、反向跳約高估 2.7 %', /蹲跳/.test(jp) && /2\.7 %/.test(jp));
+  check('垂直跳示範：說明 Sayers 公式是蹲跳資料、反向跳約高估 2.7 %、原公式用摸高法', /蹲跳/.test(jp) && /2\.7 %/.test(jp) && /摸高/.test(jp));
   check('垂直跳示範：左右不對稱寫「單一鏡頭量不到兩腳各自的力；需要雙測力板」', /單一鏡頭量不到兩腳各自的力；需要雙測力板/.test(jp));
   await page.fill('#jp-bm-inline', '72');
   await page.dispatchEvent('#jp-bm-inline', 'change');

@@ -5,7 +5,7 @@ import { h } from './shared/dom.js';
 import { estEl } from './shared/estimate-view.js';
 import { createRing } from './shared/ring.js';
 import { fmtNum } from '../sports/shared/estimate.js';
-import { liftScience } from '../core/lift-science.js';
+import { liftScience, HOLD_TEXT } from '../core/lift-science.js';
 import { jumpScience } from '../core/jump-science.js';
 import { pointsUpTo } from '../core/rep-score.js';
 import { SYSTEM_POWER, E1RM_NOTE } from '../core/science-gates.js';
@@ -80,15 +80,18 @@ export function renderLiftScience(host, { res, raw, settings, onBodyMass }) {
 
   // 每一下
   const hasPeak = sci.reps.some(r => r.pPeak.level !== 'hidden'), hasSys = sci.reps.some(r => r.pSys);
-  const head = ['下', '平均功率 W（估計 ±）', ...(hasPeak ? ['峰值功率 W（估計 ±）'] : []), ...(hasSys ? ['系統功率 W（估計 ±）'] : []), '離心 s', '停頓 s', '向心 s', '合計 s'];
+  const head = ['下', '平均速度 m/s', '平均功率 W（估計 ±）', ...(hasPeak ? ['峰值功率 W（估計 ±）'] : []), ...(hasSys ? ['系統功率 W（估計 ±）'] : []), '離心 s', '停頓 s', '向心 s', '合計 s'];
   const rows = sci.reps.map((r, i) => {
     const t = tut.per[i];
-    return h('tr', {}, h('td', { text: `#${r.index}` }), h('td', {}, cell(r.pMean)), hasPeak ? h('td', {}, cell(r.pPeak)) : null, hasSys ? h('td', {}, cell(r.pSys)) : null,
+    const mv = res.reps[i].mv;
+    return h('tr', r.hold.flag ? { class: 'lift-sci-hold', 'data-hold': '1' } : {}, h('td', { text: `#${r.index}` }),
+      h('td', {}, fx(mv), r.hold.flag ? h('small', { class: 'lift-sci-holdmark', text: ` ${HOLD_TEXT}` }) : null), h('td', {}, cell(r.pMean)), hasPeak ? h('td', {}, cell(r.pPeak)) : null, hasSys ? h('td', {}, cell(r.pSys)) : null,
       h('td', { text: fx(t.ecc) }), h('td', { text: fx(t.pause) }), h('td', { text: fx(t.con) }), h('td', { text: fx(t.total) }));
   });
   host.append(h('div', { class: 'table-wrap' }, h('table', { class: 'lift-rep-table lift-sci-table' }, h('thead', {}, h('tr', {}, head.map(c => h('th', { scope: 'col', text: c })))), h('tbody', {}, rows))));
   const notes = [];
-  if (!sci.peakOk && sci.bar) notes.push(`峰值功率要每秒 60 格以上才顯示（這支影片約 ${fx(sci.fps, 0)} 格）。`);
+  if (sci.holdReps.length) notes.push(`第 ${sci.holdReps.join('、')} 下：向心期中間有一段速度幾乎是 0（超過 0.08 秒），逐下切分可能把停留算進了這一下，平均速度與平均功率可能偏低；這幾下的功率不給數字，速度流失與保留次數也跟著受影響。`);
+  if (sci.bar) notes.push('峰值功率這一版不顯示：加速度峰值短於約 0.25 秒時會低估（合成的急轉角剖面低 10–30 %），誤差範圍涵蓋不到。');
   if (rir && !rir.ok) notes.push(`保留次數沒有顯示：${rir.reason}。四個條件（至少 4 下、速度逐下變慢、直線 R² ≥ 0.7、最快的一下不在最後兩下）都成立才估計。`);
   notes.push('功率由槓片追蹤的速度與加速度換算，沒有和線性位置感測器比對過；「±」是誤差傳遞算出的 1 個標準差，點「公式」看輸入與限制。');
   notes.push('不提供：力—速度曲線的最大力（外推太遠）、左右不對稱、熱量消耗（單一鏡頭量不到）。');
@@ -114,15 +117,16 @@ function rirEl(rir) {
 export function e1rmBandEl(band, { exercise } = {}) {
   if (!band) return null;
   if (band.twoPoint) return h('p', { class: 'fine lift-e1rm-band', text: '兩點推估，無法給誤差範圍。' });
+  if (band.narrow) return h('p', { class: 'fine lift-e1rm-band', text: '重量的跨距不到推估 1RM 的 30 %，外推太遠，不給誤差範圍。' });
   const rel = band.half95 / Math.abs(band.e1rm);
   if (!(rel <= 0.3)) return h('p', { class: 'fine lift-e1rm-band', text: `這組資料估不準：95 % 信心帶約 ±${Math.round(rel * 100)} %，超過 30 %。` });
   return h('div', { class: 'lift-e1rm-band' },
     h('span', { class: 'est est-estimate', 'data-level': 'estimate' },
       h('span', { class: 'est-v', text: fx(band.e1rm, 0) }), h('span', { class: 'est-pm', text: `± ${fx(band.half95, 0)}` }), h('span', { class: 'est-unit', text: 'kg' }), h('span', { class: 'est-tag', text: '估計' }),
       h('details', { class: 'est-detail' }, h('summary', { 'aria-label': '1RM 信心帶的公式與限制' }, '公式'),
-        h('p', { class: 'est-formula', text: '公式：σ² = (s²/b²)·(1/n + (e1RM − L̄)²/Sxx) + (σ_v1RM/b)²，顯示 ±1.96σ' }),
-        h('p', { text: `輸入：${band.n} 個重量；直線的殘差 s = ${fx(band.s, 3)} m/s；1RM 速度的不確定度 ${fx(band.sigmaV1rm, 2)} m/s（暫定）` }),
-        h('p', { text: '± 是 95 % 信心帶（1.96 個標準差），不是 1 個標準差。' }),
+        h('p', { class: 'est-formula', text: '公式：σ² = (s²/b²)·(1/n + (e1RM − L̄)²/Sxx) + (σ_v1RM/b)²，顯示 ±t·σ' }),
+        h('p', { text: `輸入：${band.n} 個重量；直線的殘差 s = ${fx(band.s, 3)} m/s${band.floored ? '（小於每下速度本身的誤差，改用 0.030）' : ''}；1RM 速度的不確定度 ${fx(band.sigmaV1rm, 2)} m/s（暫定）` }),
+        h('p', { text: `± 是 95 % 信心帶：${fx(band.t, 2)} 個標準差（Student t，自由度 ${Number.isFinite(band.df) ? fx(band.df, 1) : '∞'}；重量少時殘差估不準，所以比 1.96 寬）。只有三、四個重量、而且各點離直線很遠時，實際涵蓋率可能低於 95 %。` }),
         E1RM_NOTE[exercise] ? h('p', { class: 'est-note', text: E1RM_NOTE[exercise] }) : null,
         h('p', { class: 'est-refs', text: '依據：Jidovtseff et al. 2011；González-Badillo & Sánchez-Medina 2010；Banyard et al. 2017' }))));
 }
@@ -162,7 +166,7 @@ export function renderJumpScience(host, { res, bodyMassKg, onBodyMass }) {
   host.append(h('div', { class: 'table-wrap' }, h('table', { class: 'lift-rep-table lift-sci-table', id: 'jp-sci-table' }, h('thead', {}, h('tr', {}, head.map(c => h('th', { scope: 'col', text: c })))), h('tbody', {}, rows))));
   const hidden = sci.jumps.filter(j => j.samozinoHidden).map(j => `第 ${j.index} 跳：${j.samozinoHidden}`);
   const notes = [
-    '峰值功率用 Sayers et al. 1999 的公式由跳躍高度與體重推估。這個公式是用「蹲跳」（沒有反向動作）的資料推得的；這裡量的是反向跳，原文指出套用在反向跳資料時約高估 2.7 %。',
+    '峰值功率用 Sayers et al. 1999 的公式由跳躍高度與體重推估。這個公式是用「蹲跳」（沒有反向動作）的資料推得的；這裡量的是反向跳，原文指出套用在反向跳資料時約高估 2.7 %。原公式的高度是摸高法量的；這裡用滯空時間法，高度通常較低，功率可能偏低。',
     '淨衝量、推蹬期的平均力與功率都是由起跳速度、下蹲深度換算的（Samozino et al. 2008 的方法，推蹬距離用下蹲深度代替），不是量到的力。',
     '左右不對稱：單一鏡頭量不到兩腳各自的力；需要雙測力板。',
     '這些數字還沒有和測力板比對過；「±」是誤差傳遞算出的 1 個標準差，點「公式」看輸入與限制。',
