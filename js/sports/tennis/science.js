@@ -75,7 +75,7 @@ export function strokeWindow(res, s) {
  * ± 由誤差傳遞算：峰值本身 ±modelRel、模型身高（比例尺）±scaleRel、身高輸入 ±heightSd。沒填身高 →「填身高後顯示」；幀率不足 → 原因。
  */
 export function handSpeedEst(kin, { fps, heightM, stature, level }) {
-  const note = '量的是手腕，不是拍頭或桿頭：球拍、球桿都沒有被偵測速度是相對骨盆中點的（模型的 3D 座標以骨盆為原點；邊跑邊打時不含身體本身的移動）。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
+  const note = '量的是手腕，不是拍頭或桿頭：球拍、球桿都沒有被偵測。速度是相對骨盆中點的（模型的 3D 座標以骨盆為原點；邊跑邊打時不含身體本身的移動）。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
   const refs = ['手腕的 3D 速度峰值 × 身高比例尺（規格 B.3）'];
   if (!(fps >= HAND_MIN_FPS - FPS_TOL)) return est(null, null, { level, missing: [], note, refs, noValueReason: `幀率不足（每秒 ${Math.round(fps || 0)} 格；要 ${HAND_MIN_FPS} 格以上，否則手的峰值會被明顯壓低）` });
   const pk = kin?.peaks?.find(p => p.seg === 'hand');

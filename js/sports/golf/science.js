@@ -66,7 +66,7 @@ function framesFor(S, w) {
 
 /** 引導手的峰值速度（m/s）：kinseq 的手腕峰值（模型座標）× 身高 ÷ 模型身高；± 由誤差傳遞算。 */
 export function handSpeedEst(kin, { fps, heightM, stature, level }) {
-  const note = '量的是引導手的手腕，不是桿頭：球桿沒有被偵測速度是相對骨盆中點的（模型的 3D 座標以骨盆為原點；邊跑邊打時不含身體本身的移動）。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
+  const note = '量的是引導手的手腕，不是桿頭：球桿沒有被偵測。速度是相對骨盆中點的（模型的 3D 座標以骨盆為原點；邊跑邊打時不含身體本身的移動）。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
   const refs = ['手腕的 3D 速度峰值 × 身高比例尺（規格 B.3）'];
   if (!(fps >= HAND_MIN_FPS - FPS_TOL)) return est(null, null, { level, missing: [], note, refs, noValueReason: `幀率不足（每秒 ${Math.round(fps || 0)} 格；要 ${HAND_MIN_FPS} 格以上，否則手的峰值會被明顯壓低）` });
   const pk = kin?.peaks?.find(p => p.seg === 'hand');
@@ -119,7 +119,7 @@ export function rejectsOf(res, r) {
   const top = r.events?.TOP, imp = r.events?.IMP;
   if (top && imp) {
     const iOf = (e) => Math.max(0, Math.min(S.n - 1, Math.round(e.fi ?? (e.t - S.t0) * S.fps)));
-    const js = [23, 24, ...leadJoints(leadHand(res.hand))];
+    const js = [...new Set([11, 12, 23, 24, ...leadJoints(leadHand(res.hand))])];   // 兩肩、兩髖、引導手的肩肘腕
     let hidden = false, gap = false;
     for (let i = iOf(top); i <= iOf(imp); i++) { const p = S.img[i]; if (js.some(j => !(p[j][3] >= 0.5))) hidden = true; if (S.gap?.[i]) gap = true; }
     if (hidden) reasons.push('hidden');

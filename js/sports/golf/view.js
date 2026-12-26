@@ -5,7 +5,7 @@
 // 對照的結論只有四種中性用語（數字變大／數字變小／差不多／無法判定）。參考骨架與總評在 correct.js，閘門關閉（gates.js）。
 import { METRICS, METRIC, NOISE_SD } from './metrics.js';
 import { CONF_NAME, KIND_NAME, reasonText } from '../swing/confidence.js';
-import { est, propagate, gateOf, fmtNum, fmtEst } from '../shared/estimate.js';
+import { est, propagate, gateOf, fmtNum } from '../shared/estimate.js';
 import { verdict, metricChanged, NEUTRAL_NAME } from '../shared/compare.js';
 import { GOLF_GATES } from './gates.js';
 
@@ -106,7 +106,7 @@ export function golfFreezeStops(rep, res, { heightM } = {}) {
       const m = METRIC[key], q = rep.mq[key];
       if (!q || q.value == null || q.conf === 'low') continue;
       let value = fmtValue(m, q.value);
-      if (m.unit === '倍身高') { const e = dispCmEst(key, q.value, res, heightM); if (e.show) value += `（約 ${fmtEst(e, { unit: 'cm', digits: 0 })}）`; }
+      if (m.unit === '倍身高') { const e = dispCmEst(key, q.value, res, heightM); if (e.show) value += `（約 ${fmtNum(e.value, 0)} ± ${fmtNum(e.err, 0)} cm，估計）`; }
       if (m.kind === 'ref') value += '（參考）';
       const js = anchorOf(key), p = img[fi];
       const anchor = p ? [js.reduce((s, j) => s + p[j][0], 0) / js.length, js.reduce((s, j) => s + p[j][1], 0) / js.length] : null;
