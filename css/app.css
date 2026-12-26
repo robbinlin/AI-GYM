@@ -1099,3 +1099,67 @@ label.btn.disabled { opacity: 0.45; pointer-events: none; }
 .pplayer-clock { font-size: 12px; color: var(--muted); white-space: nowrap; font-family: var(--font-mono); }
 .pplayer-rate { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .pplayer-rate select { min-height: 36px; }
+
+/* ---------- 平台共用元件：估計值（js/app/shared/estimate-view.js；docs/SPORTS_SCIENCE_SPEC.md 0.3） ---------- */
+.est { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 4px; font-variant-numeric: tabular-nums; }
+.est-v { font-family: var(--font-mono); font-weight: 600; color: var(--text); }
+.est-pm { font-family: var(--font-mono); color: var(--muted); font-size: 0.9em; white-space: nowrap; }
+.est-unit { color: var(--muted); font-size: 0.9em; white-space: nowrap; }
+.est-tag { font-size: 11px; line-height: 1.6; padding: 0 7px; border-radius: 99px; border: 1px solid rgba(255,200,87,0.45); color: var(--warn); white-space: nowrap; align-self: center; }
+.est-na { color: var(--muted); font-size: 0.92em; }
+.est-detail { flex-basis: 100%; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.est-detail summary { cursor: pointer; color: var(--cyan); min-height: 28px; display: inline-flex; align-items: center; }
+.est-detail p { margin: 2px 0; overflow-wrap: anywhere; }
+.est-formula { font-family: var(--font-mono); }
+
+/* ---------- 平台共用元件：計數環（js/app/shared/ring.js；A.1、A.5） ---------- */
+.ring { --ring-size: 168px; position: relative; width: var(--ring-size); height: var(--ring-size); max-width: 100%; margin: 0 auto; }
+.ring-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ring-track { fill: none; stroke: var(--line); stroke-width: 7; }
+.ring-arc { fill: none; stroke: var(--cyan); stroke-width: 7; stroke-linecap: round; transition: stroke-dashoffset 0.25s ease; }
+.ring-done .ring-arc { stroke: var(--good); }
+.ring-ticks line { stroke: var(--line-2); stroke-width: 1.5; }
+.ring-center { position: absolute; inset: 14%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 1px; }
+.ring-num { font-family: var(--font-display); line-height: 1; }
+.ring-count { font-size: calc(var(--ring-size) * 0.26); font-weight: 700; color: var(--text); }
+.ring-of { font-size: calc(var(--ring-size) * 0.11); color: var(--muted); }
+.ring-label { font-size: 14px; font-weight: 600; color: var(--text); }
+.ring-good { color: var(--good); }
+.ring-warn { color: var(--warn); }
+.ring-bad { color: var(--bad); }
+.ring-points, .ring-sub { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
+@media (prefers-reduced-motion: reduce) { .ring-arc { transition: none; } }
+
+/* ---------- 平台共用元件：動力鏈時間條（js/app/shared/kinseq-bar.js；A.2、B.3） ---------- */
+.kinseq { margin: 8px 0; }
+.kinseq-track { position: relative; height: 10px; margin: 26px 8px 22px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); }
+.kinseq-dot { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 0 2px var(--bg); }
+.kinseq-pelvis { background: var(--coral); }
+.kinseq-trunk { background: var(--warn); }
+.kinseq-arm { background: var(--good); }
+.kinseq-hand { background: var(--cyan); }
+.kinseq-dot-label { position: absolute; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.kinseq-tie { position: absolute; top: -5px; height: 18px; margin-left: -6px; border: 1px dashed var(--warn); border-radius: 9px; pointer-events: none; }
+.kinseq-order { margin: 0; font-size: 13px; }
+.kinseq-gaps { margin: 2px 0 0; }
+.kinseq-off .kinseq-reason { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px dashed var(--line-2); color: var(--muted); font-size: 13px; }
+
+/* ---------- 平台共用元件：播放時的即時標註與面板（js/app/shared/match-overlay.js；A.3、A.4、A.6） ---------- */
+.matchov-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.matchov-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 720px) { .matchov-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); } }
+.matchov-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.matchov-table th, .matchov-table td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.matchov-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.matchov-table td.num { text-align: right; font-family: var(--font-mono); }
+.matchov-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.matchov-suggest { margin-left: 6px; font-size: 11px; padding: 0 6px; border-radius: 99px; border: 1px dashed var(--warn); color: var(--warn); }
+.matchov-mix { display: grid; gap: 4px; font-size: 12px; }
+.matchov-mix-head, .matchov-mix-row { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 5.2em minmax(0, 1fr) 2.2em; align-items: center; gap: 6px; }
+.matchov-mix-head { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); color: var(--muted); }
+.matchov-mix-head .b { text-align: right; }
+.matchov-n { font-family: var(--font-mono); text-align: center; }
+.matchov-name { text-align: center; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.matchov-bar { height: 10px; background: rgba(42,74,96,0.45); border-radius: 3px; overflow: hidden; display: flex; }
+.matchov-bar.a { justify-content: flex-end; }
+.matchov-bar i { display: block; height: 100%; }

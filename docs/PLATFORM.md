@@ -436,3 +436,72 @@ R0–R4 完成並合併後，其他工程師才開分支。R5–R8 可以在其�
 7. e2e：`tools/e2e_<id>*.cjs` 用 `?sport=<id>` 進站（選擇器收合時按鈕看不到；要點按鈕先按 `#sport-picker-toggle`，或用 `window.__motionlab.setSport('<id>')`）。
 8. 合併前：`git diff --stat 主線...` 只有自己名下的檔案；`npm test` 全過；`node tools/check_sport_css.mjs` 通過；`node tools/e2e_platform.cjs` 通過。
 9. 不要改：`index.html`、`css/app.css`、`js/app/main.js`、`js/app/platform/*`、`js/app/shared/*`、`js/sports/shared/*`、`package.json`、共用文件，以及別的運動的檔案（含 `<id>-sport.js` 轉接檔）。
+
+---
+
+## 14. D.0 實作紀錄（docs/SPORTS_SCIENCE_SPEC.md 的共用模組）
+
+這一節是平台工程師做完 SPORTS_SCIENCE_SPEC.md D.0 之後寫的。D.0 表裡的介面照原樣實作；下面記錄每個模組是「重新匯出」「複製並參數化」還是「新寫」，以及和規格的差異。
+**既有運動的檔案一個都沒有改**（`git diff --stat` 只有 `css/app.css` 新增四組樣式）；既有單元測試與 e2e 全過（見 14.4）。
+
+### 14.1 模組一覽
+
+| 模組 | 方式 | 說明 |
+|---|---|---|
+| `js/sports/shared/estimate.js` | 新寫 | `est`、`propagate`（中央差分、一階、輸入獨立；第三個參數 `{ extra }` 用平方和合併公式本身的估計標準誤）、`fmtEst`、`gateOf`；另有 `gated`（等級取比較嚴格的）、`fmtNum`、`LEVELS`、`MAX_REL`。閘門表沒有或不認得的鍵一律 `'hidden'` |
+| `js/sports/shared/external-load.js` | 新寫 | `externalLoad`、`temporalLoad`、`pairSpacing`，另有 `coverArea`（B.5）、`countBouts`、`splitRuns`、`smoothRun`。`badminton/stats.js` 的 `movementStats` 不改 |
+| `js/sports/shared/kinseq.js` | 新寫 | `kinematicSequence`；另有 `segmentDefs`、`SEG_NAME`、`KINSEQ_DEFAULTS`、`SMOOTH_SEC` |
+| `js/sports/shared/compare.js` | 重新匯出＋參數化的複本＋新寫 | 重新匯出網球的 `syncRange`、`fitWeak`、`project`、`VERDICT_NAME`、`verdictLabel`、`VERDICT_NOTE`；`verdict`、`metricChanged`、`camDiff` 是參數化的複本（雜訊底限、目標差距、門檻由呼叫端給）；新寫中性模式（`NEUTRAL_NAME`：數字變大／變小／差不多／無法判定）與通用的動作片段 `makeClip`／`validateClip`／`motionFromClip` |
+| `js/sports/shared/overlay-state.js` | 新寫（D.0 表外） | `match-overlay` 的「某一刻要顯示什麼」：`overlayState`、`tally`、`rallySpan`。拆成純計算檔才能在 Node 測 |
+| `js/sports/shared/court-auto.js`＋`court-auto/{court,track,hits,rally}.js` | **複製並參數化** | 見 14.2 |
+| `js/app/shared/court-observe.js` | **複製並參數化** | 見 14.2 |
+| `js/app/shared/court-viewer3d.js` | **複製並參數化** | `badminton-viewer3d.js` 的複本：`createCourtViewer`／`createCourt2d`。球場（`opts.court`：尺寸、線、額外著色區）、重播的取樣（`opts.sample`、`opts.ballOn`）、顏色與名稱改成參數 |
+| `js/app/shared/figure3d.js` | 新寫（參考網球） | `createFigureViewer(host, { frames, ref, props, views })`；另有 `viewButtons`、`VIEWS`、`poseOf`、`groundLine`。網球維持用 `tennis-viewer3d.js` |
+| `js/app/shared/freeze.js` | 新寫（參考網球） | `createFreeze({ player, stops, holdSec })`（另收 `host`、`width`、`height`、`enabled`）；排版是純函式 `layoutCallouts`。網球維持原狀 |
+| `js/app/shared/compare-view.js` | 新寫（參考網球） | `createCompareView(host, { panes, anchors, rows })`；同步用 compare.js 的 `syncRange`；純函式 `framesAt` |
+| `js/app/shared/match-overlay.js` | 新寫（參考羽球） | `createPlaybackOverlay`、`createLivePanel`、`drawHeader`、`drawBanner`，另有 `drawLabel`、`drawMarkers`、`drawNotice`（常駐的「自動結果為估計」）、`drawOverlay`、`drawPanel`、`drawMixBars`。吃通用資料 `{ teams, players, rallies, shots, groups, score(t), pos?, inView?, edgeOf?, notice?, panelColumns? }`。羽球維持用 `badminton-share.js` |
+| `js/app/shared/summary-card.js` | 新寫（參考羽球） | `renderCard(spec)`：1080×1350 的外框、標題列、數字格、表格、對比長條、頁尾；`cardLayout`（純函式）、`wrapText`；`cardBlob` 從 `share.js` 重新匯出 |
+| `js/app/shared/ring.js` | 新寫 | `createRing(host, { target })` → `{ set(count, { label, points, tone, sub }), setTarget, state, el, destroy }`；`ringFraction` |
+| `js/app/shared/estimate-view.js` | 新寫（D.0 表外） | `estEl(e, { unit, digits })`：「估計」標籤、±、可展開的公式／輸入／依據。各運動用同一種樣子顯示估計值 |
+| `js/app/shared/kinseq-bar.js` | 新寫（D.0 表外） | `kinseqBar(result)`：A.2 的動力鏈時間條（網球、高爾夫共用）；幀率不足時整條顯示原因 |
+| `css/app.css` | 新增 | `.est-`、`.ring-`、`.kinseq-`、`.matchov-`（只用設計變數） |
+
+### 14.2 場地型自動分析：複製，不抽出（羽球這一輪繼續用自己的檔案）
+
+羽球自動分析是已驗證的行為，把它改成吃參數有動到行為的風險，所以這一輪照 D.0 的備案「複製到 shared 的新檔、原檔不動」：
+
+- `court-auto/track.js`：`badminton/auto/track.js` 的複本；`HALF_W`／`HALF_LEN` 改成 `opts.court = { halfW, halfLen }`（必要，沒給就丟錯，不會默默用羽球的），`nearTeamAt` 從 `badminton/rules.js` 搬進來。
+- `court-auto/hits.js`：逐字複製（只有檔頭不同；和球場無關）。
+- `court-auto/rally.js`：複本；發球判斷裡的 `HALF_W` 改成 `opts.court.halfW`。發球站位的距離（`serveDepth` 等）預設仍是羽球的，其他運動用 `params.rally` 調。
+- `court-auto/court.js`：`badminton/auto/court.js` 的校正部分改寫成吃球場規格 `spec = { halfW, halfLen, netHeight, landmarks, lines, mistakeHint, … }`：`calibrateCourt`、`assessCalibration`、`projectCourtLines`、`detectionRoi`、`relabelPoints`（預設的換標沿用羽球的 N／F、＋／− 命名慣例）、座標換算。
+- `court-auto.js`：`analyzeCourt`（追蹤＋聲音時間差＋回合切分＋主機位時段，不建羽球的比賽紀錄）、`createCourtAuto(spec)`（把所有函式綁好一個球場）、`mainViewSegments`、`onsetsOf`。
+- 沒有複製（羽球專用）：`shots.js`（球種建議、比賽紀錄、身分接回）、`sides.js`（換邊偵測用了羽球的局數規則；`analyzeCourt` 只用 `meta.sideChanges`）、排球場判斷、`mergeAutoIntoMatch`。
+- `js/app/shared/court-observe.js`：`badminton-auto-observe.js` 的複本，`observeBadminton` 改名 `observeCourt`，球場改成 `opts.court = { halfW, halfLen, groundLines }`；聲音解碼改成重新匯出 `audio-decode.js`（同一份實作）。
+
+**等價證明**（`tests/unit/shared-court-auto.test.mjs`）：用羽球的模擬器 `badminton/auto/sim.js` 跑 12 組設定（四種機位、單打與雙打、近端兩種、有沒有聲音、轉播晚切回主機位）＋有換邊的一組，共用版本以羽球的球場參數呼叫時，相機、軌跡、回合、主機位時段、聲音時間差和羽球的 `analyzeObservations` 逐項 `deepStrictEqual`；校正、校正判定（含換標、點太少、點錯）、場線投影、偵測範圍逐項相同；觀測層的純函式（偵測範圍、view 遮罩、挑候選…）逐項相同，和球場無關的函式原始碼逐字相同。另有匹克球場地標的校正測試。
+
+注意：之後改羽球的自動分析**不會**自動改到共用的複本（反之亦然）。要讓兩者重新合一，是之後一個獨立的工作（把羽球改成用共用版，跑 `tools/e2e_badminton_auto.cjs` 與模擬評估）。
+
+### 14.3 和規格不同、或規格沒寫清楚的地方
+
+1. **動力鏈的平滑與峰值**：B.3 只寫「峰值時刻 ±1 格」。實作的平滑依段而不同（轉動 0.04 秒、上臂 0.03 秒、手 0.015 秒；手平滑多了會把峰值壓低超過 10 %），峰值時刻用峰頂一段（≥ 峰值的 90 %、左右最多 0.03 秒）的最小平方拋物線。合成測試：120 fps 每格 2 mm 雜訊、240 fps 每格 1 mm 雜訊時峰值與間隔都在 1 格內；240 fps、2 mm 時順序全對，但骨盆（峰最寬、訊號最小）的時刻可能差到約 1.6 格（7 毫秒）——每格雜訊相同時，幀率加倍會讓微分的雜訊加倍。
+2. **外部負荷的雜訊**：照 B.4 的做法（0.4 秒低通、0.3 m/s 不計），σ = 0.05 m 時靜止 60 秒累計 < 3 m；但 σ ≥ 0.15 m 時靜止的人會累積距離（約 15 m／分鐘）。所以輸出有 `noise`（位置雜訊的估計值）與 `flags`（`'noisy'`：> 0.15 m），**各運動要依它把遠端球員的距離降成信心低**（B.4 已規定不列入全隊加總）。0.4 秒低通也會讓很快的折返少算幾個百分點（合成軌跡 0.1–0.4 Hz 時 −3～−5 %）。
+3. **高速與加減速的計數**多了 `bridgeSec`（0.15 秒）：中間短暫掉到門檻下不切斷，否則雜訊會把一次動作切成兩段太短的而漏算。
+4. **figure3d、freeze、compare-view、court-viewer3d 用行內樣式**（顏色用設計變數），沒有另外加 CSS 命名空間；D.0 只列了 `.est-`、`.ring-`、`.kinseq-`、`.matchov-`。
+5. `est` 多了 `missing`、`maxRel`、`formula`、`refs`；`propagate` 多了第三個參數；`createFreeze` 多了 `host`、`width`、`height`；這些都是加的，D.0 的參數照原樣。
+6. 規格的開放問題這一輪的預設：體重是裝置上的選填欄位；高爾夫參考骨架維持隱藏；排球 0–3 分照草案；速度區間與門檻照草案（暫定）；匹克球維持 `planned`。
+
+### 14.4 測試
+
+- 單元測試：`shared-estimate`（8）、`shared-external-load`（12）、`shared-kinseq`（7）、`shared-compare`（4，含和網球逐項相同）、`shared-mutation`（4 個模組共 43 處「改壞一行」，每一處都有檢查會失敗）、`shared-court-auto`（6）、`shared-ui`（6）。檢查寫在 `tests/unit/shared-checks.mjs`，合成資料在 `shared-synth.mjs`（都不是 `*.test.mjs`）。`npm test` 合計 1035 項（1009 通過、26 todo，0 失敗）。
+- 介面：`tests/pages/shared-ui.html`＋`tools/e2e_shared_ui.cjs`：每個介面模組用示範資料掛起來，400×860 與 1280×900 沒有主控台錯誤、沒有水平捲動、互動正常（40 項）。
+- 既有 e2e 照跑、全過：`e2e_tennis.cjs demo`、`e2e_tennis_progress.cjs`（99）、`e2e_badminton.cjs`（223）、`e2e_badminton_auto.cjs`（172）、`e2e_badminton_share.cjs`（144）、`e2e_platform.cjs`（126）；`check_sport_css.mjs` 通過。
+
+### 14.5 給四個運動工程師
+
+- 純計算 import：`js/sports/shared/{estimate,external-load,kinseq,compare,overlay-state,court-auto}.js`；介面：`js/app/shared/{figure3d,freeze,compare-view,match-overlay,summary-card,ring,estimate-view,kinseq-bar,court-observe,court-viewer3d}.js`。
+- 外部負荷的樣本座標是公尺；羽球的 `match.track.players[code]` 是 `[t, x, y]` 陣列，要先轉成 `{ t, x, y }`。
+- kinseq 的影格要有 `world`（33 點，公尺）；網球的 `res.S.world` 是 y 朝上、MediaPipe 原始的是 y 朝下，兩種都可以（只看水平面）。手速要乘身高比例尺（`scale`）。時間窗（`window`）一定要給「下桿／前揮開始 → 擊球」，否則收拍的動作也會被算進去。
+- compare 的 `verdict` 吃的是「已經挑好可以比的數值陣列」，挑選（拍型、partial、信心）是各運動的事；高爾夫用 neutral 模式（不給 `gap`）。
+- match-overlay 的資料不認識任何運動的結構：每個運動自己寫一個轉接（例如排球的事件 → `shots`），沒經過人工確認的設 `suggested: true`。
+- 匹克球：`createCourtAuto(PICKLEBALL_SPEC)`，觀測用 `observeCourt(video, { court })`。測試可以直接 import `badminton/auto/sim.js`（測試檔不受「不 import 別的運動」的限制，`js/sports/pickleball/` 裡的程式碼不行）。

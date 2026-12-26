@@ -315,6 +315,8 @@
 | `js/sports/shared/court-auto.js`、`js/app/shared/court-observe.js`、`js/app/shared/court-viewer3d.js` | 羽球自動分析裡與場地尺寸無關的部分（觀察、追蹤、回合切分、3D 球場），球場尺寸與地標表改成參數 | 由 `badminton/auto/*`、`badminton-auto-observe.js`、`badminton-viewer3d.js` 參數化；羽球傳自己的尺寸 |
 | `css/app.css` | `.est-`（估計標籤與 ±）、`.ring-`、`.kinseq-`、`.matchov-` 的樣式 | 新增 |
 
+**已實作**：各模組實際的方式（重新匯出／複製／新寫）、多出來的參數與和本節不同的地方，見 `docs/PLATFORM.md` 第 14 節「D.0 實作紀錄」。
+
 整合者另外負責：`docs/SPORTS_STATUS.md`、`README.md`、`docs/TEST_REPORT.md` 的更新，以及最後的合併。若某個抽出的風險太高（例如羽球自動分析的參數化動到已驗證的行為），可以改成「複製到 shared 的新檔、原檔不動」，並在本節記一筆。
 
 ### D.1 工作包一：力量與體能（重量訓練、垂直跳、伏地挺身）
