@@ -147,7 +147,8 @@ export function loadWithError(samples, o = {}) {
   // 平滑項：低通會把折返的距離削掉一點（削掉的量大約和窗寬的平方成正比）。用 2 倍窗寬再算一次，(D(w) − D(2w)) ÷ 3 是窗寬 w 時少算的估計
   const smooth = Math.abs(L.distance - externalLoad(samples, { ...opts, smoothSec: 2 * smoothSec }).distance) / 3;
   // 取樣項：取樣越稀，相鄰兩點的直線越會抄捷徑（上游追蹤器的平滑也一樣，平滑項看不到）。每隔一點取樣再算一次，|D(dt) − D(2dt)| 當成少算的幅度
-  const sampling = Math.abs(L.distance - externalLoad(decimate(samples), opts).distance);
+  // 間隔加倍之後，原本斷開的門檻（maxGap）也要加倍：否則少一筆觀測就在那裡切斷，切斷處的距離會被當成「取樣少算」
+  const sampling = Math.abs(L.distance - externalLoad(decimate(samples), { ...opts, maxGap: 2 * (opts.maxGap ?? LOAD_DEFAULTS.maxGap) }).distance);
   const distance = { value: L.distance, err: Math.hypot(scaleErr, bias, smooth, sampling), scale: scaleErr, bias, smooth, sampling };
   const base = { L, noise: fin(noise) ? noise : null, rho: fin(rho) ? rho : null, flags, time: L.time, dt, sigmaK, distance };
   if (o.only === 'distance') return base;

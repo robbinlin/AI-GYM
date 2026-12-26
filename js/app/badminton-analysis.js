@@ -2,6 +2,7 @@
 // 所有數字都來自 stats.js 的 computeStats；這裡只負責排版。比率一律顯示「百分比＋分子／分母」，
 // 分母小於門檻時標「樣本少」；每個數字點下去會列出對應的回合，再點就回到標記畫面並跳到影片的那一刻。
 // 指標的鍵（例如失分原因）不寫死，照 computeStats 回傳的物件逐一列出，核心增加類別時介面不用改。
+import { GATES as BM_GATES } from '../sports/badminton/gates.js';
 import { computeStats } from '../sports/badminton/stats.js';
 import { deriveMatch } from '../sports/badminton/derive.js';
 import { setScoreStr, serverInfoStr, isEdited } from '../sports/badminton/rules.js';
@@ -249,7 +250,9 @@ export function createAnalysis(app) {
     A.zones ||= loadZones();
     const L = badmintonLoad(m, { zones: A.zones.zones, hsr: A.zones.hsr, rallyIds: st.rallyIds });
     A.load = L;
-    const el = (e, unit, digits = 0, errDigits = digits) => estEl(e, { unit, digits, errDigits }) || h('span', { class: 'dim' }, '—');
+    // 真的是 0 的估計值（沒有落在這一區、幾乎沒有移動）不寫「0 ± 0（估計）」：± 0 讀起來像很確定
+    const zero = (e, unit, txt) => (e?.show && e.level === 'estimate' && e.value === 0 ? h('span', { class: 'est est-zero', 'data-zero': '1' }, `0${unit ? ` ${unit}` : ''}`, h('span', { class: 'fine' }, `（${txt}）`)) : null);
+    const el = (e, unit, digits = 0, errDigits = digits, zeroTxt = '幾乎沒有移動') => zero(e, unit, zeroTxt) || estEl(e, { unit, digits, errDigits }) || h('span', { class: 'dim' }, '—');
     const ORDER = ['Us_A', 'Us_B', 'Opp_1', 'Opp_2'];
     const name = (code) => { const [t, p] = code.split('_'); return `${t === 'Us' ? '我方' : '對方'} ${p}${playerShort(m, t, p) !== p ? `（${playerShort(m, t, p)}）` : ''}`; };
     const kids = [h('p', { class: 'fine' }, '運科用的估計值：「估計」旁的 ± 是 1 個標準差（由誤差傳遞算出），點「公式」看算法與輸入。球員位置與自動找的回合是自動分析的建議值，沒有和穿戴式裝置或其他設備比對過。跟著上面的篩選（局、關鍵分、發球輪）一起變。')];
@@ -259,7 +262,7 @@ export function createAnalysis(app) {
       tile('work', W.work, '秒', 1, '回合時間合計'), tile('rest', W.rest, '秒', 1, '回合間休息合計'), tile('ratio', W.ratio, '', 2, '工作：休息（比值）'),
       tile('eff', W.effectiveShare, '', 2, '有效比賽時間比例'), tile('dens', W.density, '回合／分', 1, '回合密度'),
       tile('rate', L.shotRate.value, '拍／秒', 2, '擊球頻率（回合內）', L.shotRate.suggested ? h('div', { class: 'n' }, h('span', { class: 'bm-src suggest' }, '建議'), ' 自動分析的拍數') : null)),
-      h('p', { class: 'fine', id: 'bm-load-wr-note' }, `${W.n} 個回合有開始與結束時間${W.untimed ? `，${W.untimed} 個沒有（不當成 0 秒，它前後的休息也不算）` : ''}；每一局分開算、局間休息不算。${W.filtered ? '有篩選：休息只算前後相鄰、兩個都選到的回合之間，有效比賽時間比例與回合密度不算。' : ''}${W.level === 'measure' ? '回合邊界是人工標記的（量測）。' : '回合邊界是自動分析找的，每個邊界 ±0.5 秒（估計）。'}${W.edited ? '精華剪輯：回合之間不連續，不算休息。' : ''}`));
+      h('p', { class: 'fine', id: 'bm-load-wr-note' }, `${W.n} 個回合有開始與結束時間${W.untimed ? `，${W.untimed} 個沒有（不當成 0 秒，它前後的休息也不算）` : ''}；每一局分開算、局間休息不算。${W.filtered ? '選到的回合之間夾著沒選到（篩選掉或還沒記完）的回合：休息只算前後相鄰、兩個都選到的回合之間，有效比賽時間比例與回合密度不算。' : ''}${W.level === 'measure' ? '回合邊界是人工標記的（量測）。' : '回合邊界是自動分析找的，每個邊界 ±0.5 秒（估計）。'}${W.edited ? '精華剪輯：回合之間不連續，不算休息。' : ''}`));
     if (!L.has) {
       kids.push(h('p', { class: 'fine', id: 'bm-load-nodist' }, '這場比賽沒有自動分析的球員位置，所以只有時間類的數字；移動距離、高速移動、搭檔間距要用「自動分析影片」才有。'));
       return section('外部負荷', '時間結構', ...kids);
@@ -279,22 +282,22 @@ export function createAnalysis(app) {
     kids.push(h('h3', {}, '每位球員'), h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-table' },
       h('thead', {}, h('tr', {}, ...['球員', '移動（近端）', '遠端時段', ...(withHsr ? [`高速移動（≥ ${fmtNum(L.opts.hsr, 1)} m/s）`] : []), '每回合', '每拍', '涵蓋面積'].map(x => h('th', {}, x)))),
       h('tbody', {}, ...rows, teamRow('Us'), teamRow('Opp')))),
-    h('p', { class: 'fine' }, '每一刻依換邊判斷誰在近端（靠鏡頭的半場）。遠端時段的位置誤差可到 1 m 以上、距離會偏高：照樣列出但標信心低，不列入全隊加總，遠端的高速移動不顯示。只算回合進行中、主鏡頭畫面、信心高的位置。'));
+    h('p', { class: 'fine' }, '每一刻依換邊判斷誰在近端（靠鏡頭的半場）。遠端時段的位置誤差可到 1 m 以上、距離會偏高：照樣列出但標信心低，不列入全隊加總。只算回合進行中、主鏡頭畫面、信心高的位置。'));
     if (L.partner) {
       const pr = ['Us', 'Opp'].map(t => L.partner[t] ? h('tr', { 'data-team': t }, h('td', {}, teamName(m, t)), h('td', { 'data-k': 'gap' }, el(L.partner[t].gap, 'm', 1)), h('td', { 'data-k': 'fb' }, el(L.partner[t].frontBack, '', 2))) : null).filter(Boolean);
       kids.push(h('h3', {}, '雙打站位'), h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-partner' }, h('thead', {}, h('tr', {}, ...['隊', '兩人間距（中位數）', '前後站位的時間比例'].map(x => h('th', {}, x)))), h('tbody', {}, ...pr))),
         h('p', { class: 'fine' }, '前後站位＝兩人縱向差大於橫向差的時間；其餘是左右站位。只算兩人都在近端半場的時刻。'));
     }
     const zh = ['球員', ...ps[0].zones.map(z => `${fmtNum(z.from, 1)}${Number.isFinite(z.to) ? `–${fmtNum(z.to, 1)}` : ' 以上'} m/s`)];
-    const zr = ps.filter(p => p.dist.show).map(p => h('tr', {}, h('td', {}, name(p.code)), ...p.zones.map(z => h('td', {}, el(z.time, '秒', 1), ' ', el(z.distance, 'm', 0)))));
+    const zr = ps.filter(p => p.dist.show).map(p => h('tr', {}, h('td', {}, name(p.code)), ...p.zones.map(z => h('td', {}, el(z.time, '秒', 1, 1, '沒有落在這一區'), ' ', z.time.value === 0 ? null : el(z.distance, 'm', 0)))));
     const inp = (k, v, lbl) => h('label', { class: 'field' }, h('span', {}, lbl), h('input', { type: 'number', step: '0.1', min: '0.2', max: '10', value: String(v), 'data-k': k, inputmode: 'decimal' }));
     const zmsg = h('p', { class: 'fine', role: 'status', id: 'bm-load-zmsg' });
-    const form = h('form', { class: 'fields', id: 'bm-load-zones' }, inp('z0', A.zones.zones[0], '第 1 區上限'), inp('z1', A.zones.zones[1], '第 2 區上限'), inp('z2', A.zones.zones[2], '第 3 區上限'), inp('hsr', A.zones.hsr, '高速門檻'),
+    const form = h('form', { class: 'fields', id: 'bm-load-zones' }, inp('z0', A.zones.zones[0], '第 1 區上限'), inp('z1', A.zones.zones[1], '第 2 區上限'), inp('z2', A.zones.zones[2], '第 3 區上限'), BM_GATES.hsr === 'hidden' ? null : inp('hsr', A.zones.hsr, '高速門檻'),
       h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'btn small' }, '套用'), h('button', { type: 'button', class: 'btn small ghost', onclick: () => { A.zones = { zones: BM_LOAD.zones.slice(), hsr: BM_LOAD.hsr }; try { localStorage.removeItem(ZONES_KEY); } catch { /* 不能存 */ } render(); } }, '回到預設')));
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
       const v = (k) => parseFloat(form.querySelector(`[data-k="${k}"]`).value);
-      const z = [v('z0'), v('z1'), v('z2')], hs = v('hsr');
+      const z = [v('z0'), v('z1'), v('z2')], hs = form.querySelector('[data-k="hsr"]') ? v('hsr') : A.zones.hsr;
       if (!z.every(x => x > 0) || !(z[0] < z[1] && z[1] < z[2]) || !(hs > 0)) { zmsg.textContent = '門檻要是正數，而且由小到大。'; return; }
       A.zones = { zones: z, hsr: hs };
       try { localStorage.setItem(ZONES_KEY, JSON.stringify(A.zones)); } catch { /* 不能存 */ }
@@ -302,7 +305,7 @@ export function createAnalysis(app) {
     });
     kids.push(h('details', { class: 'bm-load-zones' }, h('summary', {}, '速度區間（暫定門檻，可改）'),
       h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-zones-table' }, h('thead', {}, h('tr', {}, ...zh.map(x => h('th', {}, x)))), h('tbody', {}, ...zr))),
-      h('p', { class: 'fine' }, '預設 1.0、2.0、3.5 m/s 與高速門檻 3.5 m/s 是暫定值（羽球沒有共識的切法）；運科團隊有慣用的切法時在這裡改（只存在這台裝置）。'), form, zmsg),
+      h('p', { class: 'fine' }, '預設 1.0、2.0、3.5 m/s 是暫定值（羽球沒有共識的切法）；運科團隊有慣用的切法時在這裡改（只存在這台裝置）。'), form, zmsg),
     h('p', { class: 'fine' }, '高速移動次數與加減速次數還沒有通過驗證，這一版不顯示。'));
     if (!L.info) kids.push(h('p', { class: 'fine', id: 'bm-load-noinfo' }, '這筆紀錄是舊版自動分析存的，沒有校正資訊，距離類的數字要重新做一次自動分析後才會顯示。'));
     return section('外部負荷', '估計值，近端時段才列入加總', ...kids);

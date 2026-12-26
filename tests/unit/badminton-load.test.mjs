@@ -143,7 +143,7 @@ const checks = [
     // 篩選只留 R1、R3、R5：兩兩不相鄰 → 沒有休息可以算（不是 60）
     const f = L.badmintonWorkRest(m, new Set(['R1', 'R3', 'R5']));
     close(f.work.value, 30, 1e-9); assert.equal(f.rest.show, false); assert.equal(f.ratio.show, false);
-    assert.equal(f.effectiveShare.show, false); assert.match(f.effectiveShare.reason, /篩選/); assert.equal(f.filtered, true);
+    assert.equal(f.effectiveShare.show, false); assert.match(f.effectiveShare.reason, /夾著沒選到/); assert.equal(f.filtered, true);
     // 留 R1、R2、R4：只有 R1–R2 相鄰 → 休息 10
     close(L.badmintonWorkRest(m, new Set(['R1', 'R2', 'R4'])).rest.value, 10, 1e-9);
     // R2 沒有時間：R1–R2、R2–R3 的休息都不算 → 休息 20（R3–R4、R4–R5）
@@ -151,6 +151,15 @@ const checks = [
     un.rallies[1].tStart = null; un.rallies[1].tEnd = null;
     const u = L.badmintonWorkRest(un);
     close(u.rest.value, 20, 1e-9); close(u.work.value, 40, 1e-9); assert.equal(u.untimed, 1);
+  }],
+  ['預設的畫面（最後一個回合還沒記完、不在選到的回合裡）不算「有篩選」：有效比例與密度照樣顯示；選到的回合之間夾著沒選的才算（第 2 輪審查 R2-1）', (L) => {
+    const five = [[0, 10, 1], [20, 30, 1], [40, 50, 1], [60, 70, 1], [80, 90, 1]];
+    const m = fakeMatch({ rallies: five, pos: shuttle });
+    const d = L.badmintonWorkRest(m, new Set(['R1', 'R2', 'R3', 'R4']));
+    assert.equal(d.filtered, false); assert.equal(d.effectiveShare.show, true); assert.equal(d.density.show, true);
+    close(d.effectiveShare.value, 40 / 70, 1e-12); close(d.rest.value, 30, 1e-9);
+    assert.equal(L.badmintonWorkRest(m, new Set(['R2', 'R3', 'R4', 'R5'])).filtered, false, '局頭沒選到也不算');
+    assert.equal(L.badmintonWorkRest(m, new Set(['R1', 'R2', 'R4', 'R5'])).filtered, true, '中間夾著沒選的');
   }],
   ['沒有東西可以算的不寫成 0：一個回合時休息、比值、有效比例、密度寫「資料不足」', (L) => {
     const one = L.badmintonWorkRest(fakeMatch({ rallies: [[2, 9, 1]], pos: shuttle }));
@@ -199,6 +208,9 @@ const checks = [
   }],
   ['閘門：加減速隱藏；輸出裡沒有加減速的數字', (L) => {
     assert.equal(L.GATES.accel, 'hidden');
+    // 高速移動次數隱藏（第 1 輪審查第 5 項）：閘門被改回估計時這裡會失敗
+    assert.equal(L.GATES.hsr, 'hidden'); assert.equal(L.GATES.hsrFar, 'hidden');
+    assert.ok(L.badmintonLoad(fakeMatch({ rallies: twoGames, pos: shuttle })).players.every(p => p.hsr.level === 'hidden' && !p.hsr.show));
     const p = L.badmintonLoad(fakeMatch({ rallies: twoGames, pos: shuttle })).players[0];
     assert.ok(!('accel' in p) && !('accelCount' in p));
   }],
@@ -259,6 +271,7 @@ const MUTANTS = [
   ['比例尺誤差沒有上限', [['if (!fin(near) || !fin(far) || near >= TRACK_SIGMA_K_MAX || far >= TRACK_SIGMA_K_MAX) return null;', 'if (!fin(near) || !fin(far)) return null;']]],
   ['篩選沒選到的回合也當成相鄰', [['const ok = (!want || want.has(r.id)) && fin(a) && fin(b) && b > a;', 'const ok = fin(a) && fin(b) && b > a;'], ['  const list = all.map(r => {', '  const list = all.filter(r => !want || want.has(r.id)).map(r => {']]],
   ['沒有時間的回合被拿掉（前後變成相鄰）', [['    return { tStart: ok ? a : null, tEnd: ok ? b : null, game: r.game ?? 1, auto: !!r.auto, sel: !want || want.has(r.id) };\n  });', '    return { tStart: ok ? a : null, tEnd: ok ? b : null, game: r.game ?? 1, auto: !!r.auto, sel: !want || want.has(r.id) };\n  }).filter(x => x.tStart != null);']]],
+  ['局頭局尾沒選到也算有篩選', [['return sel.length > 0 && idx.some(i => i > sel[0] && i < sel[sel.length - 1] && !want.has(all[i].id));', 'return idx.some(i => !want.has(all[i].id));']]],
   ['沒有休息時寫成 0', [['work: n ? work : null, rest: !edited && nr ? rest : null, n,', 'work: n ? work : null, rest: !edited ? rest : null, n,']]],
   ['間距的 ± 少了雜訊項', [['fin(noise) ? Math.SQRT2 * noise : NaN) : NaN;', '0) : NaN;']]],
   ['比例的 ± 沒有加半個', [['const pt = fin(fb) && nR > 0 ? (fb * nR + 0.5) / (nR + 1) : NaN;', 'const pt = fin(fb) && nR > 0 ? fb : NaN;']]],

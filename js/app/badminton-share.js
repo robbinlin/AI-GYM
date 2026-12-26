@@ -32,8 +32,8 @@ export function loadUpTo(match, t) {
   }
   return c.get(sec);
 }
-/** 短的估計值字串（面板用）：「123±4」；不顯示時「—」。 */
-export const shortEst = (e) => (e && e.show && Number.isFinite(e.value) ? `${Math.round(e.value)}±${Math.max(1, Math.round(e.err))}` : '—');
+/** 短的估計值字串（面板用）：「123±4」；真的是 0 時只寫「0」（不寫 ±）；不顯示時「—」。 */
+export const shortEst = (e) => (e && e.show && Number.isFinite(e.value) ? (e.value === 0 ? '0' : `${Math.round(e.value)}±${Math.max(1, Math.round(e.err))}`) : '—');
 
 export const FONT_BODY = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif';
 export const FONT_NUM = '"Chakra Petch", "IBM Plex Mono", ui-monospace, "Noto Sans TC", monospace';

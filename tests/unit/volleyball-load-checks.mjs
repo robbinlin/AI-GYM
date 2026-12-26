@@ -84,6 +84,22 @@ export const coreChecks = [
     // 白雜訊與沒有雜訊時不會被當成相關
     for (const sigma of [0, 0.05]) { const p = courtPath(3, { fps: 30 }); assert.ok(!M.loadWithError(addNoise(p.pts, sigma, 5), { sigmaK: 0.01 }).flags.includes('correlated'), `σ=${sigma}`); }
   }],
+  ['少了 15 % 的觀測（遮擋）：取樣項不會因為斷開而變大——每 0.24 秒一筆、σ = 0.03 m，真值（觀測到的區間）在 ±2σ 內而且 ± 不到 30 %（8 條）', (M) => {
+    for (let s = 1; s <= 8; s++) {
+      const p = courtPath(s, { fps: 1 / 0.24, halfL: 6.7, halfW: 3 });
+      let a = 7 * s + 1; const R = () => { a = (a * 16807) % 2147483647; return a / 2147483647; };
+      const pts = addNoise(p.pts, 0.03, 300 + s).filter(() => R() >= 0.15);
+      const r = M.loadWithError(pts, { sigmaK: 0.006 });
+      // 真值：只算相鄰兩筆觀測相隔 ≤ 0.5 秒（共用模組的 maxGap）的區間——更長的缺口共用模組照規則不算距離
+      let D = 0;
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].t - pts[i - 1].t > 0.5) continue;
+        let q0 = p.at(pts[i - 1].t);
+        for (let t = pts[i - 1].t + 1 / 400; t <= pts[i].t + 1e-9; t += 1 / 400) { const q = p.at(t); D += Math.hypot(q[0] - q0[0], q[1] - q0[1]); q0 = q; }
+      }
+      assert.ok(Math.abs(r.distance.value - D) <= 2 * r.distance.err && r.distance.err / r.distance.value < 0.3, `第 ${s} 條 ${r.distance.value.toFixed(1)} ± ${r.distance.err.toFixed(1)}（取樣項 ${r.distance.sampling.toFixed(1)}），真值 ${D.toFixed(1)}`);
+    }
+  }],
   ['取樣項：每隔一點取樣再算的差；稀疏的取樣（每秒 4 筆）比密的（每秒 30 筆）大', (M) => {
     const dense = M.loadWithError(courtPath(4, { fps: 30 }).pts, { sigmaK: 0 }), sparse = M.loadWithError(courtPath(4, { fps: 1 / 0.24 }).pts, { sigmaK: 0 });
     assert.ok(sparse.distance.sampling > dense.distance.sampling && sparse.distance.sampling > 0, `${sparse.distance.sampling} vs ${dense.distance.sampling}`);
@@ -209,6 +225,10 @@ export const vbChecks = [
     assert.equal(L.confirmState(removed, { s1: fp }).sure.size, 0, '觸球被刪');
     const moved = { ...res, rallies: [{ ...res.rallies[0], end: 6.5 }] };
     assert.equal(L.confirmState(moved, { s1: fp }).sure.size, 0, '結束時刻變了');
+    const reassigned = { ...res, events: [res.events[0], { ...res.events[1], player: 4 }] };
+    assert.equal(L.confirmState(reassigned, { s1: fp }).sure.size, 0, '觸球者改了');
+    const rewon = { ...res, rallies: [{ ...res.rallies[0], winner: 'A' }] };
+    assert.equal(L.confirmState(rewon, { s1: fp }).sure.size, 0, '得分方改了');
     const leg = L.confirmState(res, ['s1']);
     assert.equal(leg.sure.size, 0); assert.equal(leg.changed.size, 1);
   }],

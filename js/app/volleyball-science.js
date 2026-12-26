@@ -4,6 +4,7 @@
 //   總結卡（只放確認過的回合）與匯出標註影片。
 // 數字全部來自 js/sports/volleyball/{load,rating,overlay-data}.js；這裡只負責排版。評分與回合確認是修正紀錄的一步（api.edit），可以復原。
 // 練習模式在按「揭曉」之前，DOM 裡不會出現教練的分數或原因（列表、平均表、修正紀錄、總結卡都不帶）。
+import { GATES as VB_GATES } from '../sports/volleyball/gates.js';
 import { volleyballLoad, rallyKey, rallyFingerprint, confirmState, VB_LOAD } from '../sports/volleyball/load.js';
 import { RECV_REASONS, REASON_NAME, ratingRows, receptions, ratingsCsv } from '../sports/volleyball/rating.js';
 import { overlayData, summarySpec, confirmedSet } from '../sports/volleyball/overlay-data.js';
@@ -223,7 +224,9 @@ export function createScience(api) {
   function renderLoad() {
     const host = $('#vb-load'); if (!host) return;
     const L = loadOf();
-    const el = (e, unit, digits = 0, name = '', errDigits = digits) => estEl(e, { unit, digits, errDigits, name }) || h('span', { class: 'fine', text: '—' });
+    // 真的是 0 的估計值（沒有落在這一區、幾乎沒有移動）不寫「0 ± 0（估計）」：± 0 讀起來像很確定
+    const zero = (e, unit, txt) => (e?.show && e.level === 'estimate' && e.value === 0 ? h('span', { class: 'est est-zero', 'data-zero': '1' }, `0${unit ? ` ${unit}` : ''}`, h('span', { class: 'fine', text: `（${txt}）` })) : null);
+    const el = (e, unit, digits = 0, name = '', errDigits = digits, zeroTxt = '幾乎沒有移動') => zero(e, unit, zeroTxt) || estEl(e, { unit, digits, errDigits, name }) || h('span', { class: 'fine', text: '—' });
     // 高速移動次數的閘門是隱藏時（第 1 輪審查第 5 項），整欄不出現
     const withHsr = L.players.some(p => p.hsr.level !== 'hidden');
     const rows = L.players.map(p => {
@@ -240,14 +243,14 @@ export function createScience(api) {
     const W = L.workRest;
     const tile = (k, e, unit, d, sub) => h('div', { class: 'tile', 'data-k': k }, h('div', { class: 'k', text: sub }), h('div', { class: e?.show ? 'v' : 'n' }, el(e, unit, d, sub)));
     const zoneHead = ['球員', ...L.players[0]?.zones.map(z => `${fmtNum(z.from, 1)}${Number.isFinite(z.to) ? `–${fmtNum(z.to, 1)}` : ' 以上'} m/s`) || []];
-    const zoneRows = L.players.filter(p => p.dist.show).map(p => { const tr = (api.res.tracks || []).find(t => t.id === p.id); return h('tr', {}, h('td', { class: 'name', text: tr ? playerLabel(tr) : `#${p.id}` }), ...p.zones.map(z => h('td', {}, el(z.time, '秒', 1, '區間時間'), ' ', el(z.distance, 'm', 0, '區間距離')))); });
+    const zoneRows = L.players.filter(p => p.dist.show).map(p => { const tr = (api.res.tracks || []).find(t => t.id === p.id); return h('tr', {}, h('td', { class: 'name', text: tr ? playerLabel(tr) : `#${p.id}` }), ...p.zones.map(z => h('td', {}, el(z.time, '秒', 1, '區間時間', 1, '沒有落在這一區'), ' ', z.time.value === 0 ? null : el(z.distance, 'm', 0, '區間距離')))); });
     const inp = (k, v, lbl) => h('label', { class: 'field' }, h('span', { text: lbl }), h('input', { type: 'number', step: '0.1', min: '0.2', max: '10', value: String(v), 'data-k': k, inputmode: 'decimal' }));
-    const form = h('form', { class: 'fields', id: 'vb-load-zones' }, inp('z0', st.zones.zones[0], '第 1 區上限'), inp('z1', st.zones.zones[1], '第 2 區上限'), inp('z2', st.zones.zones[2], '第 3 區上限'), inp('hsr', st.zones.hsr, '高速門檻'),
+    const form = h('form', { class: 'fields', id: 'vb-load-zones' }, inp('z0', st.zones.zones[0], '第 1 區上限'), inp('z1', st.zones.zones[1], '第 2 區上限'), inp('z2', st.zones.zones[2], '第 3 區上限'), VB_GATES.hsr === 'hidden' ? null : inp('hsr', st.zones.hsr, '高速門檻'),
       h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'btn small' }, '套用'), h('button', { type: 'button', class: 'btn small ghost', onclick: () => { st.zones = { zones: VB_LOAD.zones.slice(), hsr: VB_LOAD.hsr }; try { localStorage.removeItem(ZONES_KEY); } catch { /* 不能存 */ } renderLoad(); } }, '回到預設')));
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
       const v = (k) => parseFloat(form.querySelector(`[data-k="${k}"]`).value);
-      const z = [v('z0'), v('z1'), v('z2')], hs = v('hsr');
+      const z = [v('z0'), v('z1'), v('z2')], hs = form.querySelector('[data-k="hsr"]') ? v('hsr') : st.zones.hsr;
       if (!z.every(x => x > 0) || !(z[0] < z[1] && z[1] < z[2]) || !(hs > 0)) { $('#vb-load-zmsg').textContent = '門檻要是正數，而且由小到大。'; return; }
       st.zones = { zones: z, hsr: hs };
       try { localStorage.setItem(ZONES_KEY, JSON.stringify(st.zones)); } catch { /* 不能存 */ }

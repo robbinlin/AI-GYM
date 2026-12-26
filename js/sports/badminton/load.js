@@ -194,7 +194,12 @@ export function badmintonLoad(match, o = {}) {
  */
 export function badmintonWorkRest(match, want = null) {
   const all = match.rallies || [];
-  const filtered = !!want && all.some(r => !want.has(r.id));
+  // 「有篩選」只在同一局裡、選到的回合之間夾著沒選到的回合時才算（局頭局尾沒選到的不影響，例如最後一個還沒記完的回合）
+  const filtered = !!want && [...new Set(all.map(r => r.game ?? 1))].some(g => {
+    const idx = all.map((r, i) => (((r.game ?? 1) === g) ? i : -1)).filter(i => i >= 0);
+    const sel = idx.filter(i => want.has(all[i].id));
+    return sel.length > 0 && idx.some(i => i > sel[0] && i < sel[sel.length - 1] && !want.has(all[i].id));
+  });
   const list = all.map(r => {
     const a = fin(r.tStart) ? r.tStart : rallyStartTime(r), b = rallyEndTime(r);
     const ok = (!want || want.has(r.id)) && fin(a) && fin(b) && b > a;
@@ -224,14 +229,14 @@ export function badmintonWorkRest(match, want = null) {
   const rebuild = (vals) => { const l = list.map(x => ({ ...x })); inputs.forEach((p, j) => { l[p.i][p.k] = vals[j]; }); return agg(l); };
   const level = anyAuto ? 'estimate' : 'measure';
   const note = (anyAuto ? `回合邊界是自動分析找的（每個邊界 ± ${BOUNDARY_SD} 秒）。` : '回合邊界是人工標記的。')
-    + (filtered ? '有篩選：只算選到的回合；休息只算前後相鄰、兩個都選到的回合之間。' : '')
+    + (filtered ? '選到的回合之間夾著沒選到（篩選掉或還沒記完）的回合：只算選到的回合；休息只算前後相鄰、兩個都選到的回合之間。' : '')
     + (untimed ? `有 ${untimed} 個回合沒有時間：不當成 0 秒，它前後的休息也不算。` : '');
   const mk = (key, formula, why) => {
     const val = A[key];
     const err = level === 'measure' ? 0 : fin(val) ? propagate((...v) => { const x = rebuild(v)[key]; return fin(x) ? x : NaN; }, inputs.map(p => ({ value: p.value, sd: p.sd }))).err : NaN;
     return gated(GATES, 'workRest', est(val, err, { level, formula, note, refs: REFS.time, noValueReason: edited && key !== 'work' ? '精華剪輯：回合之間不連續，不算休息' : why }));
   };
-  const few = filtered ? '有篩選時不算（選到的回合之間夾著沒選的）' : '資料不足：要至少 2 個有時間的回合';
+  const few = filtered ? '不算：選到的回合之間夾著沒選到（篩選掉或還沒記完）的回合' : '資料不足：要至少 2 個有時間的回合';
   return {
     n: A.n, level, edited, filtered, untimed,
     work: mk('work', 'Σ 回合時間', '資料不足：沒有有時間的回合'), rest: mk('rest', 'Σ 同一局、前後相鄰的回合之間的休息', '資料不足：沒有前後相鄰、都有時間的回合'),

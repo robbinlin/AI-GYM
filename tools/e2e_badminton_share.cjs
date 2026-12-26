@@ -309,7 +309,7 @@ async function run(browser, W, H, vid, { full }) {
   const sci = await R(() => { const l = window.__motionlab.state.badminton.ui.share.last; const cells = [...document.querySelectorAll('#bm-live [data-k="dist"]')].map(td => td.textContent); return { notice: !!l?.notice, head: [...document.querySelectorAll('#bm-live thead th')].map(t => t.textContent), cells, load: !!window.__motionlab.state.badminton.match.track?.load }; });
   check('標記畫面：自動分析的比賽，影片角落常駐「自動結果為估計」', sci.notice, JSON.stringify(sci));
   // 這裡注入的是模擬的真實相機（沒有校正的誤差資訊），所以紀錄裡沒有 track.load：即時數據不多「移動」欄（有的情況在 e2e_badminton_auto.cjs 與單元測試）
-  check('標記畫面：紀錄有校正資訊時才多「移動（估計）」一欄', sci.load ? (sci.head.some(t => /移動/.test(t)) && sci.cells.length === 4 && sci.cells.every(c => /^\d+±\d+$|^—$/.test(c))) : (sci.cells.length === 0 && !sci.head.some(t => /移動/.test(t))), JSON.stringify(sci));
+  check('標記畫面：紀錄有校正資訊時才多「移動（估計）」一欄', sci.load ? (sci.head.some(t => /移動/.test(t)) && sci.cells.length === 4 && sci.cells.every(c => /^\d+±\d+$|^—$|^0$/.test(c))) : (sci.cells.length === 0 && !sci.head.some(t => /移動/.test(t))), JSON.stringify(sci));
   const later2 = await seekAndRead('#bm-video', `${UI}.share`, pick.t + 1.05);
   check('標記畫面：1 秒後標籤消失', later2 && !later2.lab);
   const tcut = await seekAndRead('#bm-video', `${UI}.share`, inj.cutT);
