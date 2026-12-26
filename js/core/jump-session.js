@@ -128,17 +128,20 @@ export function computeJumpResults(raw, opts = {}) {
   };
 }
 
-export function jumpsToCsv(res) {
+/** opts.science：jump-science.js 的 jumpScienceCsv（運科欄位，接在最後）；沒給時輸出和以前逐位相同。 */
+export function jumpsToCsv(res, opts = {}) {
+  const sci = opts.science && Array.isArray(opts.science.header) ? opts.science : null;
   const lines = [];
   lines.push('# exercise,cmj');
   lines.push(`# fps,${num(res.quality.fps, 1)}`);
   lines.push(`# height_method,flight_time (h = g*tf^2/8)`);
-  lines.push('jump,height_cm,height_err_cm,flight_s,takeoff_v_mps,takeoff_t_s,landing_t_s,takeoff_frame,landing_frame,cm_depth_cm,time_to_takeoff_s,rsi_mod,contact_s,rsi,after_drop,confidence,manual,notes');
-  for (const j of res.jumps) {
+  lines.push('jump,height_cm,height_err_cm,flight_s,takeoff_v_mps,takeoff_t_s,landing_t_s,takeoff_frame,landing_frame,cm_depth_cm,time_to_takeoff_s,rsi_mod,contact_s,rsi,after_drop,confidence,manual,notes' + (sci ? ',' + sci.header.join(',') : ''));
+  for (const [ji, j] of res.jumps.entries()) {
     lines.push([
       j.index, cm(j.heightM), cm(j.heightErrM), num(j.flightS, 3), num(j.vTakeoff, 2), num(j.tTakeoff, 3), num(j.tLanding, 3), j.iTakeoff, j.iLanding,
       j.cm ? cm(j.cm.depthM) : '', j.cm ? num(j.cm.timeToTakeoffS, 3) : '', j.cm ? num(j.cm.rsiMod, 2) : '',
       j.contactS != null ? num(j.contactS, 3) : '', j.rsi != null ? num(j.rsi, 2) : '', j.afterDrop ? 1 : 0, j.confidence, j.manual ? 1 : 0, j.notes.join('|'),
+      ...(sci ? sci.rows[ji] ?? [] : []),
     ].join(','));
   }
   return lines.join('\n') + '\n';
