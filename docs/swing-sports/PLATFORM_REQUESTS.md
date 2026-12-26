@@ -13,3 +13,22 @@
 ## 3. 把 `js/sports/swing/vec.js` 的向量工具收進 `js/sports/shared/`（規格 4.1 的要求）
 
 `js/sports/swing/vec.js` 是照 `js/sports/tennis/vec.js` 另寫的一份（加上 2D 的小工具與關節編號 `J`、`sides(hand)`）。之後如果平台把它收進 `js/sports/shared/vec.js`（`export … from`），三個揮擊運動改從那裡 import 即可，行為不變。不急。
+
+## 4. 運科共用模組的兩個小顯示問題（D.2 第一輪審查 nit 12；不急）
+
+兩個都是共用檔案，這個分支沒有改。
+
+1. `js/app/shared/kinseq-bar.js`：負的間隔用 ASCII 減號（「骨盆→軀幹 -19 ms」），其他地方都用「−」。
+   ```diff
+   -import { SEG_NAME } from '../../sports/shared/kinseq.js';
+   +import { SEG_NAME } from '../../sports/shared/kinseq.js';
+   +import { fmtNum } from '../../sports/shared/estimate.js';
+   …
+   -  const gaps = (r.gaps || []).map(g => `${names[g.a]}→${names[g.b]} ${g.resolvable ? `${Math.round(g.ms)} ms` : '分不出先後'}`).join('；');
+   +  const gaps = (r.gaps || []).map(g => `${names[g.a]}→${names[g.b]} ${g.resolvable ? `${fmtNum(g.ms, 0)} ms` : '分不出先後'}`).join('；');
+   ```
+2. `js/sports/shared/estimate.js` 的 `est`：誤差 30.4 % 時寫「誤差約 ±30 %，超過 30 %」。四捨五入剛好等於上限時多給一位小數：
+   ```diff
+   -  else if (level === 'estimate' && rel > maxRel) { show = false; reason = `這支影片估不準：誤差約 ±${Math.round(rel * 100)} %，超過 ${Math.round(maxRel * 100)} %`; }
+   +  else if (level === 'estimate' && rel > maxRel) { const pct = Math.round(rel * 100) <= Math.round(maxRel * 100) ? (rel * 100).toFixed(1) : Math.round(rel * 100); show = false; reason = `這支影片估不準：誤差約 ±${pct} %，超過 ${Math.round(maxRel * 100)} %`; }
+   ```

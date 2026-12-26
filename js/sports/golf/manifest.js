@@ -15,7 +15,7 @@ export default {
     demo: true,
     backLabel: '分析另一支影片',
   },
-  uses: { pose: true, personDetector: false, points: false, audio: false, viewer3d: false, camera: false, history: false, share: false },
+  uses: { pose: true, personDetector: false, points: false, audio: false, viewer3d: true, camera: false, history: true, share: false },
   css: 'css/golf.css',
   load: () => import('../../app/golf-main.js'),
 };
