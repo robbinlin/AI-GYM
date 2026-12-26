@@ -9,9 +9,18 @@ import { ralliesCsv, shotsCsv, matchJson, summaryText, RALLY_FIELDS, SHOT_FIELDS
 import { ZONES, ZONE_NAME, zoneToScreen, ROW_NAME } from '../sports/badminton/zones.js';
 import { DEFAULTS, TEAM_NAME } from '../sports/badminton/vocab.js';
 import { barChart } from './charts.js';
-import { $, h, num, pct, frac, teamName, playerShort, clock, saveFile } from './badminton-dom.js';
+import { $, h, num, pct, frac, teamName, playerShort, clock, saveFile, PLAYER_COLOR } from './badminton-dom.js';
 import { renderSummaryCard, cardBlob, cardFileName, saveBlob, canShareFile, shareFile } from './badminton-share-card.js';
 import { exportButtonState } from './badminton-share-export.js';
+import { badmintonLoad, BM_LOAD } from '../sports/badminton/load.js';
+import { estEl } from './shared/estimate-view.js';
+import { fmtNum } from '../sports/shared/estimate.js';
+
+const ZONES_KEY = 'motionlab.badminton.loadZones';
+function loadZones() {
+  try { const o = JSON.parse(localStorage.getItem(ZONES_KEY) || 'null'); if (o && Array.isArray(o.zones) && o.zones.length === 3 && o.zones.every(Number.isFinite) && Number.isFinite(o.hsr)) return o; } catch { /* 讀不到 */ }
+  return { zones: BM_LOAD.zones.slice(), hsr: BM_LOAD.hsr };
+}
 
 /** app：{ match, gotoRally(i), openReplay(i), getDownloads(), isDemo() } */
 export function createAnalysis(app) {
@@ -36,7 +45,7 @@ export function createAnalysis(app) {
     const t = h('table', { class: `bm-table ${cls}` }, h('thead', {}, h('tr', {}, ...head.map(x => h('th', {}, x)))), h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map(c => h('td', {}, c ?? '—'))))));
     return h('div', { class: 'table-wrap' }, t);
   }
-  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 分享: 'share', 匯出: 'export' };
+  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 外部負荷: 'load', 分享: 'share', 匯出: 'export' };
   const section = (title, sub, ...kids) => h('section', { class: 'card bm-sec', id: `bm-sec-${SEC_ID[title] || 'x'}` }, h('div', { class: 'card-head' }, h('h2', {}, title), sub ? h('span', { class: 'sub' }, sub) : null), ...kids);
 
   // ---------- 回合清單（點數字之後） ----------
@@ -234,6 +243,69 @@ export function createAnalysis(app) {
       h('p', { class: 'fine' }, `只算回合進行中、主鏡頭畫面、信心高的位置（${mv.rallies} 個回合）。距離與速度是腳點在地面上的移動，經過平滑；球員被擋住或量不到的時段不算。九宮格的方向和標記畫面的球場圖一樣（對方在上）。`));
   }
 
+  // ---------- 外部負荷（運科規格 B.5）：估計 ±；人工標記的比賽只有時間類 ----------
+  function loadSec(st) {
+    const m = M();
+    A.zones ||= loadZones();
+    const L = badmintonLoad(m, { zones: A.zones.zones, hsr: A.zones.hsr, rallyIds: st.rallyIds });
+    A.load = L;
+    const el = (e, unit, digits = 0, errDigits = digits) => estEl(e, { unit, digits, errDigits }) || h('span', { class: 'dim' }, '—');
+    const ORDER = ['Us_A', 'Us_B', 'Opp_1', 'Opp_2'];
+    const name = (code) => { const [t, p] = code.split('_'); return `${t === 'Us' ? '我方' : '對方'} ${p}${playerShort(m, t, p) !== p ? `（${playerShort(m, t, p)}）` : ''}`; };
+    const kids = [h('p', { class: 'fine' }, '運科用的估計值：「估計」旁的 ± 是 1 個標準差（由誤差傳遞算出），點「公式」看算法與輸入。球員位置與自動找的回合是自動分析的建議值，沒有和穿戴式裝置或其他設備比對過。跟著上面的篩選（局、關鍵分、發球輪）一起變。')];
+    // 不顯示的（估不準、缺輸入）把原因放在小字，不用大字
+    const W = L.workRest, tile = (k, e, unit, d, sub, extra = null) => h('div', { class: 'tile', 'data-k': k }, h('div', { class: 'k' }, sub), e?.show ? h('div', { class: 'v' }, el(e, unit, d)) : h('div', { class: 'n' }, el(e, unit, d)), extra);
+    kids.push(h('h3', {}, '回合的工作與休息'), h('div', { class: 'tiles', id: 'bm-load-wr' },
+      tile('work', W.work, '秒', 1, '回合時間合計'), tile('rest', W.rest, '秒', 1, '回合間休息合計'), tile('ratio', W.ratio, '', 2, '工作：休息（比值）'),
+      tile('eff', W.effectiveShare, '', 2, '有效比賽時間比例'), tile('dens', W.density, '回合／分', 1, '回合密度'),
+      tile('rate', L.shotRate.value, '拍／秒', 2, '擊球頻率（回合內）', L.shotRate.suggested ? h('div', { class: 'n' }, h('span', { class: 'bm-src suggest' }, '建議'), ' 自動分析的拍數') : null)),
+      h('p', { class: 'fine', id: 'bm-load-wr-note' }, `${W.n} 個回合有開始與結束時間；每一局分開算、局間休息不算。${W.level === 'measure' ? '回合邊界是人工標記的（量測）。' : '回合邊界是自動分析找的，每個邊界 ±0.5 秒（估計）。'}${W.edited ? '精華剪輯：回合之間不連續，不算休息。' : ''}`));
+    if (!L.has) {
+      kids.push(h('p', { class: 'fine', id: 'bm-load-nodist' }, '這場比賽沒有自動分析的球員位置，所以只有時間類的數字；移動距離、高速移動、搭檔間距要用「自動分析影片」才有。'));
+      return section('外部負荷', '時間結構', ...kids);
+    }
+    const ps = L.players.slice().sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
+    const rows = ps.map(p => h('tr', { 'data-code': p.code, 'data-total': String(p.inTotal) },
+      h('td', {}, h('i', { class: 'bm-live-dot', style: { background: PLAYER_COLOR[p.code] } }), name(p.code)),
+      h('td', { 'data-k': 'dist' }, el(p.dist, 'm', 0, 1)),
+      h('td', { 'data-k': 'far' }, p.distFar ? h('span', {}, el(p.distFar, 'm', 0, 1), h('span', { class: 'bm-small', title: '遠端：位置誤差大、距離偏高，不列入全隊加總' }, '信心低')) : h('span', { class: 'dim' }, '—')),
+      h('td', { 'data-k': 'hsr' }, p.hsr.level === 'hidden' ? h('span', { class: 'dim' }, '不顯示') : el(p.hsr, '次', 0, 1)),
+      h('td', { 'data-k': 'perRally' }, el(p.distPerRally, 'm', 1)),
+      h('td', { 'data-k': 'perShot' }, el(p.distPerShot, 'm', 2)),
+      h('td', { 'data-k': 'cover' }, el(p.cover, 'm²', 1))));
+    const teamRow = (team) => h('tr', { 'data-team': team, class: 'bm-load-team' }, h('td', {}, h('b', {}, `${teamName(m, team)} 加總（近端）`)), h('td', { 'data-k': 'dist' }, el(L.teams[team].dist, 'm', 0, 1)), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''));
+    kids.push(h('h3', {}, '每位球員'), h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-table' },
+      h('thead', {}, h('tr', {}, ...['球員', '移動（近端）', '遠端時段', `高速移動（≥ ${fmtNum(L.opts.hsr, 1)} m/s）`, '每回合', '每拍', '涵蓋面積'].map(x => h('th', {}, x)))),
+      h('tbody', {}, ...rows, teamRow('Us'), teamRow('Opp')))),
+    h('p', { class: 'fine' }, '每一刻依換邊判斷誰在近端（靠鏡頭的半場）。遠端時段的位置誤差可到 1 m 以上、距離會偏高：照樣列出但標信心低，不列入全隊加總，遠端的高速移動不顯示。只算回合進行中、主鏡頭畫面、信心高的位置。'));
+    if (L.partner) {
+      const pr = ['Us', 'Opp'].map(t => L.partner[t] ? h('tr', { 'data-team': t }, h('td', {}, teamName(m, t)), h('td', { 'data-k': 'gap' }, el(L.partner[t].gap, 'm', 1)), h('td', { 'data-k': 'fb' }, el(L.partner[t].frontBack, '', 2))) : null).filter(Boolean);
+      kids.push(h('h3', {}, '雙打站位'), h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-partner' }, h('thead', {}, h('tr', {}, ...['隊', '兩人間距（中位數）', '前後站位的時間比例'].map(x => h('th', {}, x)))), h('tbody', {}, ...pr))),
+        h('p', { class: 'fine' }, '前後站位＝兩人縱向差大於橫向差的時間；其餘是左右站位。只算兩人都在近端半場的時刻。'));
+    }
+    const zh = ['球員', ...ps[0].zones.map(z => `${fmtNum(z.from, 1)}${Number.isFinite(z.to) ? `–${fmtNum(z.to, 1)}` : ' 以上'} m/s`)];
+    const zr = ps.filter(p => p.dist.show).map(p => h('tr', {}, h('td', {}, name(p.code)), ...p.zones.map(z => h('td', {}, el(z.time, '秒', 1), ' ', el(z.distance, 'm', 0)))));
+    const inp = (k, v, lbl) => h('label', { class: 'field' }, h('span', {}, lbl), h('input', { type: 'number', step: '0.1', min: '0.2', max: '10', value: String(v), 'data-k': k, inputmode: 'decimal' }));
+    const zmsg = h('p', { class: 'fine', role: 'status', id: 'bm-load-zmsg' });
+    const form = h('form', { class: 'fields', id: 'bm-load-zones' }, inp('z0', A.zones.zones[0], '第 1 區上限'), inp('z1', A.zones.zones[1], '第 2 區上限'), inp('z2', A.zones.zones[2], '第 3 區上限'), inp('hsr', A.zones.hsr, '高速門檻'),
+      h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'btn small' }, '套用'), h('button', { type: 'button', class: 'btn small ghost', onclick: () => { A.zones = { zones: BM_LOAD.zones.slice(), hsr: BM_LOAD.hsr }; try { localStorage.removeItem(ZONES_KEY); } catch { /* 不能存 */ } render(); } }, '回到預設')));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const v = (k) => parseFloat(form.querySelector(`[data-k="${k}"]`).value);
+      const z = [v('z0'), v('z1'), v('z2')], hs = v('hsr');
+      if (!z.every(x => x > 0) || !(z[0] < z[1] && z[1] < z[2]) || !(hs > 0)) { zmsg.textContent = '門檻要是正數，而且由小到大。'; return; }
+      A.zones = { zones: z, hsr: hs };
+      try { localStorage.setItem(ZONES_KEY, JSON.stringify(A.zones)); } catch { /* 不能存 */ }
+      render();
+    });
+    kids.push(h('details', { class: 'bm-load-zones' }, h('summary', {}, '速度區間（暫定門檻，可改）'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-load-zones-table' }, h('thead', {}, h('tr', {}, ...zh.map(x => h('th', {}, x)))), h('tbody', {}, ...zr))),
+      h('p', { class: 'fine' }, '預設 1.0、2.0、3.5 m/s 與高速門檻 3.5 m/s 是暫定值（羽球沒有共識的切法）；運科團隊有慣用的切法時在這裡改（只存在這台裝置）。'), form, zmsg),
+    h('p', { class: 'fine' }, '加減速次數還沒有驗證，這一版不顯示。'));
+    if (!L.info) kids.push(h('p', { class: 'fine', id: 'bm-load-noinfo' }, '這筆紀錄是舊版自動分析存的，沒有校正資訊，距離類的數字要重新做一次自動分析後才會顯示。'));
+    return section('外部負荷', '估計值，近端時段才列入加總', ...kids);
+  }
+
   // ---------- 分享：總結卡、標註影片 ----------
   function shareSec() {
     const m = M();
@@ -332,6 +404,7 @@ export function createAnalysis(app) {
       if (dm.some(d => d.shots.length)) host.append(shotsSec(st, dm), landingSec(st, dm), playersSec(st));
       if (st.movement && Object.keys(st.movement.players).length) host.append(moveSec(st));
       else host.append(h('div', { class: 'card' }, h('p', { class: 'fine' }, '這場只記了回合，沒有逐拍資料，所以沒有球種、方向、落點與球員的統計。')));
+      host.append(loadSec(st));
     }
     host.append(shareSec(), exportSec());
     // 只記回合、或篩選後沒有回合時，有些區塊不存在：對應的「跳到」按鈕也收起來

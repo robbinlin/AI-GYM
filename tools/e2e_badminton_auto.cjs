@@ -291,6 +291,18 @@ async function run(browser, W, H, vids, { audio, full }) {
   check('分析頁：說明紀錄來自自動分析、跳到「移動」', mv && mv.note && mv.jump);
   await noOverflow('分析頁（移動）');
   await page.locator('#bm-sec-move').screenshot({ path: path.join(OUT, `${tag}-move.png`) });
+  // ---------- 分析頁：外部負荷（運科規格 B.5）----------
+  const ld = await R(() => {
+    const s = document.querySelector('#bm-sec-load'); if (!s) return null;
+    const rows = [...s.querySelectorAll('#bm-load-table tbody tr[data-code]')];
+    const m = window.__motionlab.state.badminton.match;
+    return { rows: rows.length, total: rows.map(r => r.dataset.total), est: s.querySelectorAll('.est-estimate .est-tag').length, nan: /NaN|Infinity|undefined/.test(s.textContent), teams: s.querySelectorAll('#bm-load-table tr[data-team]').length, wr: s.querySelectorAll('#bm-load-wr .tile').length, partner: !!s.querySelector('#bm-load-partner'), info: !!m.track?.load, jump: !!document.querySelector('.bm-jump [data-jump="load"]:not([hidden])'), accel: /加減速次數還沒有驗證/.test(s.textContent) };
+  });
+  check('分析頁：有「外部負荷」區塊（每位球員一列、估計值帶「估計」、沒有 NaN、兩隊加總、工作休息、雙打站位）', ld && ld.rows === 4 && ld.est > 0 && !ld.nan && ld.teams === 2 && ld.wr === 6 && ld.partner && ld.info && ld.jump && ld.accel, JSON.stringify(ld));
+  const far = await R(() => { const L = window.__motionlab.state.badminton.ui?.analysis?.state?.load; return L ? { inTotal: L.players.map(p => [p.code, p.inTotal, p.nNear]), sumNear: L.players.filter(p => p.inTotal).reduce((a, p) => a + p.dist.value, 0), us: L.teams.Us.dist.value, opp: L.teams.Opp.dist.value } : null; });
+  check('外部負荷：遠端的時段不列入全隊加總（加總＝列入的球員近端距離相加）', far && Math.abs((far.us || 0) + (far.opp || 0) - far.sumNear) < 1e-6 && far.inTotal.every(([, inT, n]) => !inT || n > 0), JSON.stringify(far));
+  await noOverflow('分析頁（外部負荷）');
+  await page.locator('#bm-sec-load').screenshot({ path: path.join(OUT, `${tag}-load.png`) });
 
   // ---------- 3D 重播 ----------
   await R((i) => window.__motionlab.state.badminton.ui.openReplay(i), iShots);

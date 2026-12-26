@@ -4,11 +4,12 @@ import { analyzeVolleyball } from '../sports/volleyball/session.js';
 import { EVENT_NAME, EVENT_TYPES } from '../sports/volleyball/events.js';
 import { HALF_LEN, HALF_WID } from '../sports/volleyball/court.js';
 import { cameraSide } from '../sports/volleyball/ui-calib.js';
-import { buildReplay, createHistory, describeEdit, resultFingerprint, makeExport, positionsCsv, eventsCsv, indexAt, playerLabel } from '../sports/volleyball/ui-replay.js';
+import { buildReplay, createHistory, describeEdit, resultFingerprint, makeExport, positionsCsv, eventsCsv, indexAt, playerLabel, analysisOpts } from '../sports/volleyball/ui-replay.js';
 import { createVbViewer, PRESETS } from './volleyball-viewer3d.js';
 import { prepareOverlay, drawOverlay, pickPlayer, drawSimFrame } from './volleyball-overlay.js';
 import { finite, nonNeg, summarize, touches, rallyOutcome, scoreOf, trackReason, winnerBasis } from '../sports/volleyball/ui-values.js';
 import { $, $$, h, svg, fx, fmtTime, TEAM_COLOR, EVENT_GLYPH, CONF_NAME, SPEED_RAMP, downloadText, scrollCues } from './volleyball-dom.js';
+import { createScience } from './volleyball-science.js';
 
 const APP_VERSION = 'vb-ui-1';
 const CACHE_MAX = 12;
@@ -23,6 +24,12 @@ export function createResults(ctx) {
   };
   const video = $('#vb-video'), overlay = $('#vb-overlay'), stage = $('#vb-video-stage');
   const og = overlay.getContext('2d');
+  // 運科規格 A.3、B.4 的新區塊（事件軸、播放標註、接發評分、外部負荷、總結卡）。評分與確認是 opts 裡的標註：分析時拿掉（analysisOpts）
+  const sci = createScience({
+    get res() { return st.res; }, get session() { return st.session; }, get replay() { return st.replay; }, get opts() { return st.history?.opts || {}; }, get t() { return st.t; },
+    seek: (t) => seek(t), pause: () => pause(), edit: (e) => edit(e), nameOf: (id) => nameOf(id), getDownloads: () => ctx.getDownloads?.() || null,
+    base: () => safeBase(st.session), prepared: () => st.ov,
+  });
 
   // ---------- 開啟 ----------
   function open(session) {
@@ -57,6 +64,7 @@ export function createResults(ctx) {
       stage.insertBefore(st.simCanvas, overlay);
     }
     overlay.addEventListener('click', onOverlayClick, sig);
+    sci.open();
     // 3D
     const v3host = $('#vb-3d');
     $('#vb-3d-msg').hidden = true;
@@ -82,6 +90,7 @@ export function createResults(ctx) {
   }
 
   function close() {
+    sci.close();
     pause();
     cancelAnimationFrame(st.raf); st.raf = 0;
     st.ac?.abort(); st.ac = null;
@@ -94,7 +103,8 @@ export function createResults(ctx) {
   }
 
   // ---------- 計算 ----------
-  function analyze(opts) {
+  function analyze(opts0) {
+    const opts = analysisOpts(opts0);
     const key = JSON.stringify(opts);
     let res = st.cache.get(key);
     if (!res) {
@@ -115,6 +125,7 @@ export function createResults(ctx) {
     if (st.sel != null && !st.replay.players.some(p => p.id === st.sel)) st.sel = null;
     if (st.viewer) { st.viewer.setCamera(res.calib); st.viewer.setData(st.replay); st.viewer.setSelected(st.sel); }
     renderDynamic();
+    sci.afterCompute();
     drawFrame(true);
   }
   const nextPaint = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -204,6 +215,7 @@ export function createResults(ctx) {
       if (st.playing && (x < sc.scrollLeft + 20 || x > sc.scrollLeft + sc.clientWidth - 20)) sc.scrollLeft = x - sc.clientWidth * 0.3;
     }
     $('#vb-tool-time') && ($('#vb-tool-time').textContent = fmtTime(t));
+    sci.onFrame(t);
   }
 
   function onOverlayClick(ev) {
@@ -579,6 +591,7 @@ export function createResults(ctx) {
   return {
     open, close, select, seek, edit, undo, redo,
     get state() { return st; },
+    get science() { return sci; },
     fingerprint: () => (st.res ? resultFingerprint(st.res) : ''),
     exportJson,
     /** 測試用：直接顯示一個結果（不重算），用來檢查空值、未完回合這些核心少見的情況。 */

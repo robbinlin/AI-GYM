@@ -9,6 +9,31 @@ import { trackAt } from '../sports/badminton/replay.js';
 import { fromMatchFrame } from '../sports/badminton/auto/court.js';
 import { project } from '../sports/volleyball/calib.js';
 import { h, num, playerShort, teamName, TEAM_COLOR, PLAYER_COLOR } from './badminton-dom.js';
+import { badmintonLoad } from '../sports/badminton/load.js';
+import { drawNotice } from './shared/match-overlay.js';
+
+/** 影片角落常駐的一行（規格 A.4：有自動分析的結果時；匯出影片時一起燒進去）。 */
+export const AUTO_NOTICE = '自動結果為估計，可能有誤';
+const hasAutoData = (match) => !!match?.track || (match?.rallies || []).some(r => r.auto || (r.shots || []).some(x => x.auto));
+
+// ---------- 外部負荷（規格 A.4、B.5）：即時面板與匯出面板的一欄「移動」 ----------
+// 只有自動分析的比賽、而且紀錄裡有校正資訊（track.load）時才有這一欄；播放時算到目前這一秒為止（每秒算一次，快取）。
+const loadCache = new WeakMap();
+/** 播放到 t 時，每位球員近端時段的移動距離（估計值）。回傳 { [代碼]: est } 或 null（沒有這一欄）。 */
+export function loadUpTo(match, t) {
+  if (!match?.track?.load || !match.track.players) return null;
+  const sec = Math.floor(Math.max(0, t));
+  let c = loadCache.get(match);
+  if (!c) { c = new Map(); loadCache.set(match, c); }
+  if (!c.has(sec)) {
+    if (c.size > 600) c.clear();
+    const L = badmintonLoad(match, { upTo: sec + 0.999 });
+    c.set(sec, Object.fromEntries(L.players.map(p => [p.code, p.dist])));
+  }
+  return c.get(sec);
+}
+/** 短的估計值字串（面板用）：「123±4」；不顯示時「—」。 */
+export const shortEst = (e) => (e && e.show && Number.isFinite(e.value) ? `${Math.round(e.value)}±${Math.max(1, Math.round(e.err))}` : '—');
 
 export const FONT_BODY = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif';
 export const FONT_NUM = '"Chakra Petch", "IBM Plex Mono", ui-monospace, "Noto Sans TC", monospace';
@@ -201,16 +226,19 @@ export function drawOverlay(g, match, t, view, opts = {}) {
   if (opts.header !== false) drawHeader(g, match, ov.stats, { x: view.x + s * 0.45, y: view.y + s * 0.45, w: view.w - s * 0.9 }, s);
   const label = inView ? drawShotLabel(g, match, ov, view, s) : null;
   const banner = drawBanner(g, match, ov, view, s);
-  return { ov, label, banner, markers, inView };
+  // 畫布還沒排版（寬度只有幾個像素）時不畫：共用的 drawNotice 在寬度小於 8 px 時圓角半徑會變負數（docs/badminton/PLATFORM_REQUESTS.md）
+  const notice = hasAutoData(match) && view.w > 80 ? drawNotice(g, { notice: AUTO_NOTICE }, view, s) : null;
+  return { ov, label, banner, markers, inView, notice };
 }
 
 // ---------- 即時數據（DOM） ----------
 /** 每位球員一列：擊球、殺球、最後一拍。 */
-export function panelRows(match, st) {
+export function panelRows(match, st, t = null) {
   const disc = match.meta.discipline;
+  const L = t != null ? loadUpTo(match, t) : null;
   return ['Us', 'Opp'].flatMap(team => playersOf(team, disc).map(p => {
     const code = `${team}_${p}`, v = st.players[code] || { shots: 0, smashes: 0, last: null };
-    return { code, team, player: p, name: playerShort(match, team, p), shots: v.shots, smashes: v.smashes, last: v.shots ? (v.last || '擊球') : '—', lastSuggested: !!v.lastSuggested && !!v.last };
+    return { code, team, player: p, name: playerShort(match, team, p), shots: v.shots, smashes: v.smashes, last: v.shots ? (v.last || '擊球') : '—', lastSuggested: !!v.lastSuggested && !!v.last, ...(L ? { dist: shortEst(L[code]) } : {}) };
   }));
 }
 /** 兩隊的球種分布（每個群組一列；「其他／未填」有的時候才有）。 */
@@ -227,17 +255,19 @@ export function createLivePanel(host) {
   function update(match, t) {
     if (!match) { clear(); return; }
     const st = overlayStateAt(match, t).stats;
-    const rows = panelRows(match, st), mix = mixRows(st);
+    const rows = panelRows(match, st, t), mix = mixRows(st);
     const k = JSON.stringify([rows, mix, st.rally?.no]);
     if (k === key) return;
     key = k;
     host.textContent = '';
+    const withDist = rows.some(r => r.dist != null);
     const tb = h('table', { class: 'bm-table bm-live-players' },
-      h('thead', {}, h('tr', {}, ...['球員', '擊球', '殺球', '最後一拍'].map(x => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ...['球員', '擊球', '殺球', ...(withDist ? ['移動 m（估計）'] : []), '最後一拍'].map(x => h('th', {}, x)))),
       h('tbody', {}, ...rows.map(r => h('tr', { 'data-code': r.code },
         h('td', {}, h('i', { class: 'bm-live-dot', style: { background: PLAYER_COLOR[r.code] } }), r.name !== r.player ? `${r.player}・${r.name}` : `${r.team === 'Us' ? '我方' : '對方'} ${r.player}`),
         h('td', { class: 'num', 'data-k': 'shots' }, String(r.shots)),
         h('td', { class: 'num', 'data-k': 'smashes' }, String(r.smashes)),
+        withDist ? h('td', { class: 'num', 'data-k': 'dist' }, r.dist) : null,
         h('td', { 'data-k': 'last' }, r.last, r.lastSuggested ? h('span', { class: 'bm-src suggest' }, '建議') : null)))));
     const max = Math.max(1, ...mix.flatMap(r => [r.us, r.opp]));
     const bars = h('div', { class: 'bm-mix', role: 'table', 'aria-label': '兩隊的球種分布' },
@@ -249,7 +279,8 @@ export function createLivePanel(host) {
         h('span', { class: 'bm-mix-bar opp' }, h('i', { style: { width: `${(r.opp / max * 100).toFixed(1)}%` } })),
         h('span', { class: 'bm-mix-n opp', 'data-k': 'opp' }, String(r.opp)))));
     host.append(h('div', { class: 'bm-live-grid' }, h('div', { class: 'table-wrap' }, tb), bars),
-      h('p', { class: 'fine' }, '只算影片播放到目前為止、有擊球時刻的拍子。', rows.some(r => r.lastSuggested) ? '標「建議」的是自動分析建議的球種。' : null));
+      h('p', { class: 'fine' }, '只算影片播放到目前為止、有擊球時刻的拍子。', rows.some(r => r.lastSuggested) ? '標「建議」的是自動分析建議的球種。' : null,
+        withDist ? '「移動」是自動分析的位置算的估計值（± 1 個標準差），只算回合中、在近端半場的時段；遠端或還沒到近端的寫「—」。' : null));
   }
   function clear() { key = ''; host.textContent = ''; }
   return { update, clear };
@@ -257,15 +288,17 @@ export function createLivePanel(host) {
 
 // ---------- 匯出影片時畫在 canvas 上的即時數據 ----------
 /** 在 canvas 的 box（{x,y,w,h}）裡畫即時數據：球員表＋兩隊球種分布。s：基本字級。 */
-export function drawPanel(g, match, st, box, s) {
-  const rows = panelRows(match, st), mix = mixRows(st);
+export function drawPanel(g, match, st, box, s, t = null) {
+  const rows = panelRows(match, st, t), mix = mixRows(st);
+  const withDist = rows.some(r => r.dist != null);
   g.save();
   g.textBaseline = 'middle';
   let y = box.y;
-  // 球員表
-  const cols = [0, 0.48, 0.64, 0.80].map(f => box.x + f * box.w);
+  // 球員表（有外部負荷時多一欄「移動」：最後一拍往右移）
+  const cols = (withDist ? [0, 0.40, 0.52, 0.80, 0.64] : [0, 0.48, 0.64, 0.80]).map(f => box.x + f * box.w);
   g.font = `600 ${s * 0.8}px ${FONT_BODY}`; g.fillStyle = MUTED; g.textAlign = 'left';
   ['球員', '擊球', '殺球', '最後一拍'].forEach((x, i) => { g.textAlign = i === 0 || i === 3 ? 'left' : 'right'; g.fillText(x, i === 1 || i === 2 ? cols[i] + s * 2.4 : cols[i], y + s * 0.6); });
+  if (withDist) { g.textAlign = 'right'; g.fillText('移動 m（估計）', cols[4] + s * 3.6, y + s * 0.6); }
   y += s * 1.5;
   const rh = s * 1.9;
   for (const r of rows) {
@@ -276,6 +309,7 @@ export function drawPanel(g, match, st, box, s) {
     g.fillText(short(r.name !== r.player ? `${r.player}・${r.name}` : `${r.team === 'Us' ? '我方' : '對方'} ${r.player}`, 9), box.x + s * 1.3, cy);
     g.textAlign = 'right'; g.font = `700 ${s * 1.1}px ${FONT_NUM}`;
     g.fillText(String(r.shots), cols[1] + s * 2.4, cy); g.fillText(String(r.smashes), cols[2] + s * 2.4, cy);
+    if (withDist) { g.font = `600 ${s * 0.9}px ${FONT_NUM}`; g.fillText(r.dist, cols[4] + s * 3.6, cy); g.font = `700 ${s * 1.1}px ${FONT_NUM}`; }
     g.textAlign = 'left'; g.font = `600 ${s * 0.95}px ${FONT_BODY}`; g.fillStyle = r.last === '—' ? MUTED : INK;
     g.fillText(r.last, cols[3], cy);
     if (r.lastSuggested) { const w = g.measureText(r.last).width; g.font = `600 ${s * 0.65}px ${FONT_BODY}`; g.fillStyle = WARN; g.fillText('建議', cols[3] + w + s * 0.35, cy); }
@@ -351,7 +385,7 @@ export function createPlaybackOverlay(o) {
     const v = o.getView?.() || {};
     const view = { x: 0, y: 0, w, h: hh, cam: v.cam || null, nearTeam: v.nearTeam || 'Us' };
     const r = drawOverlay(g, m, t, view, { markers: o.markers ? o.markers() : true });
-    last = { t, drawn: true, label: r.label, banner: r.banner, markers: r.markers, inView: r.inView, header: headerParts(m, r.ov.stats), ov: r.ov };
+    last = { t, drawn: true, label: r.label, banner: r.banner, markers: r.markers, inView: r.inView, notice: r.notice, header: headerParts(m, r.ov.stats), ov: r.ov };
   }
   function loop() { cancelAnimationFrame(raf); const f = () => { draw(); if (!o.video.paused) raf = requestAnimationFrame(f); }; raf = requestAnimationFrame(f); }
   o.video.addEventListener('play', loop, sig);

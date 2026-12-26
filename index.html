@@ -817,7 +817,8 @@
     <div class="vb-stage">
       <div class="card vb-video-card">
         <div class="card-head"><h2 id="vb-video-title">原始影片</h2>
-          <label class="check"><input type="checkbox" id="vb-overlay-on" checked> 疊上分析結果</label></div>
+          <label class="check"><input type="checkbox" id="vb-overlay-on" checked> 疊上分析結果</label>
+          <label class="check"><input type="checkbox" id="vb-live-ov" checked> 事件標註</label></div>
         <div class="stage" id="vb-video-stage">
           <video id="vb-video" class="stage-video" playsinline muted preload="auto"></video>
           <canvas id="vb-overlay"></canvas>
@@ -837,6 +838,7 @@
           <button type="button" class="btn small" data-preset="camera">原機位</button>
         </div>
         <div class="chart-legend" id="vb-3d-legend"></div>
+        <div id="vb-axis-wrap" style="margin-top:10px"><h3 style="margin:0 0 4px;font-size:15px">回合事件軸</h3><div id="vb-axis"></div></div>
       </div>
     </div>
     <div class="card vb-transport">
@@ -857,6 +859,10 @@
       <div class="vb-timeline" id="vb-timeline"></div>
       <div class="chart-legend" id="vb-timeline-legend"></div>
     </div>
+    <details class="card" id="vb-live" open>
+      <summary><h2>播放中的統計</h2></summary>
+      <div id="vb-live-host"></div>
+    </details>
     <div class="card" id="vb-edit-card">
       <div class="card-head"><h2>修正</h2><span class="sub" id="vb-edit-sub"></span></div>
       <div id="vb-edit"></div>
@@ -873,6 +879,14 @@
       <div class="card-head"><h2>球速與高度</h2><span class="sub">信心低的不列入平均</span></div>
       <div id="vb-ball"></div>
     </div>
+    <div class="card" id="vb-rate-card">
+      <div class="card-head"><h2>接發球評分</h2><span class="sub">教練評 0–3 分，程式不評分</span></div>
+      <div id="vb-rate"></div>
+    </div>
+    <div class="card" id="vb-load-card">
+      <div class="card-head"><h2>外部負荷</h2><span class="sub">估計值，近端球員才列入加總</span></div>
+      <div id="vb-load"></div>
+    </div>
     <div class="card" id="vb-heat-card">
       <div class="card-head"><h2>站位熱區</h2><span class="sub">每格 0.5 m，停留時間</span></div>
       <div id="vb-heat"></div>
@@ -880,6 +894,10 @@
     <div class="card" id="vb-recv-card">
       <div class="card-head"><h2>接發球站位</h2><span class="sub">發球瞬間，接發隊的位置</span></div>
       <div id="vb-recv"></div>
+    </div>
+    <div class="card" id="vb-card-card">
+      <div class="card-head"><h2>總結卡與標註影片</h2><span class="sub">只放人工確認過的回合</span></div>
+      <div id="vb-card"></div>
     </div>
     <div class="card" id="vb-export-card">
       <div class="card-head"><h2>匯出</h2></div>

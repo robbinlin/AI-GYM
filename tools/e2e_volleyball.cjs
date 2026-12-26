@@ -570,8 +570,96 @@ async function run(W, H) {
   await page.waitForTimeout(300);
   check('再次進入：示範正常、只有一個 3D 畫布', await R(() => document.querySelectorAll('#vb-3d canvas').length) === (hasGL ? 1 : 0));
 
+  // ---------- 運科規格 A.3、B.4：事件軸、播放標註、接發評分（教練／練習）、外部負荷、總結卡 ----------
+  await scienceChecks(page, { R, check, idle, overflow, shot, W });
+
   check('沒有主控台錯誤或未處理的例外', errors.length === 0, errors.slice(0, 5).join(' | '));
   await browser.close();
+}
+
+
+async function scienceChecks(page, { R, check, idle, overflow, shot, W }) {
+  const RS = 'window.__motionlab.state.volleyball.results';
+  const edits = async (fn) => { await fn(); await page.waitForTimeout(80); await idle(); await page.waitForTimeout(80); };
+  // 事件軸：上方固定的草稿說明；目前回合的事件；未確認的標「建議」；信心低的虛線；點了跳過去、目前事件高亮
+  const ax0 = await R(() => ({ draft: document.querySelector('#vb-axis-draft')?.textContent || '', chips: [...document.querySelectorAll('#vb-axis-chips .chip')].map(c => ({ key: c.dataset.key, sug: !!c.querySelector('.matchov-suggest'), conf: c.dataset.conf, dashed: getComputedStyle(c).borderTopStyle === 'dashed' })) }));
+  const evR0 = await R(() => { const s = window.__motionlab.state.volleyball.results.state; return s.res.events.filter(e => e.rally === 0 && e.kind !== 'entry' && e.type !== 'entry').length; });
+  check('事件軸：上方固定一行「自動結果是草稿，請先修正」', /自動結果是草稿，請先修正/.test(ax0.draft), ax0.draft.slice(0, 30));
+  check('事件軸：第 1 回合的每個事件一顆、未確認都標「建議」、信心低的虛線框', ax0.chips.length === evR0 && ax0.chips.every(c => c.sug) && ax0.chips.every(c => (c.conf === 'low') === c.dashed), JSON.stringify(ax0.chips));
+  const k2 = ax0.chips[Math.min(1, ax0.chips.length - 1)]?.key;
+  await page.click(`#vb-axis-chips .chip[data-key="${k2}"]`);
+  await page.waitForTimeout(200);
+  const ax1 = await R((k) => ({ t: window.__motionlab.state.volleyball.results.state.t, et: window.__motionlab.state.volleyball.results.state.res.events.find(e => String(e.key) === k)?.t, cur: document.querySelector('#vb-axis-chips .chip[aria-current="true"]')?.dataset.key }), k2);
+  check('事件軸：點事件跳到那一刻，那一顆高亮', Math.abs(ax1.t - ax1.et) < 1e-6 && ax1.cur === k2, JSON.stringify(ax1));
+  // 播放標註：match-overlay 的畫布在影片上；標籤是剛剛那個事件、標「建議」；角落有草稿說明；面板的觸球數到目前為止
+  const ov = await R(() => { const l = window.__motionlab.state.volleyball.results.science.state.overlay.last; return { drawn: l?.drawn, label: l?.label ? true : false, sug: l?.st?.label?.suggested, notice: !!l?.notice, canvas: !!document.querySelector('#vb-video-stage canvas.matchov-canvas') }; });
+  check('播放標註：影片上有標註層、事件標籤標「建議」、角落有草稿說明', ov.canvas && ov.drawn && ov.label && ov.sug === true && ov.notice, JSON.stringify(ov));
+  await R(() => { const s = window.__motionlab.state.volleyball.results; s.seek(s.state.replay.t1); });
+  await page.waitForTimeout(300);
+  const panel = await R(() => { const s = window.__motionlab.state.volleyball.results.state; const n = [...document.querySelectorAll('#vb-live-host [data-k="shots"]')].reduce((a, td) => a + +td.textContent, 0); const tot = s.res.events.filter(e => e.kind !== 'entry' && e.type !== 'entry' && e.player != null).length; return { n, tot, rows: document.querySelectorAll('#vb-live-host tbody tr').length, players: s.replay.players.length }; });
+  check('播放面板：播到最後，每位球員的觸球數加起來＝有觸球者的事件數', panel.n === panel.tot && panel.rows === panel.players, JSON.stringify(panel));
+  // 總結卡：還沒確認時不能產生，說明原因
+  const c0 = await R(() => ({ dis: document.querySelector('#vb-card-make').disabled, why: document.querySelector('#vb-card-reason').textContent, xp: document.querySelector('#vb-xp-start').disabled, xpWhy: document.querySelector('#vb-xp-reason')?.textContent || '' }));
+  check('總結卡：一個回合都沒確認時按鈕停用並說明原因', c0.dis && /還沒有確認任何回合/.test(c0.why), c0.why.slice(0, 30));
+  check('標註影片：示範沒有影片 → 停用並說明', c0.xp && /沒有影片/.test(c0.xpWhy), c0.xpWhy);
+  // 確認第 1 回合 → 可以產生；卡片只算確認的回合；可以復原
+  await R(() => window.__motionlab.state.volleyball.results.seek(window.__motionlab.state.volleyball.results.state.res.rallies[0].start + 0.01));
+  await page.waitForTimeout(150);
+  await edits(() => page.click('#vb-axis-confirm'));
+  const c1 = await R(() => ({ pressed: document.querySelector('#vb-axis-confirm').getAttribute('aria-pressed'), sug: document.querySelectorAll('#vb-axis-chips .matchov-suggest').length, dis: document.querySelector('#vb-card-make').disabled, conf: window.__motionlab.state.volleyball.results.state.history.opts.confirmed }));
+  check('確認回合：按鈕變成已確認、這個回合的事件不再標「建議」、總結卡可以產生', c1.pressed === 'true' && c1.sug === 0 && !c1.dis && c1.conf?.length === 1, JSON.stringify(c1));
+  await page.click('#vb-card-make');
+  await page.waitForSelector('#vb-card-img', { timeout: 20000 });
+  const card = await R(() => window.__motionlab.state.volleyball.results.science.state.card);
+  check('總結卡：1080×1350、只放 1 個確認的回合', card && card.width === 1080 && card.height === 1350 && card.rallies === 1 && card.size > 20000, JSON.stringify(card));
+  // 接發評分：教練模式記分、改分、復原、清除
+  const recvKeys = await R(() => [...document.querySelectorAll('#vb-rate-table tbody tr')].map(tr => tr.dataset.key));
+  check('接發評分：每一次接發球一列', recvKeys.length >= 1, JSON.stringify(recvKeys));
+  const k0 = recvKeys[0], k1 = recvKeys[1];
+  await edits(() => page.click(`#vb-rate-table tr[data-key="${k0}"] [data-score="2"]`));
+  await edits(() => page.selectOption(`#vb-rate-table tr[data-key="${k0}"] select`, 'off'));
+  await edits(() => page.click(`#vb-rate-table tr[data-key="${k0}"] [data-score="3"]`));
+  const r1 = await R((k) => ({ o: window.__motionlab.state.volleyball.results.state.history.opts.recvRatings?.[k], avg: document.querySelector('#vb-rate-avg tr[data-player="all"]')?.textContent }), k0);
+  check('接發評分：記分、選原因、改分都留下來（3 分、偏離舉球員）；平均表逐球更新', r1.o?.s === 3 && r1.o?.r === 'off' && /3\.00/.test(r1.avg || ''), JSON.stringify(r1));
+  await edits(() => page.click('#vb-undo'));
+  const r2 = await R((k) => window.__motionlab.state.volleyball.results.state.history.opts.recvRatings?.[k], k0);
+  check('接發評分：可以復原（回到 2 分）', r2?.s === 2 && r2?.r === 'off', JSON.stringify(r2));
+  await edits(() => page.click('#vb-redo'));
+  if (k1) await edits(() => page.click(`#vb-rate-table tr[data-key="${k1}"] [data-score="0"]`));
+  if (k1) await edits(() => page.selectOption(`#vb-rate-table tr[data-key="${k1}"] select`, 'error'));
+  // 匯出分析檔保留評分與確認
+  const ex = await R(() => JSON.parse(window.__motionlab.state.volleyball.results.exportJson()).opts);
+  check('接發評分：分析檔（JSON）保留評分與回合確認', ex.recvRatings?.[k0]?.s === 3 && (!k1 || ex.recvRatings?.[k1]?.s === 0) && ex.confirmed?.length === 1, JSON.stringify(ex.recvRatings));
+  // 修正紀錄的文字不帶分數
+  const hist = await R(() => document.querySelector('.vb-hist')?.textContent || '');
+  check('接發評分：修正紀錄只寫「記一次接發球評分」，不帶分數', /記一次接發球評分/.test(hist) && !/[0-3] 分/.test(hist), hist.slice(0, 80));
+  // 練習模式：揭曉前 DOM 裡沒有教練的分數與原因
+  await page.click('#vb-rate-mode [data-mode="practice"]');
+  await page.waitForTimeout(150);
+  const leak = () => R(() => { const v = document.querySelector('#view-vb'); return { coachNodes: v.querySelectorAll('[data-coach]').length, off: v.innerHTML.includes('偏離舉球員'), err: v.innerHTML.includes('直接失誤'), avg: !!document.querySelector('#vb-practice-avg'), sel: document.querySelectorAll('#vb-rate select').length }; });
+  const p0 = await leak();
+  check('練習模式：揭曉前 DOM 裡沒有教練的分數或原因', p0.coachNodes === 0 && !p0.off && !p0.err && !p0.avg && p0.sel === 0, JSON.stringify(p0));
+  const rev0 = await R((k) => document.querySelector(`#vb-practice-table [data-reveal="${k}"]`).disabled, k0);
+  check('練習模式：沒有自評之前不能揭曉', rev0 === true);
+  await page.click(`#vb-practice-table tr[data-key="${k0}"] [data-score="1"]`);
+  await page.waitForTimeout(80);
+  await page.click(`#vb-practice-table [data-reveal="${k0}"]`);
+  await page.waitForTimeout(120);
+  const p1 = await R((k) => ({ coach: document.querySelector(`#vb-practice-table tr[data-key="${k}"] [data-coach]`)?.dataset.coach, txt: document.querySelector(`#vb-practice-table tr[data-key="${k}"]`)?.textContent, avg: document.querySelector('#vb-practice-avg tr[data-player="all"]')?.textContent }), k0);
+  const p1b = await leak();
+  check('練習模式：揭曉後才看到教練的分數與原因、差距；平均表只算揭曉的球', p1.coach === '3' && /偏離舉球員/.test(p1.txt) && /差 2/.test(p1.txt) && /1\.00.*3\.00/.test(p1.avg || ''), JSON.stringify(p1));
+  check('練習模式：還沒揭曉的那一球照樣看不到', !k1 || (!p1b.err && p1b.coachNodes === 1), JSON.stringify(p1b));
+  // 練習模式時總結卡不放教練的接發評分
+  const cr = await R(() => document.querySelector('#vb-card-reason').textContent);
+  check('練習模式：總結卡說明不放教練的接發評分', /練習模式中，卡上不放教練的接發評分/.test(cr), cr);
+  await page.click('#vb-rate-mode [data-mode="coach"]');
+  await page.waitForTimeout(100);
+  // 外部負荷：每位顯示中的球員一列、遠端不列入加總、估計值帶「估計」與 ±、沒有 NaN
+  const ld = await R(() => { const t = document.querySelector('#vb-load-table'); const rows = [...t.querySelectorAll('tbody tr[data-id]')]; return { n: rows.length, players: window.__motionlab.state.volleyball.results.state.replay.players.length, far: rows.filter(r => r.dataset.side === 'far').map(r => r.dataset.total), est: t.querySelectorAll('.est-estimate .est-tag').length, nan: /NaN|Infinity/.test(document.querySelector('#vb-load').textContent), team: !!t.querySelector('tr[data-team="A"] .est'), wr: document.querySelectorAll('#vb-load-wr .tile').length, hidden: /加減速|跳躍/.test(t.textContent) }; });
+  check('外部負荷：每位球員一列、遠端球員不列入全隊加總、估計值有「估計」標籤、沒有 NaN', ld.n === ld.players && ld.far.every(x => x === 'false') && ld.est > 0 && !ld.nan && ld.team && ld.wr === 5 && !ld.hidden, JSON.stringify(ld));
+  await R(() => document.querySelector('#vb-load-card').scrollIntoView());
+  await shot('science-load', false);
+  check('運科區塊：沒有水平捲動', (await overflow()) <= 0, `${await overflow()} px`);
 }
 
 (async () => {

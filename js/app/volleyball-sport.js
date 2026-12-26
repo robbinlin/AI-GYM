@@ -8,7 +8,7 @@ export function createSport(ctx) {
   let volleyball = null, loading = null;
   function loadVolleyball() {
     if (volleyball) return Promise.resolve(volleyball);
-    loading ??= import('./volleyball-main.js').then((m) => { volleyball = m.createVolleyball({ show: ctx.show, homeError: ctx.homeError, fmtEta: ctx.fmtEta }); return volleyball; });
+    loading ??= import('./volleyball-main.js').then((m) => { volleyball = m.createVolleyball({ show: ctx.show, homeError: ctx.homeError, fmtEta: ctx.fmtEta, getDownloads: ctx.getDownloads }); return volleyball; });
     return loading;
   }
   const run = async (fn) => { try { fn(await loadVolleyball()); } catch (e) { console.error(e); ctx.show('home'); ctx.homeError(LOAD_FAIL); } };

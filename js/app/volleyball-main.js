@@ -20,7 +20,7 @@ export function createVolleyball(ctx) {
     file: null, url: null, video: null, duration: 0, t0: 0, t1: 0, calibUI: null, calibCanvas: null, calibState: null,
     abort: null, netHeight: NET_HEIGHT.men, model: 'lite2', demo: null, practice: null, results: null, phase: 'idle', ac: null,
   };
-  const results = createResults({ show: ctx.show, onPracticeCalib: (s) => startPractice(s), onImportFile: (f) => importFile(f) });
+  const results = createResults({ show: ctx.show, getDownloads: ctx.getDownloads, onPracticeCalib: (s) => startPractice(s), onImportFile: (f) => importFile(f) });
   st.results = results;
 
   // ---------- 設定 ----------

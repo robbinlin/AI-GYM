@@ -80,6 +80,8 @@ const clone = (o) => JSON.parse(JSON.stringify(o || {}));
  *   { type: 'label', key, value }（value 空字串＝回到自動判斷）/ { type: 'contactRemove', key } / { type: 'contactAdd', t }
  *   { type: 'ballPoint', t, u, v }（同一格再點一次會取代）/ { type: 'ballPointClear', t }
  *   { type: 'rallyEnd', t, winner? } / { type: 'rallyEndClear', t }
+ *   標註（不影響分析，見 analysisOpts）：{ type: 'recvRate', key, score（0–3）, reason } / { type: 'recvRateClear', key }（接發球的教練評分）、
+ *   { type: 'rallyConfirm', key } / { type: 'rallyUnconfirm', key }（回合已人工確認；key 見 load.js 的 rallyKey）
  */
 export function applyEdit(opts, edit) {
   const o = clone(opts);
@@ -96,6 +98,10 @@ export function applyEdit(opts, edit) {
     case 'ballPointClear': o.ballPoints = (o.ballPoints || []).filter(b => Math.abs(b.t - edit.t) > 1e-6); break;
     case 'rallyEnd': o.rallyEnds = [...(o.rallyEnds || []).filter(e => Math.abs(rt(e) - edit.t) > 1e-6), edit.winner ? { t: round4(edit.t), winner: edit.winner } : round4(edit.t)].sort((a, b) => rt(a) - rt(b)); break;
     case 'rallyEndClear': o.rallyEnds = (o.rallyEnds || []).filter(e => Math.abs(rt(e) - edit.t) > 1e-6); break;
+    case 'recvRate': { if (!(Number.isInteger(edit.score) && edit.score >= 0 && edit.score <= 3)) throw new Error('接發球評分要是 0–3 的整數'); o.recvRatings = { ...(o.recvRatings || {}), [String(edit.key)]: { s: edit.score, r: String(edit.reason || '') } }; break; }
+    case 'recvRateClear': { const r = { ...(o.recvRatings || {}) }; delete r[String(edit.key)]; o.recvRatings = r; break; }
+    case 'rallyConfirm': o.confirmed = uniq([...(o.confirmed || []), String(edit.key)]); break;
+    case 'rallyUnconfirm': o.confirmed = (o.confirmed || []).filter(k => k !== String(edit.key)); break;
     default: throw new Error('unknown edit ' + edit.type);
   }
   for (const k of Object.keys(o)) { const v = o[k]; if ((Array.isArray(v) && !v.length) || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)) delete o[k]; }
@@ -121,8 +127,22 @@ export function describeEdit(e, nameOf = (id) => `#${id}`) {
     case 'ballPointClear': return `清除 ${tt(e.t)} 的球位置`;
     case 'rallyEnd': return `在 ${tt(e.t)} 結束回合${e.winner ? `（${e.winner} 隊得分）` : ''}`;
     case 'rallyEndClear': return `取消 ${tt(e.t)} 的回合結束`;
+    // 評分的描述不寫分數：修正紀錄在練習模式也看得到，不能先洩漏教練的分數
+    case 'recvRate': return '記一次接發球評分';
+    case 'recvRateClear': return '清除一次接發球評分';
+    case 'rallyConfirm': return '確認一個回合';
+    case 'rallyUnconfirm': return '取消確認一個回合';
     default: return e.type;
   }
+}
+
+/** 只是標註、不影響分析的 opts 鍵（評分與回合確認）。 */
+export const ANNOT_KEYS = ['recvRatings', 'confirmed'];
+/** 給 analyzeVolleyball 的 opts：拿掉標註（改評分、確認回合時不必重算，快取也不會失效）。 */
+export function analysisOpts(opts) {
+  const o = { ...(opts || {}) };
+  for (const k of ANNOT_KEYS) delete o[k];
+  return o;
 }
 
 /** 復原／重做：存的是每一步的 opts 快照（opts 很小）。 */

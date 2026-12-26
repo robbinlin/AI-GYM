@@ -255,6 +255,19 @@ export function createAutoFlow(app) {
     // 保留設定畫面填的名稱、計分制、影片資訊與比賽編號，換上自動分析的局、回合與球員位置
     let match = out.match;
     try { match = core.mergeAutoIntoMatch(base, out.match); } catch (e) { console.error(e); }
+    // 外部負荷（運科規格 B.5）要用的校正資訊：影片開始時的近端、兩個半場的比例尺誤差（只有數字，不含相機本身）
+    // 相機沒有校正的誤差資訊（測試入口給的模擬真實相機）而有校正點時，用校正點校正出來的相機算（實際使用時 cam 就是校正出來的）
+    if (match.track && cam?.C) {
+      const { trackLoadInfo } = await import('../sports/badminton/load.js');
+      let infoCam = cam;
+      if (!Number.isFinite(cam.sigmaC) && !Number.isFinite(cam.rmsPx) && calibPoints?.length) {
+        const { calibrateBadminton } = await import('../sports/badminton/auto/court.js');
+        const c = calibrateBadminton(calibPoints, { width: cam.width || 1280, height: cam.height || 720 });
+        if (c?.ok) infoCam = c;
+      }
+      const info = trackLoadInfo(infoCam, st.nearTeam);
+      if (info) match = { ...match, track: { ...match.track, load: info } };
+    }
     st.result = { match, report: out.report, cam, frames, observeMeta, aborted, simulated, audioUsed: !!audioIn, audioReason: audio && !audio.ok && !audio.onsets ? audio.reason : null, calibPoints };
     stepTo('review');
     review.open({ result: st.result, file: st.file, url: st.url, segment: { t0: st.t0, t1: st.t1 }, nearTeam: st.nearTeam, noAudioMsg: NO_AUDIO_MSG });

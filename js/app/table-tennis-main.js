@@ -41,7 +41,7 @@ export function createSport(ctx) {
   const auto = createAutoFlow({ ctx, onAccept: (m, file) => { state.match = m; saveNow(m); openTag(m, { file }); } });
   const stroke = createStrokeFlow({ ctx });
   ctx.expose('tableTennisInject', () => (raw, opts) => stroke.inject(raw, opts));
-  ctx.expose('tableTennis', () => ({ view: state.view, match: state.match, saveMsg: state.saveMsg, tag: tag.state, analysis: analysis.state, auto: auto.state, stroke: stroke.state }));
+  ctx.expose('tableTennis', () => ({ view: state.view, match: state.match, saveMsg: state.saveMsg, tag: tag.state, tagView: tag, analysis: analysis.state, auto: auto.state, stroke: stroke.state }));
 
   // ---------- 存檔 ----------
   let timer = 0;

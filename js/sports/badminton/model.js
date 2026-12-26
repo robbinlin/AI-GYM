@@ -193,12 +193,21 @@ function checkTrack(tk, disc, errors) {
     if (!Array.isArray(arr) || arr.some(q => !Array.isArray(q) || q.length !== 3 || !q.every(isNum))) { errors.push(`${code} 的位置資料要是 [t, x, y] 的陣列`); continue; }
     players[code] = arr.map(q => [q[0], q[1], q[2]]);
   }
+  // 外部負荷用的校正資訊（運科規格 B.5；load.js 的 trackLoadInfo。新的自動分析才有，舊紀錄沒有時照舊）：{ nearTeam, sigmaK: { near, far } }
+  const load = tk.load != null ? checkTrackLoad(tk.load, errors) : null;
+  const withLoad = (o) => (load ? { ...o, load } : o);
   // 主鏡頭的時段（自動分析才有；舊紀錄沒有時照舊）：[[t0, t1]…]，t0 ≤ t1，依時間排序
   if (tk.segments != null) {
-    if (!Array.isArray(tk.segments) || tk.segments.some(q => !Array.isArray(q) || q.length !== 2 || !q.every(isNum) || q[0] > q[1])) { errors.push('主鏡頭的時段（track.segments）要是 [開始, 結束] 的陣列'); return { hz: tk.hz, players }; }
-    return { hz: tk.hz, players, segments: tk.segments.map(q => [q[0], q[1]]).sort((a, b) => a[0] - b[0]) };
+    if (!Array.isArray(tk.segments) || tk.segments.some(q => !Array.isArray(q) || q.length !== 2 || !q.every(isNum) || q[0] > q[1])) { errors.push('主鏡頭的時段（track.segments）要是 [開始, 結束] 的陣列'); return withLoad({ hz: tk.hz, players }); }
+    return withLoad({ hz: tk.hz, players, segments: tk.segments.map(q => [q[0], q[1]]).sort((a, b) => a[0] - b[0]) });
   }
-  return { hz: tk.hz, players };
+  return withLoad({ hz: tk.hz, players });
+}
+/** 檢查 track.load：{ nearTeam: 'Us'|'Opp', sigmaK: { near, far }（0–1 的數字）}。 */
+function checkTrackLoad(L, errors) {
+  const okS = (v) => isNum(v) && v >= 0 && v < 1;
+  if (!L || typeof L !== 'object' || !TEAMS.includes(L.nearTeam) || !L.sigmaK || !okS(L.sigmaK.near) || !okS(L.sigmaK.far)) { errors.push('外部負荷的校正資訊（track.load）不正確'); return null; }
+  return { nearTeam: L.nearTeam, sigmaK: { near: L.sigmaK.near, far: L.sigmaK.far } };
 }
 
 /**
