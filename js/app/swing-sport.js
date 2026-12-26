@@ -8,7 +8,8 @@ import { fpsGrade } from '../sports/swing/confidence.js';
 /**
  * cfg：{ id, title（「高爾夫揮桿」）, label（「揮桿」）, actions?: [{ key, name, views: [視角鍵] }], views: [{ key, name }], def（結果頁用的定義）,
  *        analyze(raw, opts, settings) → res, demoRaw(settings) → raw, detect(raw30, settings) → [t…], window(settings) → { pre, post },
- *        tips: [文字…], homeNote(settings) → 文字|null, notesFor(preview, settings) → [文字…], extraRep, extraConsistency, extraFields(saved) → [元素] }
+ *        tips: [文字…], homeNote(settings) → 文字|null, notesFor(preview, settings) → [文字…], extraRep, extraConsistency, extraFields(saved) → [元素],
+ *        attach({ id, view, page, res, raw, demo, heightM, state, videoUrl }) → { select(i), destroy() }（選填：結果頁畫好之後掛上的額外區塊，例如高爾夫的 3D 人形與定格） }
  */
 export function createSwingSport(ctx, cfg) {
   const { id } = cfg;
@@ -16,7 +17,7 @@ export function createSwingSport(ctx, cfg) {
   const state = { view: 'home', settings: loadSettings(), raw: null, res: null, opts: {}, sel: null, info: null, demo: false, error: null, lastCopy: null };
   const confirmView = ctx.registerView(`${id}-confirm`, h('section', { id: `view-${id}-confirm`, class: `view swing-view ${id}-view` }));
   const resultView = ctx.registerView(`${id}-result`, h('section', { id: `view-${id}-result`, class: `view swing-view ${id}-view` }));
-  let ac = null, page = null, videoUrl = null;
+  let ac = null, page = null, videoUrl = null, extra = null;
 
   function loadSettings() {
     try { const s = JSON.parse(localStorage.getItem(ctx.storageKey('settings')) || 'null'); if (s && s.v === 1) return s; } catch { /* 讀不到就用預設 */ }
@@ -59,14 +60,20 @@ export function createSwingSport(ctx, cfg) {
   function settingsNow() { const hc = Number(state.settings.heightCm); return { ...state.settings, slow: Number(state.settings.slow) || 1, heightM: hc >= 100 && hc <= 230 ? hc / 100 : null }; }   // 身高只收 100–230 公分，其餘當沒填
   function optsBase(st) { return { hand: st.hand || undefined, view: st.view, action: st.action || undefined }; }
 
+  function destroyPage() { try { extra?.destroy(); } catch (e) { console.error(e); } extra = null; page?.destroy(); page = null; }
   function showResult() {
-    page?.destroy();
+    destroyPage();
     page = renderResult(resultView, {
       id, def: cfg.def, res: state.res, raw: state.raw, videoUrl, demo: state.demo, opts: state.opts, sel: state.sel, info: state.info, state, heightM: settingsNow().heightM,
       onChange: (opts, sel) => { state.opts = opts; state.sel = sel; state.res = cfg.analyze(state.raw, opts, settingsNow()); showResult(); },
       extraRep: cfg.extraRep ? (r, sel) => cfg.extraRep(r, { state, rerun: (opts) => { state.opts = opts; state.sel = { ...sel }; state.res = cfg.analyze(state.raw, opts, settingsNow()); showResult(); } }) : null,
       extraConsistency: cfg.extraConsistency || null,
+      onSelect: (i) => extra?.select(i),
     });
+    if (cfg.attach && state.res.reps.length) {
+      extra = cfg.attach({ id, view: resultView, page, res: state.res, raw: state.raw, demo: state.demo, heightM: settingsNow().heightM, state, videoUrl });
+      extra?.select(state.sel?.rep ?? 0);
+    }
     state.view = 'result';
     ctx.show(`${id}-result`);
   }
@@ -132,7 +139,7 @@ export function createSwingSport(ctx, cfg) {
   function cleanupVideo() { if (videoUrl) { URL.revokeObjectURL(videoUrl); videoUrl = null; } }
   function onLeave() {
     if (ac) { ac.abort(); ac = null; }
-    page?.destroy(); page = null;
+    destroyPage();
     cleanupVideo();
     confirmView.textContent = '';
     state.view = 'home';

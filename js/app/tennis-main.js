@@ -9,6 +9,7 @@ import { sub, dot, wrapDeg } from '../sports/tennis/vec.js';
 import { createTennisViewer, PART_WINDOW } from './tennis-viewer3d.js';
 import { getTennisProgress } from './tennis-history.js';
 import { getTennisCompare, headHash } from './tennis-compare.js';
+import { renderTennisScience } from './tennis-science.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -42,6 +43,8 @@ export function createTennis(ctx) {
   const st = { prep: null, abort: null, raw: null, res: null, opts: { hand: '', types: {}, shift: {}, skip: [], add: [] }, cur: 0, frame: 0, tv: 0, playing: false, rate: 0.5, mode: 'overlay', view: 'cam', freeze: true, frozen: null, fired: false, viewer: null, video: null, raf: 0, last: 0, mod: null, crop: null, demo: false, fileName: '', pick: null };
   const form = $('#tennis-settings');
   const readSettings = () => { const f = new FormData(form); return { hand: f.get('hand') || '', slow: parseFloat(f.get('slow')) || 1, model: f.get('model') || 'full' }; };
+  // 身高（選填，100–230 公分；其餘當沒填）：只給「手的峰值速度」換算比例尺用（tennis-science.js），不存、不傳給分析
+  const readHeightM = () => { const v = Number(new FormData(form).get('heightCm')); return v >= 100 && v <= 230 ? v / 100 : null; };
   const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const loadMod = async () => (st.mod ??= await import('./tennis-analyze.js'));
   const progress = getTennisProgress({ show: ctx.show, getDownloads: ctx.getDownloads });
@@ -54,7 +57,7 @@ export function createTennis(ctx) {
   async function startFromFile(file, o = {}) {
     if (!o.compare) compare.disarm();
     cleanup();
-    st.demo = false; st.fileName = file.name || ''; st.source = null; st.file = file; st.compareNext = !!o.compare; st.head = null;
+    st.demo = false; st.fileName = file.name || ''; st.source = null; st.file = file; st.compareNext = !!o.compare; st.head = null; st.heightM = readHeightM();
     headHash(file).then((hh) => { if (st.file === file) st.head = hh; });
     const settings = readSettings();
     st.opts = { hand: (o.compare && compare.armedHand()) || settings.hand, types: {}, shift: {}, skip: [], add: [] };
@@ -168,7 +171,7 @@ export function createTennis(ctx) {
   function startFromRaw(raw, info = {}) {
     if (!info.compare) compare.disarm();
     cleanup();
-    st.demo = false; st.fileName = info.fileName || 'test.mp4'; st.source = info.source || null; st.file = info.file || null; st.compareNext = !!info.compare;
+    st.demo = false; st.fileName = info.fileName || 'test.mp4'; st.source = info.source || null; st.file = info.file || null; st.compareNext = !!info.compare; st.heightM = info.heightM ?? readHeightM();
     st.opts = { hand: info.hand || (info.compare ? compare.armedHand() : '') || '', types: {}, shift: {}, skip: [], add: [] };
     st.raw = raw;
     finish();
@@ -176,7 +179,7 @@ export function createTennis(ctx) {
   function startDemo() {
     compare.disarm();
     cleanup();
-    st.demo = true; st.fileName = '模擬資料'; st.source = null; st.file = null; st.compareNext = false;
+    st.demo = true; st.fileName = '模擬資料'; st.source = null; st.file = null; st.compareNext = false; st.heightM = readHeightM();
     st.opts = { hand: '', types: {}, shift: {}, skip: [], add: [] };
     st.raw = demoTennisRaw();
     finish();
@@ -339,6 +342,11 @@ export function createTennis(ctx) {
     t.append(tb);
     $('#tn-csv-text').value = tennisCsv(st.res);
   }
+  /** 揮擊時序與手速（A.2、B.3）：畫在逐拍數據表上方。 */
+  function renderScience() {
+    const host = $('#tn-science'); if (!host) return;
+    st.sci = renderTennisScience(host, st.raw, st.res, { heightM: st.heightM ?? null, onPick: (i) => selectStroke(i, true) });
+  }
   function renderMethod() {
     const res = st.res, q = res.quality, kv = $('#tn-kv'); kv.textContent = '';
     const row = (k, v) => kv.append(h('dt', { text: k }), h('dd', { text: v }));
@@ -390,7 +398,7 @@ export function createTennis(ctx) {
   }
   function renderAll() {
     $('#tn-3d-msg').hidden = true;
-    buildCrop(); notices(); renderHead(); renderChips(); renderIssues(); renderTable(); renderSpeed(); renderMethod();
+    buildCrop(); notices(); renderHead(); renderChips(); renderIssues(); renderScience(); renderTable(); renderSpeed(); renderMethod();
     st.viewer?.dispose();
     st.viewer = createTennisViewer($('#tn-3d'), st.res);
     if (!st.viewer) { const m = $('#tn-3d-msg'); m.hidden = false; m.textContent = '這個瀏覽器沒有開啟 WebGL，無法顯示 3D 人形。其他數據不受影響。'; }

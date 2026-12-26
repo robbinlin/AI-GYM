@@ -26,7 +26,8 @@ const bandText = (m) => (m.band ? `${m.fmt === 'ratio' ? `${m.band[0]}–${m.ban
 
 /**
  * 畫結果頁。o：{ id, def（METRICS、EVENTS、VIEWS、ACTIONS、label、methodText(res)、chartSeries(S, rep, res)、heightCm）, res, raw, videoUrl, demo,
- *   opts（目前的手動修正）, onChange(newOpts)（要重新分析）, extraRep(rep)（每一次額外的控制，例如籃球的進球按鈕）, extraSections(res) }
+ *   opts（目前的手動修正）, onChange(newOpts)（要重新分析）, extraRep(rep)（每一次額外的控制，例如籃球的進球按鈕）, extraSections(res),
+ *   onSelect(i, rep)（選了另一次之後呼叫；高爾夫的額外區塊用） }
  * 回傳 { destroy(), select(i) }
  */
 export function renderResult(view, o) {
@@ -264,6 +265,7 @@ export function renderResult(view, o) {
     const main = r.events[def.mainEvent];
     if (main) player.seek(main.t);
     if (o.state) o.state.sel = { ...sel };
+    o.onSelect?.(i, r);   // 各運動額外的區塊（高爾夫的 3D 人形、定格…）跟著換一次
   }
   renderConsistency();
   select(sel.rep);

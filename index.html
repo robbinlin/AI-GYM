@@ -101,6 +101,10 @@
           </select>
           <small>球員在畫面裡很小時，「精準」會比較穩，但分析時間約多一倍。</small>
         </label>
+        <label class="field"><span>身高（公分，選填）</span>
+          <input name="heightCm" type="number" inputmode="decimal" min="100" max="230" step="1" placeholder="例如 170">
+          <small>只用來把手的速度換成公尺／秒（估計）；只留在這個頁面，不會存下來或上傳。</small>
+        </label>
       </div>
     </form>
     <!-- sport:tennis:end -->
@@ -679,6 +683,8 @@
       <div class="card-head"><h2>已經做對的</h2></div>
       <div class="tn-grid3" id="tn-good"></div>
     </div>
+
+    <div class="card" id="tn-science"></div>
 
     <div class="card">
       <div class="card-head"><h2>逐拍數據</h2><span class="sub">點一列跳到那一拍</span></div>

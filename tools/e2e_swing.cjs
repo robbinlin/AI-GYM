@@ -61,6 +61,7 @@ async function demoFlow(page, tag, R, st, overflow, W) {
   await page.screenshot({ path: path.join(OUT, `${SPORT}-result-${W}.png`), fullPage: true });
   // E14：減少動態效果時不自動播放
   check(`${tag} E14 不自動播放`, await R(() => !document.querySelector('.pplayer video') || document.querySelector('.pplayer video').paused) && (await R(() => document.querySelector('[data-pp=play]').getAttribute('aria-pressed'))) === 'false');
+  if (SPORT === 'golf') await golfScience(page, tag, R, overflow);
   // E6：示範資料的指標和答案（truth）差在容許值內
   const e6 = await R(async (id) => {
     const st = window.__motionlab.state[id];
@@ -164,6 +165,71 @@ async function demoFlow(page, tag, R, st, overflow, W) {
   await page.click('#btn-demo');
   const back = await waitState(page, (id) => window.__motionlab.state[id]?.view === 'result' && window.__motionlab.state[id].res?.reps?.length);
   check(`${tag} 切到別的運動再切回來，示範照常`, !!back && !!(await R((id) => document.querySelector(`#view-${id}-result`) && !document.querySelector(`#view-${id}-result`).hidden, SPORT)));
+}
+
+// 高爾夫的新呈現（docs/SPORTS_SCIENCE_SPEC.md A.7、B.3、D.2 驗收 2–4）：3D 人形、示意球桿、兩次定格、數字總表、動力鏈與手速、紀錄與對照、
+// 參考骨架與總評維持隱藏、畫面上沒有評價字眼（「幀率不足」是事實陳述，先拿掉再檢查）。
+async function golfScience(page, tag, R, overflow) {
+  await R(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('motionlab.golf.history.')) localStorage.removeItem(k); });
+  const g = await R(() => {
+    const gv = window.__motionlab.state.golf.golfView;
+    return { cards: ['numbers', '3d', 'kinseq', 'history'].filter(k => document.querySelector(`#golf-${k}`)), viewer: gv?.viewer?.info?.() || null, legend: document.querySelector('[data-golf=club-legend]')?.textContent || '',
+      oneline: document.querySelector('[data-golf=oneline]')?.textContent || '', nums: [...document.querySelectorAll('[data-golf-num]')].map(e => e.dataset.golfNum),
+      verdict: !!document.querySelector('[data-golf=verdict]'), kin: !!document.querySelector('#golf-kinseq .kinseq'), hand: document.querySelector('[data-golf=hand-speed]')?.textContent || '' };
+  });
+  check(`${tag} G1 高爾夫的新區塊都在（數字總表、3D、動力鏈、紀錄）`, g.cards.length === 4, g.cards.join());
+  check(`${tag} G2 3D 人形：只有本人（參考骨架隱藏）、示意球桿畫出來`, g.viewer && g.viewer.you && !g.viewer.ref && g.viewer.props[0].visible, JSON.stringify(g.viewer));
+  check(`${tag} G2 示意球桿的圖例`, g.legend.includes('示意球桿：依雙手方向畫的，不是偵測到的'), g.legend);
+  await page.click('[data-golf=club-toggle]'); await page.waitForTimeout(100);
+  const off = await R(() => window.__motionlab.state.golf.golfView.viewer.info().props[0]);
+  check(`${tag} G2 示意球桿可以關掉`, off.on === false && off.visible === false, JSON.stringify(off));
+  await page.click('[data-golf=club-toggle]');
+  await page.click('#golf-3d [data-view="side"]'); await page.waitForTimeout(100);
+  check(`${tag} G2 四個視角可以切換`, (await R(() => window.__motionlab.state.golf.golfView.viewer.info().view)) === 'side' && (await R(() => document.querySelectorAll('#golf-3d [data-view]').length)) === 4);
+  check(`${tag} G4 數字總表：轉肩、轉髖、頭部位移、上桿、下桿、節奏`, ['shTurn', 'hipTurn', 'headSwayTop', 'tBack', 'tDown', 'tempo'].every(k => g.nums.includes(k)), g.nums.join());
+  check(`${tag} G4 一行中性摘要`, /^這一桿：轉肩 \d+°/.test(g.oneline), g.oneline);
+  check(`${tag} G4 總評維持隱藏`, !g.verdict);
+  check(`${tag} G5 動力鏈時間條；沒填身高時手速寫「填身高後顯示」`, g.kin && /不是拍頭／桿頭速度/.test(g.hand) && /填身高後顯示/.test(g.hand), g.hand);
+  // G3：自動定格——播到上桿頂點前一點，按播放，等它停下來
+  const tTop = await R(() => { const s = window.__motionlab.state.golf; return s.res.reps[s.sel?.rep ?? 0].events.TOP.t; });
+  await page.evaluate((t) => { const s = document.querySelector('.pplayer-seek'); s.value = String(t - 0.08); s.dispatchEvent(new Event('input')); }, tTop);
+  await page.click('[data-pp=play]');
+  let fr = null;
+  for (let k = 0; k < 40 && !fr; k++) { await page.waitForTimeout(100); fr = await R(() => window.__motionlab.state.golf.golfView.freeze.frozen); }
+  const boxes = await R(() => [...document.querySelectorAll('.freeze-box')].map(e => e.textContent));
+  check(`${tag} G3 播到上桿頂點自動定格`, fr && Math.abs(fr.t - tTop) < 1e-6 && fr.i === 0, JSON.stringify(fr));
+  check(`${tag} G3 頂點的標註：轉肩、轉髖，帶「還沒有用實拍影片檢查過」`, boxes.some(b => b.includes('轉肩')) && boxes.some(b => b.includes('轉髖')) && boxes.some(b => b.includes('還沒有用實拍影片檢查過')), boxes.join(' | ').slice(0, 200));
+  const lay = await R(() => { const L = window.__motionlab.state.golf.golfView.freeze.last; let clash = false; for (let a = 0; a < L.boxes.length; a++) for (let b = a + 1; b < L.boxes.length; b++) { const p = L.boxes[a], q = L.boxes[b]; if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) clash = true; } return { n: L.boxes.length, clash }; });
+  check(`${tag} G3 標註框不重疊`, lay.n >= 2 && !lay.clash, JSON.stringify(lay));
+  const fr2 = await R(() => { window.__motionlab.state.golf.golfView.freeze.show(1); return [...document.querySelectorAll('.freeze-box')].map(e => e.textContent).join(' | '); });
+  check(`${tag} G3 擊球的定格有標註`, fr2.length > 0, fr2.slice(0, 120));
+  const banned1 = await R(() => [...document.querySelectorAll('.freeze-box')].map(e => e.textContent).join(' '));
+  await R(() => { const gv = window.__motionlab.state.golf.golfView; gv.freeze.hide(); });
+  await page.click('[data-pp=play]').catch(() => {});
+  await R(() => { const b = document.querySelector('[data-pp=play]'); if (b.getAttribute('aria-pressed') === 'true') b.click(); });
+  // G6：紀錄與對照
+  await page.click('[data-golf=save]'); await page.waitForTimeout(150);
+  await page.click('[data-golf=save]'); await page.waitForTimeout(150);
+  const hist = await R(() => document.querySelectorAll('[data-golf-hist]').length);
+  check(`${tag} G6 存兩筆紀錄`, hist === 2, String(hist));
+  await page.click('[data-golf-cmp]'); await page.waitForTimeout(400);
+  const cmp = await R(() => ({ view: !!document.querySelector('#golf-history .cmpv'), anchors: [...document.querySelectorAll('#golf-history [data-anchor]')].map(b => b.dataset.anchor), verdicts: [...document.querySelectorAll('#golf-history .cmpv-table tbody tr')].map(tr => tr.children[3].firstChild?.textContent || '') }));
+  const allowed = new Set(['數字變大', '數字變小', '差不多', '無法判定']);
+  check(`${tag} G6 兩次對照：骨架並排、錨點是準備／頂點／擊球`, cmp.view && cmp.anchors.join() === 'AD,TOP,IMP', JSON.stringify(cmp.anchors));
+  check(`${tag} G6 結論只有四種中性用語（同一段比自己＝差不多）`, cmp.verdicts.length >= 5 && cmp.verdicts.every(v => allowed.has(v)) && cmp.verdicts.includes('差不多'), cmp.verdicts.join());
+  const k0 = await R(() => window.__motionlab.state.golf.golfView.compare.view.state.k);
+  await page.click('#golf-history [data-cmpv=next]'); await page.waitForTimeout(100);
+  check(`${tag} G6 對照可以一起逐格`, (await R(() => window.__motionlab.state.golf.golfView.compare.view.state.k)) === k0 + 1);
+  check(`${tag} G6 對照時沒有水平溢出`, (await overflow()) <= 0, String(await overflow()));
+  // G7：沒有評價字眼（新呈現與摘要；「幀率不足」是事實陳述）
+  const text = await R(() => ['#golf-summary', '#golf-numbers', '#golf-3d', '#golf-kinseq', '#golf-history'].map(s => document.querySelector(s)?.innerText || '').join('\n'));
+  const hits = (text + banned1).replace(/幀率不足/g, '').match(/矯正|建議|太|不足/g);
+  check(`${tag} G7 畫面上沒有「矯正」「建議」「太」「不足」`, !hits, (hits || []).join());
+  await page.click('[data-golf-del]'); await page.waitForTimeout(150);
+  check(`${tag} G6 刪除一筆`, (await R(() => document.querySelectorAll('[data-golf-hist]').length)) === 1);
+  await R(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('motionlab.golf.history.')) localStorage.removeItem(k); });
+  // 回到最上面的狀態（之後的 E4 從這裡開始）
+  await page.click('[data-swing-rep="0"]');
 }
 
 async function videoFlow(page, tag, R, st) {
