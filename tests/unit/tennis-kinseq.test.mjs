@@ -85,7 +85,7 @@ const CHECKS = [
     assert.equal(e.show, true, e.reason);
     assert.ok(Math.abs(e.value - v) / v <= 0.10, `手速 ${e.value} vs ${v}`);
     // ± ＝ √((0.10)² + (0.05)² + (0.01/H)²) × 值（一階誤差傳遞）
-    const rel = Math.sqrt(SCI.HAND_ERR.modelRel ** 2 + SCI.HAND_ERR.scaleRel ** 2 + (SCI.HAND_ERR.heightSd / STATURE) ** 2);
+    const rel = Math.sqrt(0.10 ** 2 + 0.05 ** 2 + (0.01 / STATURE) ** 2);   // 規格 B.3 的誤差模型（寫死，不從模組的常數算）
     assert.ok(Math.abs(e.err - e.value * rel) < 1e-4 * e.value, `${e.err} vs ${e.value * rel}`);
     assert.match(fmtEst(e, { unit: 'm/s', digits: 1 }), /± .*（估計）/);
     // 身高加倍 → 手速加倍
@@ -110,6 +110,18 @@ const CHECKS = [
   assert.ok(low60 < 0.10, `60 fps 壓低 ${(low60 * 100).toFixed(1)} %`);
   }],
 
+  ['幀率容許 0.5 fps：119.88 列得出順序；不足時的說明是整數門檻、不叫人拍慢動作；幀率看影格間隔，不看標示', (SCI) => {
+    const { raw } = tennisRaw({ fps: 119.88, noise: 0.002 });
+    const res = analyzeTennis(raw, { hand: 'R' });
+    const k = SCI.tennisScience(raw, res, { heightM: STATURE }).strokes[0].kin;
+    assert.equal(k.resolvable, true, k.reason); assert.deepEqual(k.order, ORDER);
+    const demo = demoTennisRaw(), ds = SCI.tennisScience(demo, analyzeTennis(demo), {});
+    assert.equal(ds.strokes[0].kin.reason, '幀率不足（每秒 30 格；要每秒 120 格以上），不列順序。');
+    // 標示寫 30、影格其實是每秒 240 格 → 用 240
+    const t2 = tennisRaw({ fps: 240, noise: 0.001 }); t2.raw.fps = 30;
+    const s2 = SCI.tennisScience(t2.raw, analyzeTennis(t2.raw, { hand: 'R' }), { heightM: STATURE });
+    assert.ok(Math.abs(s2.fps - 240) < 0.5, `${s2.fps}`); assert.equal(s2.strokes[0].kin.resolvable, true);
+  }],
   ['骨盆、軀幹的峰值角速度：程式算得出來（合成資料誤差 ≤ 10 %），但閘門是隱藏：show:false', (SCI) => {
   const { raw, S } = tennisRaw({ fps: 240, noise: 0.001 });
   const res = analyzeTennis(raw, { hand: 'R' });
@@ -164,6 +176,17 @@ const CHECKS = [
   assert.equal(four.e.level, 'hidden'); assert.equal(four.e.show, false);
   }],
 
+  ['一致性用和兩次對照一樣的拍子與指標：不完整的拍不算、揮拍空間信心低不算、「只列參考」的（肩髖扭轉、手肘）不列', (SCI) => {
+    const vals = [60, 61, 62, 63, 64, 65, 60, 61, 62, 63, 64, 65];
+    const strokes = vals.map(v => ({ type: 'forehand', partial: false, metrics: { turn: v, xfactor: v, elbow: v, space: 1 }, sp: { conf: 'high' } }));
+    strokes.push({ type: 'forehand', partial: true, metrics: { turn: 150, xfactor: 150, elbow: 150, space: 1 }, sp: { conf: 'high' } });
+    const rows = SCI.tennisConsistency({ strokes });
+    const turn = rows.find(r => r.key === 'turn');
+    assert.equal(turn.n, 12, '不完整的那一拍不算');
+    assert.ok(!rows.some(r => r.key === 'xfactor' || r.key === 'elbow'), rows.map(r => r.key).join());
+    const lowSp = strokes.map((s, i) => ({ ...s, sp: { conf: i < 4 ? 'low' : 'high' } }));
+    assert.equal(SCI.tennisConsistency({ strokes: lowSp }).find(r => r.key === 'space').n, 8);
+  }],
   ['閘門關掉時介面拿不到：seqOrder 改成 hidden → seq 是 null；handSpeed 改成 hidden → 不顯示', (SCI) => {
   const { raw } = tennisRaw({ fps: 240, noise: 0.001 });
   const res = analyzeTennis(raw, { hand: 'R' });
@@ -190,11 +213,17 @@ const MUTANTS = [
   ['一致性沒有扣掉雜訊下限', [['Math.sqrt(Math.max(0, x * x - s0 * s0))', 'Math.sqrt(Math.max(0, x * x))']]],
   ['一致性不到 5 拍也給', [['if (n < CONSIST_MIN) row.e', 'if (false) row.e']]],
   ['手速沒有除以模型身高', [['const p = propagate(({ v: a, H, U }) => a * H / U, inputs);', 'const p = propagate(({ v: a, H, U }) => a * H, inputs);']]],
-  ['手速不檢查幀率', [['if (!(fps >= HAND_MIN_FPS - 0.5)) return est(', 'if (false) return est(']]],
+  ['手速不檢查幀率', [['if (!(fps >= HAND_MIN_FPS - FPS_TOL)) return est(', 'if (false) return est(']]],
   ['模型身高的脖子係數', [['median(seg.neck) * 1.55;', 'median(seg.neck);']]],
   ['前揮開始找最快的一格', [['if (sp[i] < sp[bi]) bi = i;', 'if (sp[i] > sp[bi]) bi = i;']]],
   ['時間窗的終點早了 2 格', [['return { t0: tOf(bi), t1: tOf(s.c) + 1 / S.fps, iStart: bi };', 'return { t0: tOf(bi), t1: tOf(s.c) - 2 / S.fps, iStart: bi };']]],
-  ['用錯手', [['const kin = kinematicSequence(frames, { fps, window, hand: res.hand });', "const kin = kinematicSequence(frames, { fps, window, hand: 'L' });"]]],
+  ['動力鏈的幀率不容許 0.5', [['minFps: SEQ_MIN_FPS - FPS_TOL });', 'minFps: SEQ_MIN_FPS });']]],
+  ['幀率用標示的', [['const fps = rawFps(raw?.frames);', 'const fps = raw?.fps;']]],
+  ['一致性算進不完整的拍', [['const vals = list.filter(s => !s.partial &&', 'const vals = list.filter(s => true &&']]],
+  ['一致性列出只列參考的指標', [['export const CONSIST_METRICS = FOCUS_METRICS.filter(k => METRIC[k] && !METRIC[k].refOnly);', "export const CONSIST_METRICS = [...FOCUS_METRICS, 'xfactor'];"]]],
+  ['手速誤差的比例尺項', [['HAND_ERR = { scaleRel: 0.05,', 'HAND_ERR = { scaleRel: 0,']]],
+  ['手速誤差的深度項', [['modelRel: 0.10,', 'modelRel: 0.01,']]],
+  ['用錯手', [['const kin = kinematicSequence(frames, { fps, window, hand: res.hand, minFps', "const kin = kinematicSequence(frames, { fps, window, hand: 'L', minFps"]]],
   ['峰值角速度不看閘門', [['segPeakOmega: segOmegaEst(kin, omegaLevel),', "segPeakOmega: segOmegaEst(kin, 'estimate'),"]]],
 ];
 test(`tennis science.js：故意改壞每一個公式，檢查都會抓到（${MUTANTS.length} 處）`, async () => {

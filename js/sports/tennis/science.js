@@ -8,10 +8,11 @@
 // 只有每秒 ≥ 120 格的資料（測試掛鉤餵進來的高幀率 raw）才會列順序。這是刻意的：不放寬規格 B.3 的條件。
 // 時間窗：「前揮開始 → 擊球」。前揮開始＝擊球前 0.6 秒到 3 格之間，持拍手腕速度（res.speed，30 fps）最慢的那一格（引拍到底、開始往前揮）；
 // 擊球＝res 的擊球格（手腕速度峰值）再加 1 格（30 fps 的一格），因為 30 fps 的峰值格可能比真正的峰值早不到一格。
-import { kinematicSequence } from '../shared/kinseq.js';
+import { kinematicSequence, KINSEQ_DEFAULTS } from '../shared/kinseq.js';
 import { est, propagate, gateOf } from '../shared/estimate.js';
 import { TENNIS_GATES } from './gates.js';
-import { METRICS, applies } from './metrics.js';
+import { METRIC, applies } from './metrics.js';
+import { FOCUS_METRICS } from './history.js';
 import { TYPE_NAME } from './strokes.js';
 import { SIGMA0 } from './compare.js';
 
@@ -23,6 +24,10 @@ export const SEG_OMEGA_REL = 0.25;   // 規格 B.3 segPeakOmega：朝向靠深�
 export const CONSIST_MIN = 5;        // 一致性至少要同一拍型 5 拍
 export const FWD_SEARCH_SEC = 0.6;   // 前揮開始：擊球前多久之內找手腕最慢的那一格
 export const HAND_TITLE = '手的峰值速度（不是拍頭／桿頭速度）';
+export const FPS_TOL = 0.5;                       // 和其他幀率門檻一樣容許 0.5 fps（119.88 當 120）
+export const SEQ_MIN_FPS = KINSEQ_DEFAULTS.minFps;
+/** 一致性用的指標：和既有的兩次對照同一組（history.js 的 FOCUS_METRICS），不含「只列參考」的。 */
+export const CONSIST_METRICS = FOCUS_METRICS.filter(k => METRIC[k] && !METRIC[k].refOnly);
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 const median = (a) => { const b = a.filter(fin).sort((x, y) => x - y); if (!b.length) return NaN; const k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
@@ -70,9 +75,9 @@ export function strokeWindow(res, s) {
  * ± 由誤差傳遞算：峰值本身 ±modelRel、模型身高（比例尺）±scaleRel、身高輸入 ±heightSd。沒填身高 →「填身高後顯示」；幀率不足 → 原因。
  */
 export function handSpeedEst(kin, { fps, heightM, stature, level }) {
-  const note = '量的是手腕，不是拍頭或桿頭：球拍、球桿都沒有被偵測。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
+  const note = '量的是手腕，不是拍頭或桿頭：球拍、球桿都沒有被偵測速度是相對骨盆中點的（模型的 3D 座標以骨盆為原點；邊跑邊打時不含身體本身的移動）。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
   const refs = ['手腕的 3D 速度峰值 × 身高比例尺（規格 B.3）'];
-  if (!(fps >= HAND_MIN_FPS - 0.5)) return est(null, null, { level, missing: [], note, refs, noValueReason: `幀率不足（每秒 ${Math.round(fps || 0)} 格；要 ${HAND_MIN_FPS} 格以上，否則手的峰值會被明顯壓低）` });
+  if (!(fps >= HAND_MIN_FPS - FPS_TOL)) return est(null, null, { level, missing: [], note, refs, noValueReason: `幀率不足（每秒 ${Math.round(fps || 0)} 格；要 ${HAND_MIN_FPS} 格以上，否則手的峰值會被明顯壓低）` });
   const pk = kin?.peaks?.find(p => p.seg === 'hand');
   const v = pk ? pk.value : NaN;
   const inputs = {
@@ -113,9 +118,11 @@ export function tennisConsistency(res, level = gateOf(TENNIS_GATES, 'consist')) 
   const byType = {};
   for (const s of res.strokes || []) (byType[s.type] ||= []).push(s);
   for (const [type, list] of Object.entries(byType)) {
-    for (const m of METRICS) {
+    for (const key of CONSIST_METRICS) {
+      const m = METRIC[key];
       if (!applies(m.key, type) || !fin(SIGMA0[m.key])) continue;
-      const vals = list.map(s => s.metrics[m.key]).filter(fin);
+      // 和既有的對照（compare.js 的 usable）同樣的篩選：不完整的那幾拍不算；揮拍空間要信心不是低
+      const vals = list.filter(s => !s.partial && (key !== 'space' || (s.sp && s.sp.conf !== 'low'))).map(s => s.metrics[m.key]).filter(fin);
       const n = vals.length;
       if (n < 2) continue;
       const mean = vals.reduce((a, b) => a + b, 0) / n;
@@ -143,7 +150,9 @@ export function tennisScience(raw, res, opts = {}) {
   const seqLevel = gateOf(gates, 'seqOrder'), gapLevel = gateOf(gates, 'seqGap'), handLevel = gateOf(gates, 'handSpeed'), omegaLevel = gateOf(gates, 'segPeakOmega');
   const strokes = (res.strokes || []).map((s) => {
     const window = strokeWindow(res, s);
-    const kin = kinematicSequence(frames, { fps, window, hand: res.hand });
+    const kin = kinematicSequence(frames, { fps, window, hand: res.hand, minFps: SEQ_MIN_FPS - FPS_TOL });
+    // 網球的取樣固定每秒 30 格：拍慢動作也不會變，所以說明裡不叫人改拍慢動作
+    if (!kin.resolvable && /^幀率不足/.test(kin.reason)) kin.reason = `幀率不足（每秒 ${Math.round(fps)} 格；要每秒 ${SEQ_MIN_FPS} 格以上），不列順序。`;
     return {
       index: s.index, type: s.type, window, kin,
       seq: seqLevel === 'hidden' ? null : { level: seqLevel, gapsShown: gapLevel !== 'hidden' },

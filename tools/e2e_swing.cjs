@@ -144,6 +144,32 @@ async function demoFlow(page, tag, R, st, overflow, W) {
     const rows = await R((id) => { const s = window.__motionlab.state[id]; const shown = [...document.querySelectorAll('[data-swing-metric]')].map(e => e.dataset.swingMetric); return { declared: s.res.view.declared, shown, keys: s.res.metricKeys }; }, SPORT);
     check(`${tag} E3 換視角：指標表只列這個視角的指標`, rows.declared === v2 && rows.shown.join() === rows.keys.join(), JSON.stringify(rows).slice(0, 200));
   }
+  if (SPORT === 'golf') {
+    // G7b：後方視角＋填了身高，展開所有「公式」，整個新區塊與定格仍然沒有評價字眼；後方的 3D 轉角在定格上標「參考」；公分數帶 ±
+    await page.click('#btn-home');
+    await page.fill('#golf-settings [data-swing-field=heightCm]', '172'); await page.dispatchEvent('#golf-settings [data-swing-field=heightCm]', 'change');
+    await page.selectOption('#golf-settings [data-swing-field=view]', 'side');
+    await page.click('#btn-demo');
+    await waitState(page, (id) => window.__motionlab.state[id]?.view === 'result' && window.__motionlab.state[id].res?.view.declared === 'side');
+    await page.waitForTimeout(300);
+    const sv = await R(() => {
+      for (const d of document.querySelectorAll('#view-golf-result details')) d.open = true;
+      const gv = window.__motionlab.state.golf.golfView;
+      const top = gv.freeze.show(0) && [...document.querySelectorAll('.freeze-box')].map(e => e.textContent);
+      const imp = gv.freeze.show(1) && [...document.querySelectorAll('.freeze-box')].map(e => e.textContent);
+      gv.freeze.hide();
+      const text = ['#golf-summary', '#golf-numbers', '#golf-3d', '#golf-kinseq', '#golf-history'].map(s => document.querySelector(s)?.innerText || '').join('\n');
+      return { top, imp, text, cm: [...document.querySelectorAll('[data-golf-num] .est-estimate')].length, hand: document.querySelector('[data-golf=hand-speed]')?.textContent || '' };
+    });
+    check(`${tag} G7b 後方：頂點定格的 3D 轉角標「參考」`, sv.top.length >= 2 && sv.top.every(t => /（參考）/.test(t)), sv.top.join(' | '));
+    check(`${tag} G7b 填了身高：公分數與手速帶 ±（估計）`, sv.cm >= 1 && /±/.test(sv.hand), `${sv.cm} ${sv.hand.slice(0, 60)}`);
+    const hits2 = (sv.text + sv.top.join(' ') + sv.imp.join(' ')).replace(/幀率不足/g, '').match(/矯正|建議|太|不足/g);
+    check(`${tag} G7b 後方＋身高＋展開：沒有評價字眼`, !hits2, (hits2 || []).join());
+    await page.click('#btn-home');
+    await page.fill('#golf-settings [data-swing-field=heightCm]', ''); await page.dispatchEvent('#golf-settings [data-swing-field=heightCm]', 'change');
+    await page.click('#btn-demo');
+    await waitState(page, (id) => window.__motionlab.state[id]?.view === 'result');
+  }
   // E11：CSV 下載、複製文字摘要
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }).catch(() => null), page.click('[data-swing="csv"]')]);
   let csv = '';
@@ -175,7 +201,8 @@ async function golfScience(page, tag, R, overflow) {
     const gv = window.__motionlab.state.golf.golfView;
     return { cards: ['numbers', '3d', 'kinseq', 'history'].filter(k => document.querySelector(`#golf-${k}`)), viewer: gv?.viewer?.info?.() || null, legend: document.querySelector('[data-golf=club-legend]')?.textContent || '',
       oneline: document.querySelector('[data-golf=oneline]')?.textContent || '', nums: [...document.querySelectorAll('[data-golf-num]')].map(e => e.dataset.golfNum),
-      verdict: !!document.querySelector('[data-golf=verdict]'), kin: !!document.querySelector('#golf-kinseq .kinseq'), hand: document.querySelector('[data-golf=hand-speed]')?.textContent || '' };
+      verdict: !!document.querySelector('[data-golf=verdict]'), kin: !!document.querySelector('#golf-kinseq .kinseq'), hand: document.querySelector('[data-golf=hand-speed]')?.textContent || '',
+      gapPm: document.querySelector('[data-golf=gap-pm]')?.textContent || '', demoSeq: document.querySelector('[data-golf=demo-seq]')?.textContent || '' };
   });
   check(`${tag} G1 高爾夫的新區塊都在（數字總表、3D、動力鏈、紀錄）`, g.cards.length === 4, g.cards.join());
   check(`${tag} G2 3D 人形：只有本人（參考骨架隱藏）、示意球桿畫出來`, g.viewer && g.viewer.you && !g.viewer.ref && g.viewer.props[0].visible, JSON.stringify(g.viewer));
@@ -190,6 +217,7 @@ async function golfScience(page, tag, R, overflow) {
   check(`${tag} G4 一行中性摘要`, /^這一桿：轉肩 \d+°/.test(g.oneline), g.oneline);
   check(`${tag} G4 總評維持隱藏`, !g.verdict);
   check(`${tag} G5 動力鏈時間條；沒填身高時手速寫「填身高後顯示」`, g.kin && /不是拍頭／桿頭速度/.test(g.hand) && /填身高後顯示/.test(g.hand), g.hand);
+  check(`${tag} G5 間隔帶 ±（±1 格的毫秒數）；示範資料的順序標「模擬資料」`, /±1 格（這段影片 ±8 毫秒）/.test(g.gapPm) && /^模擬資料/.test(g.demoSeq), `${g.gapPm} | ${g.demoSeq}`);
   // G3：自動定格——播到上桿頂點前一點，按播放，等它停下來
   const tTop = await R(() => { const s = window.__motionlab.state.golf; return s.res.reps[s.sel?.rep ?? 0].events.TOP.t; });
   await page.evaluate((t) => { const s = document.querySelector('.pplayer-seek'); s.value = String(t - 0.08); s.dispatchEvent(new Event('input')); }, tTop);

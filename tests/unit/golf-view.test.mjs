@@ -27,15 +27,19 @@ const STATURE = 0.42 + 0.45 + 0.5 + 0.25 * 1.55;
 const BANNED = /矯正|建議|太|不足/;
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} ${a} vs ${b} (±${tol})`);
 
+/** 合成序列的畫面座標（全部看得清楚）與拍攝條件（人夠大）：拒絕條件不會被觸發。 */
+const imgOf = (worlds) => worlds.map(w => w.map(p => [640 + p[0] * 300, 680 - p[1] * 300, 0, 1]));
+const OK_BASE = { U: 510, H: 720 };
 /** synthSwing（動的是右手臂）包成 golfScience 吃的 res：左手球員（引導手＝右手）、一段序列、一次揮桿，頂點 0.85 秒、擊球 1.12 秒。
  *  （synthSwing 的 spec.hand 同時是手那一段的參數，給了就只能是右手臂，所以用左手球員來測「引導手」。） */
 function synthRes(fps, { noise = 0.002, seed = 3, v = 16 } = {}) {
   const sw = synthSwing({ fps, dur: 2.0, noise, seed, pelvis: { t: TRUE_T.pelvis }, trunk: { t: TRUE_T.trunk }, arm: { t: TRUE_T.arm }, hand: { t: TRUE_T.hand, v } });
-  const S = { fps, n: sw.frames.length, t0: 0, world: sw.frames.map(f => f.world), gap: new Uint8Array(sw.frames.length) };
+  const S = { fps, n: sw.frames.length, t0: 0, world: sw.frames.map(f => f.world), img: imgOf(sw.frames.map(f => f.world)), gap: new Uint8Array(sw.frames.length) };
   const rep = { index: 0, seg: 0, events: { AD: { t: 0.3 }, TOP: { t: 0.85 }, IMP: { t: TRUE_T.hand } } };
-  return { res: { hand: 'L', quality: { fps }, segments: [{ S }], reps: [rep] }, truth: sw.truth };
+  return { res: { hand: 'L', view: { declared: 'front', ok: null, measured: null }, quality: { fps }, segments: [{ S, base: OK_BASE }], reps: [rep] }, truth: sw.truth };
 }
-const demoRes = (view = 'front') => analyzeGolf(demoGolfRaw(view), { view });
+const DEMO = {}, REJ = {};
+const demoRes = (view = 'front') => (DEMO[view] ??= analyzeGolf(demoGolfRaw(view), { view }));   // 檢查都不改 res；共用一份（故意改壞的那幾輪也是）
 const confirmAll = (res, raw, view) => analyzeGolf(raw, { view, confirm: Object.fromEntries(res.reps.map(r => [r.key, ['TA']])) });
 
 // ---------- science.js ----------
@@ -49,7 +53,7 @@ const SCI_CHECKS = [
     for (const [fps, noise] of [[120, 0.002], [240, 0.001]]) for (let seed = 1; seed <= 5; seed++) {
       const { res } = synthRes(fps, { noise, seed });
       const r = M.golfScience(res, { heightM: STATURE }).reps[0];
-      assert.deepEqual(r.window, { t0: 0.85, t1: TRUE_T.hand + M.IMP_PAD_SEC });
+      assert.deepEqual(r.window, { t0: 0.85, t1: TRUE_T.hand + 0.02 });   // 擊球後 0.02 秒（寫死的期望值，不從模組的常數算）
       assert.equal(r.kin.resolvable, true, r.kin.reason);
       assert.deepEqual(r.kin.order, ORDER, `${fps} ${seed}`);
       assert.equal(r.kin.proximalToDistal, true);
@@ -75,7 +79,7 @@ const SCI_CHECKS = [
       near(r.stature, STATURE, 0.02, '模型身高（每格 2 mm 雜訊讓肢段長度略偏長）');
       assert.equal(r.handSpeed.show, true, r.handSpeed.reason);
       assert.ok(Math.abs(r.handSpeed.value - v) / v <= 0.10, `${r.handSpeed.value} vs ${v}`);
-      const rel = Math.sqrt(M.HAND_ERR.modelRel ** 2 + M.HAND_ERR.scaleRel ** 2 + (M.HAND_ERR.heightSd / STATURE) ** 2);
+      const rel = Math.sqrt(0.10 ** 2 + 0.05 ** 2 + (0.01 / STATURE) ** 2);   // 規格 B.3 的誤差模型：深度與平滑 10 %、比例尺 5 %、身高 1 cm（寫死）
       near(r.handSpeed.err, r.handSpeed.value * rel, 1e-4 * r.handSpeed.value, '±');
       const none = M.golfScience(res, {}).reps[0].handSpeed;
       assert.equal(none.show, false); assert.equal(none.value, null); assert.equal(none.reason, '填身高後顯示');
@@ -104,11 +108,11 @@ const SCI_CHECKS = [
       for (const j of [23, 24]) p[j] = rot(base[j], [0, 0, 0], hp * D);
       return p;
     });
-    const S = { fps, n, t0: 0, world, gap: new Uint8Array(n) };
+    const S = { fps, n, t0: 0, world, img: imgOf(world), gap: new Uint8Array(n) };
     const rep = { index: 0, seg: 0, events: { AD: { t: 0, fi: 0 }, TOP: { t: iTOP / fps, fi: iTOP }, IMP: { t: iIMP / fps, fi: iIMP } } };
     const xs = M.xStretchOf(S, rep);
     near(xs.top, 40, 1e-6, 'top'); near(xs.value, 10, 1e-6, 'xStretch');
-    const e = M.golfScience({ hand: 'R', quality: { fps }, segments: [{ S }], reps: [rep] }, {}).reps[0].xStretch;
+    const e = M.golfScience({ hand: 'R', view: { declared: 'front' }, quality: { fps }, segments: [{ S, base: OK_BASE }], reps: [rep] }, {}).reps[0].xStretch;
     assert.equal(e.level, 'hidden'); assert.equal(e.show, false); near(e.value, 10, 1e-6);
     assert.equal(e.err, NOISE_SD.xfactor);
   }],
@@ -116,7 +120,7 @@ const SCI_CHECKS = [
     const r240 = analyzeGolf(makeGolfRaw({ fps: 240, noisePx: 0.5, noise: 0.002, swings: [{}] }), { view: 'front' });
     const s240 = M.golfScience(r240, { heightM: 1.7 }).reps[0];
     assert.equal(s240.kin.resolvable, true, s240.kin.reason); assert.equal(s240.kin.order.length, 4);
-    assert.ok(s240.window.t0 === r240.reps[0].events.TOP.t && s240.window.t1 === r240.reps[0].events.IMP.t + M.IMP_PAD_SEC);
+    assert.ok(s240.window.t0 === r240.reps[0].events.TOP.t && Math.abs(s240.window.t1 - r240.reps[0].events.IMP.t - 0.02) < 1e-12);
     assert.equal(s240.handSpeed.show, true, s240.handSpeed.reason);
     near(s240.stature, 1.70, 0.12, '合成揮桿的模型身高');
     const r60 = analyzeGolf(makeGolfRaw({ fps: 60, noisePx: 0.5, swings: [{}] }), { view: 'front' });
@@ -125,6 +129,72 @@ const SCI_CHECKS = [
     const sd = M.golfScience(d, {});
     assert.equal(sd.reps.length, d.reps.length);
     for (const r of sd.reps) { assert.equal(r.handSpeed.reason, '填身高後顯示'); assert.ok(r.kin.peaks.length === 4); }
+  }],
+  ['幀率容許 0.5 fps：119.88 列得出順序、239.76 也是；119.4 不行，說明寫整數的「120」', (M) => {
+    for (const fps of [119.88, 239.76]) {
+      const { res } = synthRes(fps, { noise: 0.001 });
+      const r = M.golfScience(res, { heightM: STATURE }).reps[0];
+      assert.equal(r.kin.resolvable, true, `${fps}：${r.kin.reason}`);
+      assert.deepEqual(r.kin.order, ORDER);
+    }
+    const r = M.golfScience(synthRes(119.4).res, { heightM: STATURE }).reps[0];
+    assert.equal(r.kin.resolvable, false);
+    assert.match(r.kin.reason, /^幀率不足（每秒 119 格；要每秒 120 格以上）/);
+    assert.equal(M.golfScience(synthRes(59.94).res, { heightM: STATURE }).reps[0].handSpeed.show, true, '59.94 fps 的手速');
+  }],
+  ['幀率取序列與整段品質比較低的那個（res.quality.fps）：序列 120、品質只有 60 → 幀率不足', (M) => {
+    const { res } = synthRes(120);
+    res.quality.fps = 60;
+    const r = M.golfScience(res, { heightM: STATURE }).reps[0];
+    assert.equal(r.fps, 60); assert.equal(r.kin.resolvable, false); assert.match(r.kin.reason, /幀率不足/);
+  }],
+  ['時間窗前面的缺格（內插補上的）不拿來算：缺格裡放亂掉的座標，順序照樣全對', (M) => {
+    const { res } = synthRes(240, { noise: 0.001 });
+    const S = res.segments[0].S, iTop = Math.round(0.85 * 240);
+    for (const i of [iTop - 2, iTop - 1]) { S.gap[i] = 1; S.world[i] = S.world[i].map(p => [p[0] + 3, p[1], p[2] - 3]); }
+    const r = M.golfScience(res, { heightM: STATURE }).reps[0];
+    assert.equal(r.kin.resolvable, true, r.kin.reason); assert.deepEqual(r.kin.order, ORDER);
+    // 缺格在時間窗裡面 → 拒絕（有缺格）
+    S.gap[iTop + 10] = 1;
+    const r2 = M.golfScience(res, { heightM: STATURE }).reps[0];
+    assert.equal(r2.kin.resolvable, false); assert.match(r2.kin.reason, /^量不到：/); assert.ok(r2.rejects.includes('gap'));
+  }],
+  ['拒絕條件和既有指標一樣（規格 0.2）：人太小、全部看不清楚、引導手被擋住、事件信心低、頭腳超出畫面、量不到幀率、鏡頭在動而且量不準；角度不符只降信心', (M) => {
+    const base = demoGolfRaw('front');
+    const variant = (fn) => { const raw = JSON.parse(JSON.stringify(base)); fn(raw); return raw; };
+    const analyzeGolfC = (raw, o) => { const k = JSON.stringify([raw.fpsMeasured, raw.camera, raw.frames[200].lm?.[13], raw.frames[200].lm?.[0], o.view]); return (REJ[k] ??= analyzeGolf(raw, o)); };
+    const sciOf = (res) => M.golfScience(res, { heightM: 1.7 }).reps[0];
+    const ok = sciOf(analyzeGolfC(base, { view: 'front' }));
+    assert.equal(ok.kin.resolvable, true); assert.equal(ok.handSpeed.show, true); assert.deepEqual(ok.rejects, []);
+    const cases = [
+      ['small', variant(raw => { for (const f of raw.frames) if (f.lm) for (const q of f.lm) { q[0] *= 0.2; q[1] *= 0.2; } }), /人在畫面裡太小/],
+      ['hidden', variant(raw => { for (const f of raw.frames) if (f.lm) for (const q of f.lm) q[3] = 0.2; }), /擋住|模糊/],
+      ['hidden', variant(raw => { for (const f of raw.frames) if (f.lm) for (const j of [13, 15]) f.lm[j][3] = 0.1; }), /擋住|模糊/],   // 右手球員的引導手（左手）
+      ['fpsUnknown', variant(raw => { raw.fpsMeasured = false; }), /量不到影片的幀率/],
+      ['camera', variant(raw => { raw.camera = { known: true, coverage: 1, maxPx: 40, rangePx: 40, moving: true, reliable: false, series: [] }; }), /鏡頭在動/],
+    ];
+    for (const [code, raw, re] of cases) {
+      const res = analyzeGolfC(raw, { view: 'front' });
+      const r = sciOf(res);
+      assert.ok(r.rejects.includes(code), `${code}：${r.rejects.join()}`);
+      assert.equal(r.kin.resolvable, false); assert.match(r.kin.reason, re);
+      assert.equal(r.handSpeed.show, false); assert.match(r.handSpeed.reason, re);
+      assert.equal(r.conf, 'low');
+    }
+    // 既有的指標在同樣的條件下也被拒絕（人太小、全部看不清楚：一項都沒有）
+    for (const k of [0, 1]) assert.equal(Object.values(analyzeGolfC(cases[k][1], { view: 'front' }).reps[0].mq).filter(q => q.value != null).length, 0);
+    const res = analyzeGolfC(base, { view: 'front' });
+    const low = { ...res, reps: res.reps.map(r => ({ ...r, events: { ...r.events, TOP: { ...r.events.TOP, conf: 'low' } } })) };
+    assert.ok(sciOf(low).rejects.includes('event'));
+    const part = { ...res, reps: res.reps.map(r => ({ ...r, partial: true })) };
+    assert.ok(sciOf(part).rejects.includes('partial'));
+    const added = { ...res, reps: res.reps.map(r => ({ ...r, added: true })) };
+    assert.equal(sciOf(added).kin.resolvable, true); assert.ok(sciOf(added).caps.includes('added'), '手動補的：信心最多中（和既有指標一樣）');
+    const wrong = analyzeGolfC(base, { view: 'side' });   // 正面拍的、宣告成後方
+    assert.equal(wrong.view.ok, false);
+    const w = sciOf(wrong);
+    assert.ok(w.caps.includes('viewMismatch') && w.conf === 'mid', JSON.stringify(w.caps));
+    assert.ok(wrong.reps[0].mq.tDown.caps.includes('viewMismatch'), '兩個視角都適用的既有指標（下桿時間）也是降信心');
   }],
 ];
 
@@ -255,6 +325,24 @@ const VIEW_CHECKS = [
     assert.ok(V.golfCompare(a, { ...a, algo: 'gf-0' }).rows.every(r => r.code === 'unknown'));
     assert.ok(V.golfCompare(a, { ...a, viewOk: false }).rows.every(r => r.code === 'unknown'));
   }],
+  ['定格的公分數帶 ±（和表格同一個格式）；沒填身高或估不準時不寫公分；後方的 3D 轉角標「參考」；未驗證的列在表格裡有標記', (V) => {
+    const res = demoRes('front'), rep = res.reps[0];
+    const imp = V.golfFreezeStops(rep, res, { heightM: 1.7 })[1].labels.find(l => l.key === 'headSwayImp');
+    const e = V.dispCmEst('headSwayImp', rep.mq.headSwayImp.value, res, 1.7);
+    assert.equal(e.show, true);
+    assert.ok(imp.value.endsWith(`（約 ${Math.round(e.value)} ± ${Math.round(e.err)} cm（估計））`), imp.value);
+    const noH = V.golfFreezeStops(rep, res, {})[1].labels.find(l => l.key === 'headSwayImp');
+    assert.doesNotMatch(noH.value, /（約/);
+    const tiny = { ...rep, mq: { ...rep.mq, headSwayImp: { ...rep.mq.headSwayImp, value: 0.002 } } };
+    assert.doesNotMatch(V.golfFreezeStops(tiny, res, { heightM: 1.7 })[1].labels.find(l => l.key === 'headSwayImp').value, /（約/, '估不準時不寫公分');
+    const side = demoRes('side');
+    const top = V.golfFreezeStops(side.reps[0], side, {})[0].labels;
+    assert.ok(top.length && top.every(l => /（參考）$/.test(l.value)), top.map(l => l.value).join('|'));
+    const rows = V.golfTableRows(rep, res, {});
+    assert.equal(rows.find(r => r.key === 'shTurn').unverified, true);
+    assert.equal(rows.find(r => r.key === 'tDown').unverified, false);
+    assert.equal(V.fmtValue(METRIC.shTurn, -0.4), '0°'); assert.equal(V.fmtValue(METRIC.shTurn, -1.4), '−1°');
+  }],
 ];
 
 // ---------- correct.js（隱藏）----------
@@ -297,14 +385,24 @@ test('示意球桿不參與任何數字：science.js、metrics.js、session.js�
 // ---------- 故意改壞 ----------
 const MUTANTS = [
   ['science.js', SCI_CHECKS, [
-    ['不檢查手速的幀率', [['if (!(fps >= HAND_MIN_FPS - 0.5)) return est(', 'if (false) return est(']]],
+    ['不檢查手速的幀率', [['if (!(fps >= HAND_MIN_FPS - FPS_TOL)) return est(', 'if (false) return est(']]],
     ['手速沒有除以模型身高', [['const p = propagate(({ v: a, H, U }) => a * H / U, inputs);', 'const p = propagate(({ v: a, H, U }) => a * H, inputs);']]],
     ['模型身高的脖子係數', [['median(seg.neck) * 1.55;', 'median(seg.neck);']]],
-    ['用持桿的右手（不是引導手）', [["hand: leadHand(res.hand) })", "hand: res.hand })"]]],
+    ['用持桿的右手（不是引導手）', [['sequenceOf(S, window, fps, leadHand(res.hand))', 'sequenceOf(S, window, fps, res.hand)']]],
     ['時間窗從準備開始', [['return { t0: top.t, t1: imp.t + IMP_PAD_SEC };', 'return { t0: rep.events.AD?.t ?? top.t, t1: imp.t + IMP_PAD_SEC };']]],
     ['峰值角速度不看閘門', [["om[seg] = est(pk ? pk.value : null, pk ? pk.value * SEG_OMEGA_REL : null, { level: omegaLevel,", "om[seg] = est(pk ? pk.value : null, pk ? pk.value * SEG_OMEGA_REL : null, { level: 'estimate',"]]],
     ['分離角沒有扣掉頂點的值', [['return { value: mx - top, top, max: mx };', 'return { value: mx, top, max: mx };']]],
     ['分離角的時間範圍到擊球', [['Math.round(iTOP + (iIMP - iTOP) * XSTRETCH_FRAC)', 'iIMP']]],
+    ['不看拒絕條件', [['    if (rj.reasons.length) kin = {', '    if (false) kin = {']]],
+    ['手速不看拒絕條件', [['      handSpeed: rj.reasons.length ? est(', '      handSpeed: false ? est(']]],
+    ['不檢查時間窗裡的可見度', [['if (js.some(j => !(p[j][3] >= 0.5))) hidden = true;', '']]],
+    ['量不到幀率也照樣列', [["  if (c.fpsUnknown) reasons.push('fpsUnknown');", '']]],
+    ['動力鏈的幀率不容許 0.5', [['minFps: SEQ_MIN_FPS - FPS_TOL });', 'minFps: SEQ_MIN_FPS });']]],
+    ['幀率不看整段的品質', [['const fps = S ? Math.min(S.fps, res.quality?.fps ?? S.fps) : NaN;', 'const fps = S ? S.fps : NaN;']]],
+    ['缺格也拿來算', [['world: S.gap?.[i] ? null : S.world[i] });', 'world: S.world[i] });']]],
+    ['手速誤差的比例尺項', [['HAND_ERR = { scaleRel: 0.05,', 'HAND_ERR = { scaleRel: 0,']]],
+    ['手速誤差的深度項', [['modelRel: 0.10,', 'modelRel: 0.01,']]],
+    ['擊球後的時間窗', [['IMP_PAD_SEC = 0.02', 'IMP_PAD_SEC = 0.25']]],
   ]],
   ['view.js', VIEW_CHECKS, [
     ['公分數沒乘身高', [['const p = propagate(({ v: a, H, k }) => a * H * k, inputs);', 'const p = propagate(({ v: a, H, k }) => a * 170 * k, inputs);']]],
@@ -318,6 +416,10 @@ const MUTANTS = [
     ['角度不同照樣對照', [['if (a.view !== b.view) return', 'if (false) return']]],
     ['信心低的也拿來比', [["filter(x => x && x[1] !== 'low')", 'filter(x => x)']]],
     ['不認得的版本照樣比', [["else if (metricChanged(a.algo, b.algo, m.key, ALGO_DEFS))", 'else if (false)']]],
+    ['定格的公分數不帶 ±', [["value += `（約 ${fmtEst(e, { unit: 'cm', digits: 0 })}）`", "value += `（約 ${Math.round(e.value)} cm）`"]]],
+    ['定格估不準也寫公分', [["const e = dispCmEst(key, q.value, res, heightM); if (e.show) value +=", "const e = dispCmEst(key, q.value, res, heightM); if (e.value != null) value +="]]],
+    ['定格的 3D 轉角沒標參考', [["      if (m.kind === 'ref') value += '（參考）';\n", '']]],
+    ['表格沒有未驗證的標記', [['unverified: !!m.unverified,', 'unverified: false,']]],
     ['一行摘要的頭部公分數沒取絕對值', [['頭部上下移動約 ${Math.round(Math.abs(e.value))} cm', '頭部上下移動約 ${Math.round(-Math.abs(e.value))} cm']]],
   ]],
   ['correct.js', COR_CHECKS, [

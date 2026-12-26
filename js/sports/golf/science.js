@@ -6,7 +6,13 @@
 // 影格：這一次揮桿所在那一段的 S.world（原生幀率、y 朝上、已經做過 0.05 秒的 Savitzky–Golay 平滑；js/sports/swing/series.js）。
 // 時間窗：「下桿開始 → 擊球」＝上桿頂點（TOP）→ 估計擊球（IMP）再加 0.02 秒（擊球是從手的位置推估的，可能比手最快的那一刻早一點）。
 // 手：引導手（右手球員是左手）。畫面上的示意球桿只是圖，這裡的任何數字都不用它。
-import { kinematicSequence } from '../shared/kinseq.js';
+// 拒絕條件（規格 0.2：既有的拒絕規則一條都不放寬）：用和既有指標同一個 evaluate（swing/confidence.js）判
+// 人太小、事件信心低、頭腳超出畫面、手動補的、鏡頭在動而且量不準（當成位移類，比較嚴）；另外整段時間窗（頂點 → 擊球）裡
+// 用到的關節（左右肩、左右髖、引導手的肘與腕）任何一格可見度 < 0.5 → 被擋住；有內插補上的格 → 有缺格；
+// 量不到影片的幀率（只是用影格間隔估計的）→ 時間類的順序與速度都不列。被拒絕時順序與手速都寫「量不到：原因」，信心低。
+// 幀率門檻和其他項目一樣容許 0.5 fps 的量測誤差（119.88 當 120）。
+import { kinematicSequence, KINSEQ_DEFAULTS } from '../shared/kinseq.js';
+import { evaluate, REASON } from '../swing/confidence.js';
 import { est, propagate, gateOf } from '../shared/estimate.js';
 import { GOLF_GATES } from './gates.js';
 import { NOISE_SD } from './metrics.js';
@@ -17,6 +23,10 @@ export const HAND_ERR = { scaleRel: 0.05, modelRel: 0.10, heightSd: 0.01 };
 export const SEG_OMEGA_REL = 0.25;
 export const IMP_PAD_SEC = 0.02, EDGE_SEC = 0.1, XSTRETCH_FRAC = 0.5;
 export const HAND_TITLE = '手的峰值速度（不是拍頭／桿頭速度）';
+export const FPS_TOL = 0.5;
+export const SEQ_MIN_FPS = KINSEQ_DEFAULTS.minFps;
+const FPS_UNKNOWN_TEXT = '量不到影片的幀率（只是用影格間隔估計的），時間類的順序與速度不列';
+const SEQ_DEF = { key: 'seq', views: ['front', 'side'], events: ['TOP', 'IMP'], joints: [], kind: 'estimate', space: 'world', disp: true };
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 const median = (a) => { const b = a.filter(fin).sort((x, y) => x - y); if (!b.length) return NaN; const k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
@@ -56,9 +66,9 @@ function framesFor(S, w) {
 
 /** 引導手的峰值速度（m/s）：kinseq 的手腕峰值（模型座標）× 身高 ÷ 模型身高；± 由誤差傳遞算。 */
 export function handSpeedEst(kin, { fps, heightM, stature, level }) {
-  const note = '量的是引導手的手腕，不是桿頭：球桿沒有被偵測。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
+  const note = '量的是引導手的手腕，不是桿頭：球桿沒有被偵測速度是相對骨盆中點的（模型的 3D 座標以骨盆為原點；邊跑邊打時不含身體本身的移動）。單一鏡頭的深度方向會被低估、平滑會壓低峰值，真正的手速比較可能偏高。';
   const refs = ['手腕的 3D 速度峰值 × 身高比例尺（規格 B.3）'];
-  if (!(fps >= HAND_MIN_FPS - 0.5)) return est(null, null, { level, missing: [], note, refs, noValueReason: `幀率不足（每秒 ${Math.round(fps || 0)} 格；要 ${HAND_MIN_FPS} 格以上，否則手的峰值會被明顯壓低）` });
+  if (!(fps >= HAND_MIN_FPS - FPS_TOL)) return est(null, null, { level, missing: [], note, refs, noValueReason: `幀率不足（每秒 ${Math.round(fps || 0)} 格；要 ${HAND_MIN_FPS} 格以上，否則手的峰值會被明顯壓低）` });
   const pk = kin?.peaks?.find(p => p.seg === 'hand');
   const v = pk ? pk.value : NaN;
   const inputs = {
@@ -93,6 +103,40 @@ export function xStretchOf(S, rep) {
   return { value: mx - top, top, max: mx };
 }
 
+/** 引導手用到的關節：肩、肘、腕。 */
+const leadJoints = (lead) => (lead === 'L' ? [11, 13, 15] : [12, 14, 16]);
+/**
+ * 這一次揮桿的新數字能不能給（見檔頭的拒絕條件）。回傳 { reasons: [代碼…], caps, conf, text }（text：給人看的原因）。
+ */
+export function rejectsOf(res, r) {
+  const seg = res.segments?.[r.seg], S = seg?.S, base = seg?.base || {};
+  if (!S) return { reasons: ['event'], caps: [], conf: 'low', text: REASON.event };
+  const fps = Math.min(S.fps, res.quality?.fps ?? S.fps);
+  const c = { ...base, S, fps, sizeFrac: (base.U ?? NaN) / (base.H || 720), view: res.view?.measured || res.view?.declared, declared: res.view?.declared,
+    viewMismatch: res.view?.ok === false, camera: res.quality?.camera, partial: !!r.partial, events: r.events || {}, added: !!r.added, fpsUnknown: res.quality?.fpsMeasured === false };
+  const q = evaluate(SEQ_DEF, c, { v: 1 });
+  const reasons = [...q.reasons];
+  const top = r.events?.TOP, imp = r.events?.IMP;
+  if (top && imp) {
+    const iOf = (e) => Math.max(0, Math.min(S.n - 1, Math.round(e.fi ?? (e.t - S.t0) * S.fps)));
+    const js = [23, 24, ...leadJoints(leadHand(res.hand))];
+    let hidden = false, gap = false;
+    for (let i = iOf(top); i <= iOf(imp); i++) { const p = S.img[i]; if (js.some(j => !(p[j][3] >= 0.5))) hidden = true; if (S.gap?.[i]) gap = true; }
+    if (hidden) reasons.push('hidden');
+    if (gap) reasons.push('gap');
+  }
+  if (c.fpsUnknown) reasons.push('fpsUnknown');
+  const uniq = [...new Set(reasons)];
+  const text = uniq.map(k => (k === 'fpsUnknown' ? FPS_UNKNOWN_TEXT : REASON[k] || k)).join('；');
+  return { reasons: uniq, caps: uniq.length ? [] : q.caps, conf: uniq.length ? 'low' : q.conf, text };
+}
+/** 動力鏈：幀率容許 0.5 fps；幀率不足的說明用整數的門檻。 */
+function sequenceOf(S, window, fps, hand) {
+  const k = kinematicSequence(framesFor(S, window), { fps, window, hand, minFps: SEQ_MIN_FPS - FPS_TOL });
+  if (!k.resolvable && /^幀率不足/.test(k.reason)) k.reason = `幀率不足（每秒 ${Math.round(fps)} 格；要每秒 ${SEQ_MIN_FPS} 格以上），不列順序。相鄰兩段的峰值常只差 20–50 毫秒，要用慢動作拍。`;
+  return k;
+}
+
 /** 見檔頭。 */
 export function golfScience(res, opts = {}) {
   const gates = opts.gates || GOLF_GATES;
@@ -104,15 +148,17 @@ export function golfScience(res, opts = {}) {
     if (S && !statureOf.has(r.seg)) statureOf.set(r.seg, worldStature(S.world.filter((_, i) => !S.gap?.[i])));
     const stature = S ? statureOf.get(r.seg) : NaN;
     const window = golfWindow(r);
-    const kin = S && window ? kinematicSequence(framesFor(S, window), { fps, window, hand: leadHand(res.hand) })
+    const rj = rejectsOf(res, r);
+    let kin = S && window ? sequenceOf(S, window, fps, leadHand(res.hand))
       : { peaks: [], order: null, proximalToDistal: null, gaps: null, resolvable: false, reason: '找不到上桿頂點或擊球，不列順序', ties: [], fps };
+    if (rj.reasons.length) kin = { ...kin, resolvable: false, order: null, gaps: null, proximalToDistal: null, ties: [], reason: `量不到：${rj.text}` };
     const om = {};
     for (const seg of ['pelvis', 'trunk']) { const pk = kin.peaks.find(p => p.seg === seg); om[seg] = est(pk ? pk.value : null, pk ? pk.value * SEG_OMEGA_REL : null, { level: omegaLevel, note: '朝向靠模型推估的深度，沒有辦法用手邊的影片檢查', hiddenReason: '要有動作捕捉或慣性感測器的對照資料才打開' }); }
     const xs = S ? xStretchOf(S, r) : null;
     return {
-      index: r.index, fps, stature, window, kin,
+      index: r.index, fps, stature, window, kin, rejects: rj.reasons, conf: rj.conf, caps: rj.caps,
       seq: seqLevel === 'hidden' ? null : { level: seqLevel, gapsShown: gapLevel !== 'hidden' },
-      handSpeed: handSpeedEst(kin, { fps, heightM: opts.heightM, stature, level: handLevel }),
+      handSpeed: rj.reasons.length ? est(null, null, { level: handLevel, missing: [], noValueReason: `量不到：${rj.text}` }) : handSpeedEst(kin, { fps, heightM: opts.heightM, stature, level: handLevel }),
       segPeakOmega: om,
       xStretch: est(xs ? xs.value : null, xs ? NOISE_SD.xfactor : null, { level: xsLevel, hiddenReason: `量值常只有幾度，小於量測雜訊（${NOISE_SD.xfactor}°）`, note: '誤差用 X-factor 的雜訊下限（metrics.js 的 NOISE_SD.xfactor）' }),
     };

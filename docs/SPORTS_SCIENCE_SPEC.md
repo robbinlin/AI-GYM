@@ -76,6 +76,8 @@
 | P1 | **動力鏈時間條**：每一拍一條橫條，標出骨盆、軀幹、上臂、手四段各自角速度（手是線速度）達到峰值的時刻，順序對不對一眼可見（數據定義見 B.3） | 新圖，畫在逐拍表上方；每秒不到 120 格時整條顯示為「幀率不足，不列順序」 |
 | P2 | 進度頁加上「這一次只練一件事」的置頂卡：顯示目前的練習重點、基準值、最近一次的值 | 沿用既有的練習重點資料，只是換位置 |
 
+**實作紀錄（D.2）**：P2 的置頂卡這一輪**延後**。原因：練習重點卡（`tennis-history.js` 的練習重點、結果頁的 `#tn-focus`）已經在結果頁與進度頁各有一處；把它改成進度頁置頂要動進度頁的版面與 `tools/e2e_tennis_progress.cjs`（99 項）的多個步驟，風險和這一輪的 P1 不成比例。P1 的動力鏈時間條已做，但網球每秒只取 30 格分析，真實影片上只會出現一句「這一版還不能顯示」的說明（見 B.3 的實作紀錄）。
+
 ### A.3 排球
 
 | 優先 | 呈現 | 做法 | 限制 |
@@ -196,8 +198,9 @@
 實作時的修正（D.2，原因見 `docs/tennis/TEST_REPORT.md`、`docs/swing-sports/TEST_REPORT.md` 第 12 節）：
 - `handSpeed` 另加條件「每秒 ≥ 60 格」：30 fps 的中央差分把手的峰值壓低 15–30 %（合成測試量的），超出上表的 −20 %～+10 %；60 fps 以下顯示「幀率不足」。
 - `strokeRate` 用「(拍數 − 1) ÷ 第一拍到最後一拍的時間」：照原文的「拍數 ÷ 時間」，兩拍時會算成兩倍的節奏。
-- `consist`「≥ 5 拍：估計」：5 拍時標準差本身的抽樣誤差約 ±35 %，超過 0.3 節的 30 % 上限，實際上約 7 拍以上才看得到數字（門檻沒有改）。
-- 網球的逐格偵測固定每秒取 30 格，真實影片的 `seqOrder`、`handSpeed` 一律「幀率不足」；要在實拍上出現，先要把網球的取樣改成原生幀率（另一個工作）。
+- `consist`「≥ 5 拍：估計」：標準差本身的抽樣誤差是 sd／√(2(n−1))，再除以扣掉雜訊後的值會更大；n = 5 至少 ±35 %，超過 0.3 節的 30 % 上限。只有 n ≥ 7 而且差異遠大於雜訊下限時才可能看得到數字，一般的差異要十幾拍（門檻沒有改）。網球的一致性用和兩次對照相同的拍子與指標（`history.js` 的 `FOCUS_METRICS`，不含只列參考的；不完整的拍不算；揮拍空間信心低不算）。
+- 網球的逐格偵測固定每秒取 30 格，真實影片的 `seqOrder`、`handSpeed` 不可能有數字。**這一輪決定不改成原生幀率取樣**（另一個工作）：卡片只寫一句「這一版網球每秒取 30 格分析，這兩項還不能顯示」，不逐拍重複、不叫使用者改拍慢動作；設定裡的身高欄先藏起來。擊球密度照常顯示。
+- 高爾夫的新數字（順序、間隔、手速）套用和既有指標同一個拒絕判斷（`swing/confidence.js` 的 `evaluate`：人太小、事件信心低、頭腳超出畫面、鏡頭在動而且量不準），另外時間窗內用到的關節被擋住、有缺格、量不到影片的幀率都拒絕；角度不符、手動補的只降信心（和既有的兩視角指標一樣）。所有幀率門檻都容許 0.5 fps（119.88 當 120）。
 
 ### B.4 排球：外部負荷
 
@@ -340,7 +343,7 @@
 
 ### D.2 工作包二：揮擊動作（網球、高爾夫）
 
-- **檔案**：`js/sports/tennis/*`、`js/app/tennis-*.js`、`index.html` 裡 `sport:tennis` 界線內；`js/sports/golf/*`、`js/sports/swing/*`、`js/app/golf-main.js`、`js/app/swing-*.js`、`css/golf.css`、`css/swing.css`；`tests/unit/{tennis*,golf,swing-core}`、新增 `tennis-kinseq.test.mjs`、`golf-view.test.mjs`；`tools/e2e_tennis*.cjs`、`e2e_swing.cjs`；`docs/tennis/`、`docs/swing-sports/`。籃球投籃也用 `js/sports/swing/*`：改動 `swing/*` 時籃球的單元測試必須照過，籃球維持隱藏。
+- **檔案**：`js/sports/tennis/*`、`js/app/tennis-*.js`、`index.html` 裡 `sport:tennis` 界線內；`js/sports/golf/*`、`js/sports/swing/*`、`js/app/golf-main.js`、`js/app/golf-view.js`（D.2 新增：高爾夫的 3D 人形、定格、紀錄與對照）、`js/app/swing-*.js`、`css/golf.css`、`css/swing.css`；`tests/unit/{tennis*,golf,swing-core}`、新增 `tennis-kinseq.test.mjs`、`golf-view.test.mjs`；`tools/e2e_tennis*.cjs`、`e2e_swing.cjs`；`docs/tennis/`、`docs/swing-sports/`。籃球投籃也用 `js/sports/swing/*`：改動 `swing/*` 時籃球的單元測試必須照過，籃球維持隱藏。
 - **內容**：A.2、A.7、B.3。
 - **驗收**：
   1. `seqOrder` 在 60 fps 的合成資料上回報「幀率不足」；120／240 fps 順序全對、間隔誤差 ≤ 1 格。

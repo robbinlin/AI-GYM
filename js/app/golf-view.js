@@ -12,6 +12,7 @@ import { createCompareView } from './shared/compare-view.js';
 import { kinseqBar } from './shared/kinseq-bar.js';
 import { estEl } from './shared/estimate-view.js';
 import { createStore } from './shared/progress-store.js';
+import { CONF_NAME } from '../sports/swing/confidence.js';
 import { gateOf } from '../sports/shared/estimate.js';
 import { KINSEQ_DEFAULTS } from '../sports/shared/kinseq.js';
 import { GOLF_GATES } from '../sports/golf/gates.js';
@@ -118,11 +119,14 @@ export function attachGolfView(o) {
   function renderKin(i) {
     const r = sci.reps[i];
     kin.textContent = '';
-    const bar = r.seq ? kinseqBar(r.kin, { t0: r.window?.t0, t1: r.window?.t1, title: '下桿的動力鏈順序' }) : null;
+    const kinShown = r.seq && !r.seq.gapsShown ? { ...r.kin, gaps: [] } : r.kin;   // seqGap 的閘門關掉時不畫間隔
+    const bar = r.seq ? kinseqBar(kinShown, { t0: r.window?.t0, t1: r.window?.t1, title: '下桿的動力鏈順序' }) : null;
+    const gapPm = r.seq?.gapsShown && r.kin.resolvable ? h('p', { class: 'fine', 'data-golf': 'gap-pm' }, `間隔與時刻都是估計，誤差約 ±1 格（這段影片 ±${Math.round(1000 / r.fps)} 毫秒）；信心${CONF_NAME[r.conf] || '—'}。`) : null;
+    const demoNote = o.demo && r.kin.resolvable ? h('p', { class: 'fine', 'data-golf': 'demo-seq' }, '模擬資料：示範的合成動作裡骨盆和軀幹是同時轉的，所以順序不代表真人的揮桿。') : null;
     const hand = estEl(r.handSpeed, { unit: 'm/s', digits: 1, name: HAND_TITLE });
     kin.append(...[h('div', { class: 'card-head' }, h('h2', {}, '下桿的動力鏈與手速'), h('span', { class: 'sub' }, '運科估計，只供參考')),
       h('p', { class: 'fine' }, `從上桿頂點到估計擊球，骨盆、軀幹、引導手的上臂、引導手各自最快的時刻。相鄰兩段常只差 20–50 毫秒，要每秒 ${KINSEQ_DEFAULTS.minFps} 格以上的慢動作才分得出先後。`),
-      bar || h('p', { class: 'fine' }, '—'),
+      bar || h('p', { class: 'fine' }, '—'), gapPm, demoNote,
       hand ? h('p', { class: 'golf-hand', 'data-golf': 'hand-speed' }, `${HAND_TITLE}：`, hand) : null,
       h('p', { class: 'fine' }, `手的峰值速度要每秒 ${HAND_MIN_FPS} 格以上與身高。球桿、球都沒有被偵測：桿頭速度、桿面、擊球點、球速與轉速這裡都不估。`)].filter(Boolean));
   }
@@ -170,7 +174,7 @@ export function attachGolfView(o) {
     if (!g.ok) { cmpHost.append(h('p', { class: 'notice' }, '讀不到這筆紀錄。')); return; }
     const a = g.record, b = curRecord();
     const cmp = golfCompare(a, b);
-    cmpHost.append(h('h3', {}, `之前（${fmtDate(a.at)}）和這次（第 ${cur + 1} 次）`));
+    cmpHost.append(h('h3', {}, `之前（${fmtDate(a.at)}）和這次`), h('p', { class: 'fine' }, `數字是兩段各自所有揮桿的中位數；骨架是之前存的那一次和這次的第 ${cur + 1} 次。`));
     if (!cmp.ok) { cmpHost.append(h('p', { class: 'notice', 'data-golf': 'cmp-why' }, cmp.why)); pub.compare = { id: recId, cmp }; return; }
     const host = h('div', { class: 'golf-cmp-view' });
     const close = h('button', { type: 'button', class: 'btn small ghost', 'data-golf': 'cmp-close' }, '關閉對照');

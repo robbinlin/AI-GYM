@@ -5,7 +5,7 @@
 // 對照的結論只有四種中性用語（數字變大／數字變小／差不多／無法判定）。參考骨架與總評在 correct.js，閘門關閉（gates.js）。
 import { METRICS, METRIC, NOISE_SD } from './metrics.js';
 import { CONF_NAME, KIND_NAME, reasonText } from '../swing/confidence.js';
-import { est, propagate, gateOf, fmtNum } from '../shared/estimate.js';
+import { est, propagate, gateOf, fmtNum, fmtEst } from '../shared/estimate.js';
 import { verdict, metricChanged, NEUTRAL_NAME } from '../shared/compare.js';
 import { GOLF_GATES } from './gates.js';
 
@@ -20,7 +20,7 @@ export function fmtValue(m, v) {
   if (v == null || !fin(v)) return '—';
   const d = m.digits ?? 1;
   if (m.fmt === 'ratio') return `${v.toFixed(d)} : 1`;
-  const num = minus(v.toFixed(d));
+  const t = v.toFixed(d), num = /^-0(\.0+)?$/.test(t) ? t.slice(1) : minus(t);   // −0.4° 不寫成「−0°」
   return m.unit === '°' ? `${num}°` : `${num} ${m.unit}`;
 }
 
@@ -106,7 +106,8 @@ export function golfFreezeStops(rep, res, { heightM } = {}) {
       const m = METRIC[key], q = rep.mq[key];
       if (!q || q.value == null || q.conf === 'low') continue;
       let value = fmtValue(m, q.value);
-      if (m.unit === '倍身高') { const e = dispCmEst(key, q.value, res, heightM); if (e.show) value += `（約 ${minus(Math.round(e.value))} cm，估計）`; }
+      if (m.unit === '倍身高') { const e = dispCmEst(key, q.value, res, heightM); if (e.show) value += `（約 ${fmtEst(e, { unit: 'cm', digits: 0 })}）`; }
+      if (m.kind === 'ref') value += '（參考）';
       const js = anchorOf(key), p = img[fi];
       const anchor = p ? [js.reduce((s, j) => s + p[j][0], 0) / js.length, js.reduce((s, j) => s + p[j][1], 0) / js.length] : null;
       labels.push({ key, title: hv ? '頭部上下移動（準備到擊球）' : m.name, value, note: m.unverified ? UNVERIFIED_NOTE : null, anchor });
