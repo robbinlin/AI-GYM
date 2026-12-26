@@ -384,3 +384,20 @@
 4. **速度區間與加減速門檻**（B.4、B.5 的暫定值）：運科團隊有沒有慣用的切法？有的話直接用你們的。
 5. **驗證資料**：能不能提供 (a) 同時有線性位置感測器或測力板數據的重訓／跳躍影片、(b) 每秒 120 格以上的網球或高爾夫揮擊、(c) 自己拍的固定機位羽球或匹克球雙打？這三樣分別決定 B.1–B.2、B.3、B.5 與 C 能不能從「估計」往上升。
 6. **匹克球規則預設值**（`docs/SPORTS_STATUS.md` 已列）是否可以先確認？它是匹克球任何功能上線的第一道門。
+
+---
+
+## 附錄：文獻核對（PubMed）
+
+規劃時沒把握的文獻，已在 PubMed 逐篇查到並核對摘要，確認存在、內容和本規格的用法相符：
+
+| 本規格的引用 | 查到的文章 | DOI | 核對結果 |
+|---|---|---|---|
+| Morán-Navarro et al. 2019 | Movement Velocity as a Measure of Level of Effort During Resistance Exercise. J Strength Cond Res 33(6):1496–1504 | [10.1519/JSC.0000000000002017](https://doi.org/10.1519/JSC.0000000000002017) | 相符：停在剩 2／4／6／8 下時的速度很一致（CV 4.4–8.0%），支持用速度估計 RIR |
+| Sayers et al. 1999 | Cross-validation of three jump power equations. Med Sci Sports Exerc 31(4):572–7 | [10.1097/00005768-199904000-00013](https://doi.org/10.1097/00005768-199904000-00013) | 相符：公式 60.7·h + 45.3·BM − 2055，估計標準誤 355.0 W（用蹲跳資料推得；用 CMJ 資料約高估 2.7%） |
+| Samozino et al. 2008 | A simple method for measuring force, velocity and power output during squat jump. J Biomech 41(14):2940–5 | [10.1016/j.jbiomech.2008.07.028](https://doi.org/10.1016/j.jbiomech.2008.07.028) | 相符：只用體重、跳躍高度、推蹬距離；與測力板差 < 3%（蹲跳） |
+| Harper et al. 2019 | High-Intensity Acceleration and Deceleration Demands in Elite Team Sports Competitive Match Play. Sports Med 49(12):1923–1947 | [10.1007/s40279-019-01170-1](https://doi.org/10.1007/s40279-019-01170-1) | 相符：高強度門檻 > 2.5 m/s²、極高 > 3.5 m/s²（GPS ≥ 5 Hz） |
+| Skazalski et al. 2018 | A valid and reliable method to measure jump-specific training and competition load in elite volleyball players. Scand J Med Sci Sports 28(5):1578–1585；另有同年 High jump demands in professional volleyball. 28(11):2293–2298 | [10.1111/sms.13052](https://doi.org/10.1111/sms.13052)、[10.1111/sms.13255](https://doi.org/10.1111/sms.13255) | 相符：穿戴式裝置計跳躍次數 99.3% 正確；排球跳躍負荷個人差異大 |
+| Suprak et al. 2011 | The effect of position on the percentage of body mass supported during traditional and modified push-up variants. J Strength Cond Res 25(2):497–503 | [10.1519/JSC.0b013e3181bde2cf](https://doi.org/10.1519/JSC.0b013e3181bde2cf) | 文章存在、主題相符（伏地挺身各姿勢的支撐體重比例）；「約 0.7」這個係數摘要裡沒有，要讀全文確認。該項目本來就是隱藏 |
+
+注意：Sayers 公式是用蹲跳資料推得，本 App 量的是反向跳（CMJ），文中指出用 CMJ 資料約高估 2.7%，畫面的說明要寫進去。其餘文獻（González-Badillo、Sánchez-Medina、Jidovtseff、Banyard、Harman、Bosco、Putnam、Cheetham、McLean 等）是運科常用的經典文獻，這一輪沒有逐篇核對。
