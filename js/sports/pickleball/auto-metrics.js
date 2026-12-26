@@ -32,6 +32,8 @@ export const START_SEEN = 0.5;            // 回合開始後這麼久以內就�
 export const DIST_MODEL = { near: 0.112, far: 0.158 };
 export const KITCHEN_MODEL = 0.18;
 export const ZONE_MODEL = { near: [0.030, 0.020, 0.011, 0.012], far: [0.053, 0.031, 0.023, 0.019] };
+/** 身分（甲乙各是誰、整段有沒有對調）在真實影片上驗證過之前是 false：個人的次數、停留、到網前、距離、速度區間一律不分開顯示。 */
+export const IDENTITY_VALIDATED = false;
 export const REFS = { load: ['Phomsoupha & Laffaye 2015（羽球比賽特性回顧；區間切法沒有匹克球的共識，暫定）'], time: ['計時動作分析的標準描述量'] };
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -333,15 +335,15 @@ export function autoMetrics(result, opts = {}) {
       noise: L.load.noise,
     };
   }
-  // 身分互換：同隊兩人靠得很近時追蹤可能把兩人對調（合成測試裡 32 隊有 23 隊對調過），這時「甲」「乙」各自的數字混在一起，
-  // 只顯示兩人合計。沒有互換風險的紀錄（swapRisk 是 0）才分開顯示；舊紀錄沒有 swapRisk 時當成有風險。
+  // 身分互換：追蹤可能把同隊兩人對調（合成測試裡 32 隊有 23 隊對調過；「靠得很近」的記號漏掉一些、也誤報很多），這時「甲」「乙」
+  // 各自的數字混在一起。真實影片上還沒有驗證過身分，所以**一律**只顯示兩人合計（IDENTITY_VALIDATED）；swapRisk 只用來寫說明。
   const teams = {};
   for (const team of ['Us', 'Opp']) {
     const pls = result.players.filter(p => p.team === team);
     if (pls.length !== 2) continue;
     const risk = Array.isArray(result.swapRisk?.[team]) ? result.swapRisk[team].length : null;
-    const split = risk === 0;
-    const reason = `同隊兩人曾經靠得很近${risk ? `（${risk} 次）` : ''}，追蹤可能把兩人對調：這一項只看兩人合計`;
+    const split = IDENTITY_VALIDATED && risk === 0;
+    const reason = '只看兩人合計';
     if (!split) for (const p of pls) {
       const pp = perPlayer[p.code];
       for (const k of ['kitchen', 'dwell', 'toNet', 'dist']) if (pp[k].level !== 'hidden') pp[k] = { ...pp[k], show: false, reason, swapHidden: true };
@@ -354,8 +356,9 @@ export function autoMetrics(result, opts = {}) {
     const lowNote = far ? '信心低：遠端半場（位置誤差大，距離常偏高）。' : '';
     teams[team] = {
       risk, split, far,
-      kitchen: estOf(kA.count + kB.count, Math.hypot(kA.err, kB.err), { level: G('kitchenEntries'), formula: '兩人進入非截擊區的次數相加；± ＝ 兩人的 ± 平方和', note: `只描述腳點的位置，不判斷是否截擊或踩線。${lowNote}` }),
-      dist: estOf(lA.load.distance + lB.load.distance, Math.hypot(lA.distErr, lB.distErr), { level: G('dist'), formula: '兩人的移動距離相加；± ＝ 兩人的 ± 平方和（各含比例尺、雜訊與模型誤差）', note: `含回合之間的走動。${lowNote}`, refs: REFS.load }),
+      zones: lA.load.zones.map((z, i) => ({ from: z.from, to: z.to, time: estOf(z.time + lB.load.zones[i].time, Math.hypot(lA.zoneErr[i], lB.zoneErr[i]), { level: G('zones'), formula: '兩人在這一區的時間相加；± ＝ 兩人的 ± 平方和（假設兩人的誤差獨立）', refs: REFS.load }) })),
+      kitchen: estOf(kA.count + kB.count, Math.hypot(kA.err, kB.err), { level: G('kitchenEntries'), formula: '兩人進入非截擊區的次數相加；± ＝ 兩人的 ± 平方和（假設兩人的誤差獨立：身分互換讓兩人的誤差互相抵消、共同的追蹤偏差讓它們同向；合成測試裡合計的涵蓋率夠）', note: `只描述腳點的位置，不判斷是否截擊或踩線。${lowNote}` }),
+      dist: estOf(lA.load.distance + lB.load.distance, Math.hypot(lA.distErr, lB.distErr), { level: G('dist'), formula: '兩人的移動距離相加；± ＝ 兩人的 ± 平方和（各含比例尺、雜訊與模型誤差；假設兩人的誤差獨立）', note: `含回合之間的走動。${lowNote}`, refs: REFS.load }),
     };
   }
   const partners = {};

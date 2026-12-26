@@ -46,7 +46,11 @@ const METRIC_MUTANTS = [
   ['遠端用近端的模型', "const side = far > 0.5 ? 'far' : 'near';", "const side = 'near';"],
   ['遠端不標信心低', 'if (far > 0.5) why.push', 'if (far > 2) why.push'],
   ['速度區間的 ± 沒有模型誤差', 'return Math.hypot(sc, (zm[i] ?? 0) * load.time);', 'return sc;'],
-  ['身分互換風險被忽略', 'const split = risk === 0;', 'const split = true;'],
+  ['身分沒驗證也分開顯示', 'const split = IDENTITY_VALIDATED && risk === 0;', 'const split = risk === 0;'],
+  ['兩人合計的次數 ± 是 0', 'estOf(kA.count + kB.count, Math.hypot(kA.err, kB.err),', 'estOf(kA.count + kB.count, 0,'],
+  ['兩人合計的距離 ± 取比較小的', 'estOf(lA.load.distance + lB.load.distance, Math.hypot(lA.distErr, lB.distErr),', 'estOf(lA.load.distance + lB.load.distance, Math.min(lA.distErr, lB.distErr),'],
+  ['只藏個人的次數', "for (const k of ['kitchen', 'dwell', 'toNet', 'dist']) if (pp[k].level", "for (const k of ['kitchen']) if (pp[k].level"],
+  ['個人的速度區間沒藏', 'pp.zones = pp.zones.map(', 'pp.zones = pp.zones.filter(() => true).map(z => z) || pp.zones.map('],
   ['有自動補上的邊界仍算量測', 'const humanOnly = tagged && wr.n >= 2 && !wr.auto;', 'const humanOnly = tagged;'],
 ];
 const MERGE_MUTANTS = [
@@ -61,6 +65,10 @@ const MERGE_MUTANTS = [
   ['落點圈不跟著勾選', "end: o.marks ? 'in' : null", "end: 'in'"],
   ['新增的回合帶得分方', "m = addRally(m, { kind: 'point', tStart: ar.tStart, tEnd: ar.tEnd, note: AUTO_NOTE }, at, o.opts);", "m = addRally(m, { kind: 'point', winner: 'Us', tStart: ar.tStart, tEnd: ar.tEnd, note: AUTO_NOTE }, at, o.opts);"],
   ['對到人工回合也新增', 'if (hit >= 0) {', 'if (false) {'],
+  ['不知道時當成人工的', 'const unknown = !merged || !Array.isArray(merged.times);', 'const unknown = false;'],
+  ['新增的回合不看備註', 'const added = r.note === AUTO_NOTE;', 'const added = false;'],
+  ['讀回來掉了身分互換', 'swapRisk: rec.swapRisk ?? null, merged: rec.merged ?? null,', 'swapRisk: null, merged: null,'],
+  ['不檢查併入的邊界資料', "if (rec.merged != null && !(typeof rec.merged === 'object'", "if (false && !(typeof rec.merged === 'object'"],
 ];
 const ANALYZE_MUTANTS = [
   ['遠端的旗標反了', 'far: s.y > 0,', 'far: s.y < 0,'],
@@ -68,6 +76,9 @@ const ANALYZE_MUTANTS = [
   ['跨切鏡頭不接回身分', 'perm = cost([0, 1]) <= cost([1, 0]) ? [0, 1] : [1, 0];', 'perm = [0, 1];'],
   ['身分互換的時刻分錯隊', "out[w.side === 'N' ? near : (near === 'Us' ? 'Opp' : 'Us')]", "out[w.side === 'N' ? (near === 'Us' ? 'Opp' : 'Us') : near]"],
 ];
+
+/** 檢查有不符合的地方，或改壞的程式直接丟錯（也算抓到）。 */
+const fails = (fn) => { try { return fn().length > 0; } catch { return true; } };
 
 /** 改壞一行，寫成暫存檔載入（相對路徑的 import 改成絕對路徑）。 */
 async function loadMutant(file, from, to, dir, k) {
@@ -84,16 +95,16 @@ test('匹克球自動分析：故意改壞每個公式的一行，檢查都會�
   try {
     for (const [k, [name, from, to]] of METRIC_MUTANTS.entries()) {
       const mod = await loadMutant('auto-metrics.js', from, to, dir, k);
-      assert.ok(metricChecks(mod).length > 0, `改壞「${name}」之後沒有任何檢查失敗`);
+      assert.ok(fails(() => metricChecks(mod)), `改壞「${name}」之後沒有任何檢查失敗`);
     }
     for (const [k, [name, from, to]] of MERGE_MUTANTS.entries()) {
       const mod = await loadMutant('auto-merge.js', from, to, dir, k);
-      assert.ok(mergeChecks(mod, Mo).length > 0, `改壞「${name}」之後沒有任何檢查失敗`);
+      assert.ok(fails(() => mergeChecks(mod, Mo)), `改壞「${name}」之後沒有任何檢查失敗`);
     }
     const cam = simCamera('high');
     for (const [k, [name, from, to]] of ANALYZE_MUTANTS.entries()) {
       const mod = await loadMutant('auto-analyze.js', from, to, dir, k);
-      assert.ok(analyzeChecks(mod, cam).length > 0 || identityCheck(mod).length > 0, `改壞「${name}」之後沒有任何檢查失敗`);
+      assert.ok(fails(() => analyzeChecks(mod, cam)) || fails(() => identityCheck(mod)), `改壞「${name}」之後沒有任何檢查失敗`);
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -210,9 +210,9 @@ test('沒有回合時：非截擊區改用整段、到網前與工作／休息�
   assert.ok(am.windows.whole);
   assert.ok(am.notes.some(n => /沒有回合/.test(n)));
   assert.equal(am.perPlayer.Us0.toNet.show, false);
-  assert.match(am.perPlayer.Us0.toNet.reason, /沒有回合/);
+  assert.equal(am.perPlayer.Us0.toNet.value, null, '沒有回合：到網前沒有數字（不是 0）');
   assert.equal(am.workRest.meanRally, null);
-  assert.ok(am.perPlayer.Us0.kitchen.value >= 3);
+  assert.ok(am.perPlayer.Us0.kitchen.value >= 3 && am.teams.Us.kitchen.value >= 6);
 });
 
 test('匹克球的回合參數：底線的發球站位算得到發球（羽球的預設算不到）', () => {

@@ -203,11 +203,14 @@ export function createAutoFlow(ctx, tag, o = {}) {
 
   /** 標記分析頁：這場比賽有併入的自動分析時，加一區「自動分析（位置）」。 */
   function analysisSection(sectionsHost, m, H) {
-    const s = store.list().find(x => x.matchId === m.id);
-    if (!s) return;
-    const r = store.get(s.id);
-    if (!r.ok) return;
-    sectionsHost.append(taggedSection(m, fromRecord(r.record), H, () => openRecord(s.id)));
+    // 同一場比賽可能併過好幾份自動分析（長的影片分段分析）：自動補上的回合邊界取全部的聯集；位置用最新的一份（store.list 新的在前）
+    const recs = store.list().filter(x => x.matchId === m.id).map(x => store.get(x.id)).filter(r => r.ok).map(r => r.record);
+    if (!recs.length) return;
+    const latest = recs[0];
+    const anyUnknown = recs.some(r => !r.merged || !Array.isArray(r.merged.times));
+    const merged = anyUnknown ? null : { matchId: m.id, times: recs.flatMap(r => r.merged.times) };
+    const result = { ...fromRecord(latest), merged };
+    sectionsHost.append(taggedSection(m, result, H, () => openRecord(latest.id), recs.length));
   }
 
   /**

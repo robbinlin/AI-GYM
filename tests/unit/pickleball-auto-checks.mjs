@@ -211,9 +211,21 @@ export function metricChecks(M) {
   const am = M.autoMetrics({ players, rallies: rallies3, span: { t0: 0, t1: 52 }, swapRisk: { Us: [], Opp: [] } });
   near('到網前的中位數不含開始就在網前的回合', am.perPlayer.Us0.toNet.value ?? NaN, 3.035, 0.01);
   const amSw = M.autoMetrics({ players, rallies: rallies3, span: { t0: 0, t1: 52 }, swapRisk: { Us: [7.2], Opp: [] } });
-  eq('有身分互換的風險：個人的次數不顯示', amSw.perPlayer.Us0.kitchen.show, false);
-  eq('有身分互換的風險：只影響那一隊', amSw.perPlayer.Opp0.dist.show, am.perPlayer.Opp0.dist.show);
+  // 身分沒有在真實影片上驗證過：不論有沒有互換的記號，個人的次數、停留、到網前、距離、速度區間一律不顯示
+  for (const res of [am, amSw]) for (const code of ['Us0', 'Us1', 'Opp0', 'Opp1']) {
+    const p = res.perPlayer[code];
+    for (const k of ['kitchen', 'dwell', 'toNet', 'dist']) if (p[k].show !== false || !p[k].swapHidden) bad.push(`${code} 的 ${k} 還分開顯示`);
+    if (!p.zones.every(z => z.time.show === false)) bad.push(`${code} 的速度區間還分開顯示`);
+    if (res.teams[code.slice(0, -1)].split !== false) bad.push(`${code.slice(0, -1)} 被分開了`);
+  }
   eq('兩人合計：進入次數相加', amSw.teams.Us.kitchen.value, am.perPlayer.Us0.kitchen.value + am.perPlayer.Us1.kitchen.value);
+  // 兩人合計的 ±：兩人的 ± 平方和（手算）
+  const kU0 = M.kitchenEntries(players[0].samples, rallies3.map(r => [r.tStart, r.tEnd])), kU1 = M.kitchenEntries(players[1].samples, rallies3.map(r => [r.tStart, r.tEnd]));
+  near('兩人合計：進入次數的 ±', amSw.teams.Us.kitchen.err, Math.hypot(kU0.err, kU1.err), 1e-9);
+  const lU0 = M.playerLoad(players[0].samples, { calSig: 0 }), lU1 = M.playerLoad(players[1].samples, { calSig: 0 });
+  near('兩人合計：移動距離', amSw.teams.Us.dist.value, lU0.load.distance + lU1.load.distance, 1e-9);
+  near('兩人合計：移動距離的 ±', amSw.teams.Us.dist.err, Math.hypot(lU0.distErr, lU1.distErr), 1e-9);
+  near('兩人合計：速度區間的 ±', amSw.teams.Us.zones[0].time.err, Math.hypot(lU0.zoneErr[0], lU1.zoneErr[0]), 1e-9);
   eq('舊紀錄沒有 swapRisk：當成有風險', M.autoMetrics({ players, rallies: rallies3, span: { t0: 0, t1: 52 } }).teams.Us.split, false);
   // 人工標的回合時間是量測，有自動補上的邊界就是估計
   const amH = M.autoMetrics({ players, rallies: rallies3.map(r => ({ ...r, sdStart: 0, sdEnd: 0 })), span: { t0: 0, t1: 52 }, swapRisk: { Us: [], Opp: [] } }, { tagged: true });
@@ -237,15 +249,30 @@ export function mergeChecks(X, Mo) {
   if (out.added !== 1 || out.filled !== 2 || out.kept !== 1) bad.push(`併入的計數 ${out.added}/${out.filled}/${out.kept}，應該是 1/2/1`);
   const r4 = out.match.rallies.find(r => r.shots.length === 3 && r.shots[0].t === 60.2);
   if (!r4 || r4.tStart !== 60.2 || r4.tEnd !== 62.4) bad.push(`補上的時間把人工記的拍切在外面：${r4?.tStart}–${r4?.tEnd}，應該是 60.2–62.4`);
+  const tk = (out.times || []).map(x => `${x.kind}${x.t}`).sort().join(' ');
+  if (tk !== 'end36 end55 end62.4 start50 start60.2') bad.push(`記下來的自動邊界 ${tk}`);
   const tr = X.taggedRallies(out.match, { times: out.times });
   const sds = tr.map(r => `${r.sdStart}/${r.sdEnd}`).join(' ');
   if (sds !== '0/0 0/0.5 0.5/0.5 0.5/0.5') bad.push(`回合邊界的不確定度 ${sds}，應該是 0/0 0/0.5 0.5/0.5 0.5/0.5`);
+  const sdsU = X.taggedRallies(out.match, null).map(r => `${r.sdStart}/${r.sdEnd}`).join(' ');
+  if (sdsU !== '0.5/0.5 0.5/0.5 0.5/0.5 0.5/0.5') bad.push(`不知道哪些是自動的（沒有 merged）時應該全部當成自動的：${sdsU}`);
+  const sdsN = X.taggedRallies(out.match, { times: [] }).map(r => `${r.sdStart}/${r.sdEnd}`).join(' ');
+  if (sdsN !== '0/0 0/0 0.5/0.5 0/0') bad.push(`merged.times 漏記時，備註還是自動的新回合仍然是自動的：${sdsN}`);
   if (out.match.rallies[1]?.tEnd !== 36) bad.push('缺的結束時間沒補上');
   if (out.match.rallies[2]?.winner !== null || out.match.rallies[2]?.note !== X.AUTO_NOTE) bad.push('新增的回合不該有得分方、要有備註');
   const players = ['Us0', 'Us1', 'Opp0', 'Opp1'].map((code, k) => ({ code, team: code.startsWith('Us') ? 'Us' : 'Opp', samples: trackOf(() => 4, { t1: 60, x: k % 2 ? 1 : -1, team: code.startsWith('Us') ? 'Us' : 'Opp' }) }));
   const rp = X.buildReplay({ players, span: { t0: 0, t1: 60 } }, m);
   if (rp.shots.length !== 0) bad.push(`沒有人工填的落點卻畫了 ${rp.shots.length} 條弧線`);
   for (let t = 0; t <= 60; t += 3) if (X.sampleAt(rp, t).ball !== null) { bad.push('重播畫了球'); break; }
+  // 紀錄存起來再讀回來：身分互換與併入的邊界都要留著；壞掉的 merged 被拒絕
+  const rec = X.toRecord({ players: players.map(p => ({ ...p, calSig: 0 })), rallies: [{ tStart: 1, tEnd: 5 }], span: { t0: 0, t1: 60 }, fps: 12.5, nearTeam: 'Us', swapRisk: { Us: [3.2], Opp: [] } },
+    { id: 'abcd1234', merged: { matchId: 'pb-x', times: [{ kind: 'start', t: 1 }] } });
+  const back = X.fromRecord(rec);
+  if (JSON.stringify(back.swapRisk) !== JSON.stringify({ Us: [3.2], Opp: [] })) bad.push(`讀回來的身分互換不對：${JSON.stringify(back.swapRisk)}`);
+  if (JSON.stringify(back.merged) !== JSON.stringify({ matchId: 'pb-x', times: [{ kind: 'start', t: 1 }] })) bad.push(`讀回來的併入邊界不對：${JSON.stringify(back.merged)}`);
+  if (!X.validateRecord(rec).ok) bad.push(`正常的紀錄被拒絕：${X.validateRecord(rec).errors}`);
+  for (const broken of [{ matchId: 'pb-x', times: 'x' }, { matchId: 'pb-x', times: [{ kind: 'mid', t: 1 }] }, { times: [] }]) if (X.validateRecord({ ...rec, merged: broken }).ok) bad.push(`壞掉的 merged 沒有被拒絕：${JSON.stringify(broken)}`);
+  if (X.validateRecord({ ...rec, swapRisk: { Us: 'x' } }).ok) bad.push('壞掉的 swapRisk 沒有被拒絕');
   const m2 = Mo.updateShot(m, 1, 0, { endZone: 5 });   // 人工直接填的落點
   const rp2 = X.buildReplay({ players, span: { t0: 0, t1: 60 } }, m2);
   if (rp2.shots.length !== 1 || rp2.shots[0].end !== null) bad.push(`人工落點：弧線 ${rp2.shots.length} 條、落點圈預設 ${rp2.shots[0]?.end}（應該 1 條、不畫圈）`);

@@ -57,6 +57,9 @@ export function validateRecord(rec) {
   if (!Array.isArray(rec.rallies) || !rec.rallies.every(r => fin(r?.tStart) && fin(r?.tEnd) && r.tEnd > r.tStart)) errors.push('回合資料不正確');
   if (!rec.span || !fin(rec.span.t0) || !fin(rec.span.t1)) errors.push('時間範圍不正確');
   if (!['Us', 'Opp'].includes(rec.nearTeam)) errors.push('近端的隊不正確');
+  if (rec.merged != null && !(typeof rec.merged === 'object' && typeof rec.merged.matchId === 'string' && Array.isArray(rec.merged.times)
+    && rec.merged.times.every(x => x && (x.kind === 'start' || x.kind === 'end') && fin(x.t)))) errors.push('併入的回合邊界資料不正確');
+  if (rec.swapRisk != null && !(typeof rec.swapRisk === 'object' && ['Us', 'Opp'].every(t => Array.isArray(rec.swapRisk[t]) && rec.swapRisk[t].every(fin)))) errors.push('身分互換的資料不正確');
   return errors.length ? { ok: false, errors } : { ok: true, errors: [], record: rec };
 }
 
@@ -111,17 +114,22 @@ export function mergeAutoIntoMatch(match, rallies, o = {}) {
 
 /**
  * 標記紀錄的回合時間，每個邊界帶不確定度：人工標的 0；併入時由自動切分補上的（merged.times 裡有同一個值、使用者之後沒改過）
- * BOUNDARY_SD（0.5 秒）。沒有 tStart 的回合用第一拍（人工）當開始。回傳 [{ tStart, tEnd, sdStart, sdEnd, auto }]。
+ * BOUNDARY_SD（0.5 秒）；備註還是 AUTO_NOTE 的回合兩端都是自動的；merged 沒有（舊紀錄）時全部當成自動的。
+ * 沒有 tStart 的回合用第一拍（人工）當開始。回傳 [{ tStart, tEnd, sdStart, sdEnd, auto }]。
  */
 export function taggedRallies(match, merged, sd = 0.5) {
-  const auto = merged?.times || [];
-  const isAuto = (kind, t) => fin(t) && auto.some(a => a.kind === kind && Math.abs(a.t - t) < 0.006);
+  // 不知道哪些邊界是自動補上的（舊紀錄沒有 merged）：保守地全部當成自動的
+  const unknown = !merged || !Array.isArray(merged.times);
+  const auto = unknown ? [] : merged.times;
+  const isAuto = (kind, t) => fin(t) && (unknown || auto.some(a => a.kind === kind && Math.abs(a.t - t) < 0.006));
   const out = [];
   for (const r of match.rallies) {
     if (r.kind === 'let') continue;
     const sp = rallySpan(r);
     if (!sp || !(sp.b > sp.a)) continue;
-    const aS = fin(r.tStart) && isAuto('start', r.tStart), aE = fin(r.tEnd) && isAuto('end', r.tEnd);
+    // 併入時新增的回合（備註還是 AUTO_NOTE）：兩個邊界都當成自動的，就算 merged.times 漏記
+    const added = r.note === AUTO_NOTE;
+    const aS = fin(r.tStart) && (added || isAuto('start', r.tStart)), aE = fin(r.tEnd) && (added || isAuto('end', r.tEnd));
     out.push({ tStart: sp.a, tEnd: sp.b, sdStart: aS ? sd : 0, sdEnd: aE ? sd : 0, auto: aS || aE });
   }
   return out;

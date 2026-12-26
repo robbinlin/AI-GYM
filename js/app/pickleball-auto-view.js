@@ -83,15 +83,16 @@ export function renderResults(host, o) {
   const pcard = (c) => h('div', { 'data-player': c, style: { border: '1px solid var(--line, #345)', borderRadius: '8px', padding: '8px 10px', minWidth: 0 } },
     h('div', { style: { fontWeight: '600' } }, dot(c), pp[c].name), pp[c].lowConf ? h('div', { class: 'fine', style: { color: 'var(--amber, #e0a93b)' } }, `信心低：${pp[c].why.join('；')}`) : null,
     kv('位置不確定度（只含像素雜訊）', posCell(pp[c])),
-    kv('進入非截擊區', cell(pp[c].kitchen, { digits: 0, errDigits: 1, unit: '次', name: `${pp[c].name}進入非截擊區` })),
-    kv('每次停留', cell(pp[c].dwell, { digits: 1, unit: '秒', name: `${pp[c].name}每次停留` })),
-    kv('到網前（中位數）', cell(pp[c].toNet, { digits: 1, unit: '秒', name: `${pp[c].name}到網前` })),
-    kv('移動距離', cell(pp[c].dist, { digits: 0, errDigits: 1, unit: 'm', name: `${pp[c].name}移動距離` })));
+    ...(pp[c].kitchen.swapHidden ? [h('p', { class: 'fine', 'data-totals-only': '1', style: { margin: '4px 0 0' } }, '進入非截擊區、停留、到網前、移動距離：只看兩人合計（上面）。')] : [
+      kv('進入非截擊區', cell(pp[c].kitchen, { digits: 0, errDigits: 1, unit: '次', name: `${pp[c].name}進入非截擊區` })),
+      kv('每次停留', cell(pp[c].dwell, { digits: 1, unit: '秒', name: `${pp[c].name}每次停留` })),
+      kv('到網前（中位數）', cell(pp[c].toNet, { digits: 1, unit: '秒', name: `${pp[c].name}到網前` })),
+      kv('移動距離', cell(pp[c].dist, { digits: 0, errDigits: 1, unit: 'm', name: `${pp[c].name}移動距離` }))]));
   const tm = am.teams;
   const teamCard = (team) => { const t = tm[team]; if (!t) return null; return h('div', { 'data-team-total': team, style: { border: '1px solid var(--line, #345)', borderRadius: '8px', padding: '8px 10px', minWidth: 0 } },
     h('div', { style: { fontWeight: '600' } }, `${team === 'Us' ? '我方' : '對方'}兩人合計`), t.far ? h('div', { class: 'fine', style: { color: 'var(--amber, #e0a93b)' } }, '信心低：在遠端半場（位置誤差大，距離常偏高）') : null,
     kv('進入非截擊區', cell(t.kitchen, { digits: 0, errDigits: 1, unit: '次' })), kv('移動距離', cell(t.dist, { digits: 0, errDigits: 1, unit: 'm' })),
-    h('p', { class: 'fine', style: { margin: '4px 0 0' } }, t.split ? '這一隊兩人沒有靠得很近過，下面也分開列出兩個人。' : `兩人曾經靠得很近${t.risk ? `（${t.risk} 次）` : ''}，追蹤可能把兩人對調，所以個人的次數與距離不分開列，只看合計。`)); };
+    h('p', { class: 'fine', style: { margin: '4px 0 0' } }, `追蹤可能把同隊兩人對調${t.risk ? `（這段影片裡兩人靠得很近 ${t.risk} 次）` : ''}，而且身分還沒有在真實影片上驗證過，所以只看兩人合計。`)); };
   wrap.append(card('兩隊合計',
     h('div', { id: 'pickleball-auto-teams', style: { display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))' } }, teamCard('Us'), teamCard('Opp'))));
   wrap.append(card('四位球員',
@@ -99,8 +100,8 @@ export function renderResults(host, o) {
     h('div', { id: 'pickleball-auto-players', style: { display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))' } }, PLAYER_CODES.map(pcard)),
     h('p', { class: 'fine' }, `進入非截擊區：腳點離網小於 1.83 m 才算進去、大於 2.43 m 才算出來（非截擊區線 2.13 m ± 0.3 m 的遲滯，在線上來回不會重複算）；只在回合裡算。這裡只描述腳點的位置，是不是截擊、腳有沒有踩線，單一鏡頭判斷不了，不做判斷。到網前：回合開始後第一次到非截擊區線前 0.5 m 以內。`),
     h('p', { class: 'fine' }, '遠端半場的球員離鏡頭遠，位置誤差大、移動距離常偏高，標「信心低」。距離的 ± 含合成測試校正的模型誤差（近端約 11 %、遠端約 16 %），真實影片上還沒有驗證。')));
-  wrap.append(card('速度區間（秒，暫定的門檻）',
-    table(['球員', ...pp.Us0.zones.map(z => (z.to === Infinity ? `≥ ${z.from} m/s` : `${z.from}–${z.to} m/s`))], PLAYER_CODES.map(c => [h('span', {}, dot(c), pp[c].name), ...pp[c].zones.map(z => cell(z.time, { digits: 0, errDigits: 1, unit: '秒' }))]), 'pickleball-auto-zones'),
+  wrap.append(card('速度區間（秒，兩人合計，暫定的門檻）',
+    table(['隊（兩人合計）', ...pp.Us0.zones.map(z => (z.to === Infinity ? `≥ ${z.from} m/s` : `${z.from}–${z.to} m/s`))], ['Us', 'Opp'].filter(t => tm[t]).map(t => [`${t === 'Us' ? '我方' : '對方'}${tm[t].far ? '（信心低）' : ''}`, ...tm[t].zones.map(z => cell(z.time, { digits: 0, errDigits: 1, unit: '秒' }))]), 'pickleball-auto-zones'),
     h('p', { class: 'fine' }, `門檻 ${LOAD_ZONES.join('、')} m/s 沿用羽球外部負荷的暫定值（沒有匹克球的共識）；含回合之間的走動。加減速與高速衝刺的次數沒有驗證，不顯示。`)));
 
   // ---------- 搭檔間距 ----------
@@ -138,19 +139,20 @@ export function renderResults(host, o) {
  * 標記分析頁上的「自動分析（位置）」一區：用人工標記的回合時間（工作／休息是量測）、每位球員的非截擊區與到網前、搭檔間距、
  * 到網前兩種版本並列（不一致時提示）。H：標記介面的小元件（section、table…）；onOpen()：打開完整的結果畫面。
  */
-export function taggedSection(m, result, H, onOpen) {
+export function taggedSection(m, result, H, onOpen, nRecords = 1) {
   const { h: hh } = H;
   // 每個回合邊界帶不確定度：人工標的 0；併入時由自動切分補上的 0.5 秒（之後就是估計，不是量測）
   const rallies = taggedRallies(m, result.merged);
   const nAuto = rallies.filter(r => r.auto).length;
   const am = autoMetrics(result, { rallies, tagged: true });
   const kc = kitchenCompare(m, result);
-  const pp = am.perPlayer;
   const team = (t) => (t === 'Us' ? H.teamName('Us') : t === 'Opp' ? H.teamName('Opp') : '沒有');
   const dis = kc.rows.filter(r => r.comparable && !r.agree);
   return H.section('自動分析（位置）',
     hh('p', { class: 'fine', id: 'pickleball-auto-tagged-note' }, `${NOTICE} 回合的時間用這場紀錄裡的時間（${rallies.length} 個有時間的回合${nAuto ? `；其中 ${nAuto} 個的開始或結束是自動切分補上的，所以下面回合時間的數字是估計（± 0.5 秒）；在標記畫面重新記過開始、結束的時間後才算人工標的` : '，都是人工標的'}）。`),
-    H.table(['球員', '進入非截擊區（次）', '到網前（秒，中位數）'], PLAYER_CODES.map(c => [pp[c].name, cell(pp[c].kitchen, { digits: 0, errDigits: 1, unit: '次' }), cell(pp[c].toNet, { digits: 1, unit: '秒' })])),
+    H.table(['隊（兩人合計）', '進入非截擊區（次）', '移動距離（m）'], ['Us', 'Opp'].filter(t => am.teams[t]).map(t => [`${team(t)}${am.teams[t].far ? '（信心低）' : ''}`, cell(am.teams[t].kitchen, { digits: 0, errDigits: 1, unit: '次' }), cell(am.teams[t].dist, { digits: 0, errDigits: 1, unit: 'm' })])),
+    hh('p', { class: 'fine' }, '追蹤可能把同隊兩人對調，身分還沒有在真實影片上驗證過，所以只看兩人合計。'),
+    nRecords > 1 ? hh('p', { class: 'fine', id: 'pickleball-auto-multi' }, `這場比賽併過 ${nRecords} 份自動分析：回合時間全部都算，位置與次數只用最新的一份。`) : null,
     H.table(['隊', '橫向間距', '縱向落差', '一起上網'], ['Us', 'Opp'].map(t => { const p = am.partners[t]; return [team(t), p ? cell(p.lateral, { digits: 1, unit: 'm' }) : '—', p ? cell(p.depth, { digits: 1, unit: 'm' }) : '—', p ? cell(p.together, { digits: 0, unit: '%' }) : '—']; })),
     am.workRest.meanRally ? H.table([am.workRest.humanOnly ? '平均回合時間（人工標記）' : '平均回合時間（含自動切分）', '平均休息', '工作／休息比'], [[cell(am.workRest.meanRally, { digits: 1, unit: '秒' }), cell(am.workRest.meanRest, { digits: 1, unit: '秒' }), cell(am.workRest.ratio, { digits: 2 })]]) : null,
     hh('h4', {}, '到網前：標記的與位置的'),

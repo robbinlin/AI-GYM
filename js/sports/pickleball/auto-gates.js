@@ -4,6 +4,9 @@
 // AUTO_ENTRY：自動分析的入口（C.3 第 3 點）。C.3 第 2 點（自己拍的固定機位雙打影片、60 個時間點的人工位置、回合切分召回與精確 ≥ 85 %、
 //   進入非截擊區次數差 ≤ 15 %）還沒有達成，所以就算整個運動改成 beta，自動分析的入口也不顯示（只開標記）。
 //   端對端測試在瀏覽器裡用 page.route 暫時把它改成 true 才走得到（不改這個檔）。
+//   打開之前另外要做（第二輪審查）：auto-metrics.js 的 DIST_MODEL、KITCHEN_MODEL、ZONE_MODEL 是模擬器校正的常數，要換成在 C.3 的
+//   實拍影片上量到的值（做不到就把距離與速度區間只顯示成「信心低」）；非截擊區次數 ± 的涵蓋率測試（目前 todo）要通過；
+//   身分（甲乙）要在實拍上驗證過才能把 IDENTITY_VALIDATED 改成 true（在那之前只顯示兩人合計）。
 // AUTO_GATES：入口打開之後每一項數字的顯示等級（'measure'｜'estimate'｜'hidden'）；表裡沒有的鍵一律 'hidden'（estimate.js 的 gateOf）。
 export const AUTO_ENTRY = false;
 
