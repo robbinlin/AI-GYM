@@ -1,7 +1,7 @@
 // 羽球紀錄存在這台裝置的 localStorage：一個索引（比賽列表要顯示的摘要）＋每場比賽一個鍵。
 // 為什麼分開存：列表只要讀小小的索引；改一場比賽只重寫那一場，不會每次都重寫全部。
 // 存不了（空間不足、瀏覽器擋掉、無痕模式）時回傳原因，由介面明確告訴使用者並建議匯出 JSON。
-import { validateMatch } from '../sports/badminton/model.js';
+import { validateMatch, cleanTrackLoad } from '../sports/badminton/model.js';
 import { gameScores } from '../sports/badminton/rules.js';
 
 const P = 'motionlab.badminton.';
@@ -42,8 +42,10 @@ export function listMatches() {
 }
 
 /** 存一場。回傳 { ok, reason? }。 */
-export function saveMatch(match) {
+export function saveMatch(match0) {
   const s = ls(); if (!s) return { ok: false, reason: 'blocked' };
+  // 外部負荷的校正資訊（選填）不合格時不存（讀檔時也會略過），免得存進去之後整場打不開
+  const match = cleanTrackLoad(match0);
   try {
     s.setItem(MATCH(match.id), JSON.stringify(match));
     const idx = listMatches().filter(x => x.id !== match.id);

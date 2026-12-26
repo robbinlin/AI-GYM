@@ -11,6 +11,11 @@ import { scoreTimeline, currentState, gameScores, timelineIssues, scoringOf, set
 import { addRally, updateRally, deleteRally, insertRally, addShot, updateShot, deleteShot, matchFinished, setGameFirst } from '../sports/table-tennis/model.js';
 import { deriveMatch, deriveShots, suggestOutcome, hitterAt, handOf } from '../sports/table-tennis/derive.js';
 import { endZoneLabel, placementOf } from '../sports/table-tennis/zones.js';
+import { overlayData } from '../sports/table-tennis/overlay-data.js';
+import { createPlaybackOverlay } from './shared/match-overlay.js';
+
+/** 標註與總結卡的顏色（css/app.css 的 --cyan、--coral；畫在 canvas 上要寫實際的值）。 */
+export const TT_COLORS = { Us: '#5FE3F0', Opp: '#FF7A59' };
 
 /** append 的安全版：略過 null／false（DOM 的 append 會把 null 變成文字「null」）。 */
 const put = (el, ...kids) => { el.append(...kids.flat(Infinity).filter(x => x != null && x !== false)); return el; };
@@ -56,12 +61,31 @@ export function createTagView(o) {
       if (st.url === url && fs) { st.fps = fs; st.frameDur = 1 / fs; frameLabels(); }
     } catch { /* 量不到就維持 1/30 秒 */ } finally { if (v) { v.removeAttribute('src'); try { v.load(); } catch { /* 沒關係 */ } } }
   }
-  put(videoWrap, h('div', { class: 'table-tennis-stage' }, video),
+  // 看影片時的即時標註與面板（運科規格 A.6；平台的 match-overlay）：回合數、比分、每一拍的技術、得分方；面板是每位球員的擊球數與技術分布
+  const stageEl = h('div', { class: 'table-tennis-stage' }, video);
+  const ovToggle = h('input', { type: 'checkbox', id: 'table-tennis-ov', checked: true });
+  const liveHost = h('div', { id: 'table-tennis-live-host' });
+  const liveBox = h('details', { class: 'table-tennis-live', id: 'table-tennis-live', open: true }, h('summary', { text: '播放中的統計' }), liveHost);
+  put(videoWrap, stageEl,
     h('div', { class: 'table-tennis-seekwrap' }, seek, marks),
     h('div', { class: 'table-tennis-transport' }, btnPlay,
       h('button', { type: 'button', class: 'btn small', onclick: () => stepTime(-3) }, '−3 秒'),
       btnPrev, btnNext,
-      rateSel, clock));
+      rateSel, clock),
+    h('label', { class: 'check table-tennis-ovtoggle' }, ovToggle, ' 顯示標註（回合、比分、技術、得分方）'),
+    liveBox);
+  let ovCache = null;
+  // 畫面藏起來（切到分析頁）或還沒排版時不畫：共用的 match-overlay 在寬度只有幾個像素時圓角半徑會變負數而丟例外
+  // （docs/volleyball/PLATFORM_REQUESTS.md 第 4 項）
+  const ovData = () => {
+    if (!st.url || !st.match || stageEl.clientWidth < 80) return null;
+    if (ovCache?.m === st.match) return ovCache.d;
+    const d = overlayData(st.match, { colors: TT_COLORS });
+    const has = d.shots.length > 0 || d.rallies.some(r => r.tStart != null);
+    ovCache = { m: st.match, d: has ? d : null };
+    return ovCache.d;
+  };
+  const playback = createPlaybackOverlay({ stage: stageEl, video, getData: ovData, toggle: ovToggle, panelHost: liveHost, details: liveBox });
   const controls = h('div', { class: 'table-tennis-controls card' });
   const shotPanel = h('div', { class: 'table-tennis-shotpanel card', hidden: true });
   const endPanel = h('div', { class: 'table-tennis-endpanel card', hidden: true });
@@ -218,6 +242,7 @@ export function createTagView(o) {
   function render() {
     const m = st.match;
     if (!m) return;
+    try { playback.draw(); } catch (e) { console.warn(e); }   // 標註畫不出來不能擋住標記畫面
     const disc = m.meta.discipline;
     const sc = scoringOf(m);
     const cs = currentState(m);
@@ -479,5 +504,6 @@ export function createTagView(o) {
     close() { video.pause(); },
     release() { video.pause(); video.removeAttribute('src'); try { video.load(); } catch { /* 沒關係 */ } st.url = null; videoWrap.hidden = true; el.querySelector('#table-tennis-taggrid')?.classList.add('table-tennis-novideo'); },
     undo, redo, render, setGameFirst: (no, fs) => commit(setGameFirst(st.match, no, fs)),
+    get playback() { return playback; },
   };
 }

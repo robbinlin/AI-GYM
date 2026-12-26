@@ -7,6 +7,12 @@ import { ralliesCsv, shotsCsv, matchJson, summaryText } from '../sports/table-te
 import { gameScores, scoringOf } from '../sports/table-tennis/rules.js';
 import { PHASES, TEAMS, TEAM_NAME, playersOf, isDoubles, STROKE_HAND_NAME, SHOT_BINS } from '../sports/table-tennis/vocab.js';
 import { renderTable } from './table-tennis-table.js';
+import { tableTennisLoad, NO_DISTANCE_NOTE, PRESS_SD } from '../sports/table-tennis/load.js';
+import { summarySpec } from '../sports/table-tennis/overlay-data.js';
+import { estEl } from './shared/estimate-view.js';
+import { renderCard, cardBlob } from './shared/summary-card.js';
+import { saveBlob } from './shared/share.js';
+import { TT_COLORS } from './table-tennis-tag.js';
 
 /** append 的安全版：略過 null／false（DOM 的 append 會把 null 變成文字「null」）。 */
 const put = (el, ...kids) => { el.append(...kids.flat(Infinity).filter(x => x != null && x !== false)); return el; };
@@ -55,6 +61,42 @@ export function createAnalysisView(o) {
         h('button', { type: 'button', class: 'btn small', 'data-x': 'shots', onclick: () => save(`${base}_shots.csv`, shotsCsv(st.match), 'text/csv') }, '逐拍明細表（CSV）'),
         h('button', { type: 'button', class: 'btn small', 'data-x': 'summary', onclick: () => { out.hidden = false; out.textContent = summaryText(st.match); } }, '文字摘要')),
       h('p', { class: 'fine', text: 'CSV 是 UTF-8（開頭加 BOM，Excel 打得開中文）；第一列是欄位代碼。' }), out);
+  }
+  // ---------- 時間結構（運科規格 B.6）：估計 ±；沒有移動距離（寫明原因） ----------
+  function loadPanel() {
+    const L = tableTennisLoad(st.match);
+    st.load = L;
+    const el = (e, unit, d) => estEl(e, { unit, digits: d }) || h('span', { text: '—' });
+    const tile = (k, label, e, unit, d) => h('div', { class: 'tile', 'data-k': k }, h('div', { class: 'k', text: label }), h('div', { class: e?.show ? 'v' : 'n' }, el(e, unit, d)));
+    const f1 = (v) => (Number.isFinite(v) ? v.toFixed(1) : '—');
+    return h('div', { class: 'card table-tennis-sec table-tennis-load', id: 'table-tennis-load' }, h('h3', { text: '時間結構（運科估計）' }),
+      h('p', { class: 'notice table-tennis-nodist', id: 'table-tennis-nodist', text: NO_DISTANCE_NOTE }),
+      h('div', { class: 'tiles', id: 'table-tennis-load-tiles' },
+        tile('rally', '平均回合時長', L.rallyDur, '秒', 1), tile('rest', '平均回合間休息', L.restDur, '秒', 1), tile('ratio', '工作：休息（比值）', L.ratio, '', 2),
+        tile('eff', '有效比賽時間比例', L.effectiveShare, '', 2), tile('dens', '回合密度', L.density, '回合／分', 1), tile('gap', '發球前準備時間', L.serveGap, '秒', 1),
+        tile('spr', '平均拍數', L.shotsPerRally, '拍', 1), tile('rate', '擊球頻率（回合內）', L.shotRate, '拍／秒', 2)),
+      h('p', { class: 'fine', id: 'table-tennis-load-note', text: L.hasTimes ? `${L.n} 個回合有開始與結束時間${L.untimed ? `，${L.untimed} 個沒有（不當成 0 秒、前後的休息也不算）` : ''}；判罰一分不算。時間是看影片按鍵記的，每個時刻 ± ${PRESS_SD} 秒，「估計」旁的 ± 由此傳遞而來；每一局分開算，局間休息不算。` : '這場比賽的回合沒有時間（不是用影片模式記的），所以時間結構不顯示；平均拍數照樣是量測。' }),
+      table(['發球', '回合數', '有時間的', '時間合計（秒）', '平均（秒）'], [['我方發球輪', String(L.phase.Us.n), String(L.phase.Us.timed), f1(L.phase.Us.total), f1(L.phase.Us.mean)], ['我方接發輪', String(L.phase.Opp.n), String(L.phase.Opp.timed), f1(L.phase.Opp.total), f1(L.phase.Opp.mean)]], 'table-tennis-load-phase'),
+      table(['拍數', '回合數', '有時間的', '時間合計（秒）', '平均（秒）'], L.bins.map(b => [b.id, String(b.n), String(b.timed), f1(b.total), f1(b.mean)]), 'table-tennis-load-bins'));
+  }
+  function cardPanel() {
+    const msg = h('p', { class: 'fine', role: 'status', id: 'table-tennis-card-msg', hidden: true });
+    const out = h('div', { id: 'table-tennis-card-out' });
+    const make = async () => {
+      msg.hidden = true; out.textContent = '';
+      const canvas = renderCard(summarySpec(st.match, { colors: TT_COLORS, load: st.load || tableTennisLoad(st.match) }));
+      const blob = await cardBlob(canvas);
+      if (st.cardUrl) URL.revokeObjectURL(st.cardUrl);
+      st.cardUrl = URL.createObjectURL(blob);
+      const filename = `${(st.match.meta.title || 'table-tennis').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) || 'table-tennis'}_summary.png`;
+      st.card = { filename, width: canvas.width, height: canvas.height, size: blob.size };
+      put(out, h('img', { src: st.cardUrl, alt: '總結卡預覽', class: 'table-tennis-card-img', id: 'table-tennis-card-img', width: String(canvas.width), height: String(canvas.height) }),
+        h('div', { class: 'table-tennis-ctlrow' }, h('button', { type: 'button', class: 'btn small', id: 'table-tennis-card-download', onclick: async () => { const r = await saveBlob(o.ctx.getDownloads, filename, blob); msg.textContent = r === 'saved' ? `已存成 ${filename}` : r === 'declined' ? '沒有存檔。' : `已下載 ${filename}（1080×1350）`; msg.hidden = false; } }, '下載 PNG')));
+    };
+    return h('div', { class: 'card table-tennis-sec', id: 'table-tennis-card' }, h('h3', { text: '總結卡' }),
+      h('p', { class: 'fine', text: '一張 1080×1350 的圖：各局比分、回合數、最長回合、每位球員的擊球與技術分布，以及如實的說明（數字來自人工標記；沒有移動距離）。' }),
+      h('div', { class: 'table-tennis-ctlrow' }, h('button', { type: 'button', class: 'btn small', id: 'table-tennis-card-make', onclick: () => make().catch((e) => { console.error(e); msg.textContent = '總結卡產生失敗。'; msg.hidden = false; }) }, '產生總結卡')),
+      msg, out);
   }
   function filters() {
     const m = st.match;
@@ -126,6 +168,7 @@ export function createAnalysisView(o) {
       h('p', { text: `最長連得 ${s.streaks.win} 分、最長連失 ${s.streaks.loss} 分（每局分開算；沒有暫停資料）。` })));
     if (s.doubles) put(el, sec('雙打', table(['誰發給誰', '我方勝率'], Object.entries(s.doubles.combos).map(([k, r]) => [k.split('→').map(nameOf).join(' → '), R(r, k)])),
       table(['球員', '得分的那一拍', '失誤'], Object.entries(s.doubles.players).map(([c, v]) => [nameOf(c), String(v.wins), String(v.errors)]))));
+    put(el, loadPanel(), cardPanel());
     put(el, picked, exportPanel());
     renderPicked();
     void isDoubles;

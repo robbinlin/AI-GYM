@@ -59,7 +59,7 @@ export function drawComposite(g, video, t, o) {
     g.fillText([...title].length > 30 ? [...title].slice(0, 30).join('') + '…' : title, 44, 60);
     drawHeader(g, o.match, st, L.header, 40);
     const r = drawOverlay(g, o.match, t, view, { header: false, scale: 30 });
-    drawPanel(g, o.match, st, L.panel, 36);
+    drawPanel(g, o.match, st, L.panel, 36, t);
     g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.font = `500 24px ${FONT_BODY}`; g.fillStyle = '#8FA6B3';
     g.fillText(o.note || '標註依這場比賽的紀錄畫上；數據只算播放到目前為止的擊球。', 44, L.H - 52);
     g.textAlign = 'right'; g.fillText(clock(t), L.W - 44, L.H - 52);

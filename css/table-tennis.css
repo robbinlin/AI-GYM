@@ -140,3 +140,11 @@
 #view-table-tennis-stroke select { min-height: 44px; }
 #view-table-tennis-stroke .linkish { min-height: 44px; }
 #view-table-tennis-review .table-tennis-rally-acts .field.inline { gap: 4px; }
+
+/* 運科規格 A.6、B.6：看影片時的標註開關與即時面板、時間結構、總結卡 */
+.table-tennis-ovtoggle { margin-top: 6px; min-height: 44px; display: flex; align-items: center; gap: 6px; }
+.table-tennis-live { margin-top: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; min-width: 0; }
+.table-tennis-live summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; font-weight: 600; }
+.table-tennis-nodist { margin: 0 0 10px; }
+.table-tennis-load .tiles { margin-bottom: 8px; }
+.table-tennis-card-img { display: block; width: 100%; max-width: 420px; height: auto; border-radius: 12px; margin-top: 8px; }

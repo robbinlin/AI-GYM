@@ -279,6 +279,24 @@ async function run(W, H, vids) {
   await page.waitForSelector('#view-table-tennis-tag:not([hidden])');
   const acc = await R(() => { const m = window.__motionlab.state.tableTennis.match; return { mode: m.meta.mode, n: m.rallies.length, auto: m.rallies.filter(r => r.auto).length, tag: document.querySelectorAll('#table-tennis-rallies .table-tennis-autotag').length }; });
   check(`${tag} B 接受 → 標記畫面（只記回合、自動欄位有標記）`, acc.mode === 'rally' && acc.n === a0 && acc.auto === a0 && acc.tag === a0, JSON.stringify(acc));
+  // 運科規格 A.6：看影片時的標註與面板（有影片、有回合時間）
+  await page.waitForFunction(() => document.querySelector('#table-tennis-video').readyState >= 1, null, { timeout: 20000 });
+  const r0 = await R(() => window.__motionlab.state.tableTennis.match.rallies.find(r => Number.isFinite(r.tStart)));
+  await R(async (t) => { const v = document.querySelector('#table-tennis-video'); v.pause(); await new Promise(res => { v.addEventListener('seeked', res, { once: true }); v.currentTime = t; }); }, r0.tStart + 0.2);
+  await page.waitForTimeout(200);
+  const ttov = await R(() => { const p = window.__motionlab.state.tableTennis.tag; const l = window.__motionlab.state.tableTennis.tagView?.playback?.last; return { canvas: !!document.querySelector('#view-table-tennis-tag .table-tennis-stage canvas.matchov-canvas'), toggle: !!document.querySelector('#table-tennis-ov'), live: document.querySelectorAll('#table-tennis-live-host tbody tr').length, drawn: l?.drawn, rally: l?.header?.left?.[0] || '', p: !!p }; });
+  check(`${tag} A.6 看影片時：影片上有標註層、播到回合裡標頭寫第幾回合、下方有每位球員的面板`, ttov.canvas && ttov.toggle && ttov.drawn && /第 1 回合/.test(ttov.rally) && ttov.live >= 2, JSON.stringify(ttov));
+  await page.click('#table-tennis-to-analysis');
+  await page.waitForSelector('#view-table-tennis-analysis:not([hidden])');
+  const ttl = await R(() => { const s = document.querySelector('#table-tennis-load'); return s ? { nodist: /沒有移動距離/.test(document.querySelector('#table-tennis-nodist')?.textContent || ''), tiles: s.querySelectorAll('.tile').length, est: s.querySelectorAll('.est-estimate .est-tag').length, nan: /NaN|Infinity|undefined/.test(s.textContent) } : null; });
+  check(`${tag} B.6 分析頁：有時間結構（估計 ±）與「為什麼沒有移動距離」的說明、沒有 NaN`, ttl && ttl.nodist && ttl.tiles === 8 && ttl.est >= 4 && !ttl.nan, JSON.stringify(ttl));
+  await page.click('#table-tennis-card-make');
+  await page.waitForSelector('#table-tennis-card-img', { timeout: 20000 });
+  const ttc = await R(() => window.__motionlab.state.tableTennis.analysis.card);
+  check(`${tag} A.6 總結卡：1080×1350`, ttc && ttc.width === 1080 && ttc.height === 1350 && ttc.size > 20000, JSON.stringify(ttc));
+  check(`${tag} 分析頁（時間結構、總結卡）沒有溢出`, (await overflow()) <= 0, String(await overflow()));
+  const back = await R(() => { document.querySelector('#table-tennis-back-tag').click(); return { tag: !document.querySelector('#view-table-tennis-tag').hidden }; });
+  check(`${tag} 分析頁按「回到標記」回到標記畫面`, back.tag, JSON.stringify(back));
   // 沒有聲軌、鄰桌
   await autoRun(vids.silent.file);
   check(`${tag} B 沒有聲軌：拒絕訊息`, /沒有可用的聲音/.test(await page.textContent('#table-tennis-auto-refuse')));

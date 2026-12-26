@@ -4,7 +4,8 @@
 import { summaryCardData, fileBase } from '../sports/badminton/share.js';
 import { SHOT_GROUPS } from '../sports/badminton/stats.js';
 import { TEAM_COLOR, PLAYER_COLOR, h } from './badminton-dom.js';
-import { FONT_BODY, FONT_NUM, drawMixBars, mixRows } from './badminton-share.js';
+import { FONT_BODY, FONT_NUM, drawMixBars, mixRows, shortEst } from './badminton-share.js';
+import { badmintonLoad } from '../sports/badminton/load.js';
 
 export const CARD_W = 1080, CARD_H = 1350;
 const BG = '#081017', PANEL = '#0E1A24', PANEL2 = '#132331', LINE = '#1D3243', INK = '#DCE8EE', MUTED = '#8FA6B3', CYAN = '#5FE3F0', WARN = '#FFC857';
@@ -30,6 +31,8 @@ function wrapText(g, text, maxW, maxLines) {
 /** 畫總結卡，回傳 canvas（1080×1350）。 */
 export function renderSummaryCard(match, opts = {}) {
   const d = summaryCardData(match);
+  // 外部負荷（規格 A.4、B.5）：自動分析而且有校正資訊的比賽才有；移動只算近端時段，工作：休息是整場
+  const L = match.track?.load ? badmintonLoad(match) : null;
   const c = opts.canvas || document.createElement('canvas');
   c.width = CARD_W; c.height = CARD_H;
   const g = c.getContext('2d');
@@ -87,7 +90,8 @@ export function renderSummaryCard(match, opts = {}) {
   y += boxH + (compact ? 20 : 28);
   // 三個數字
   const tiles = [['回合數', String(d.rallies), '回合'], ['最長回合', d.longest ? String(d.longest.shots) : '—', d.longest ? `拍（${d.longest.id}）` : ''], ['總擊球', String(d.teams.Us.shots + d.teams.Opp.shots), '拍']];
-  const tw = (W - 32) / 3, th = compact ? 108 : 124;
+  if (L) { const r = L.workRest.ratio; tiles.push(['工作：休息', r.show ? r.value.toFixed(2) : '—', r.show ? (r.level === 'estimate' ? `±${r.err.toFixed(2)} 估計` : '') : '']); }
+  const tw = (W - 16 * (tiles.length - 1)) / tiles.length, th = compact ? 108 : 124;
   tiles.forEach(([k, v, u], i) => {
     const tx = X + i * (tw + 16);
     g.fillStyle = PANEL; rr(g, tx, y, tw, th, 18); g.fill();
@@ -99,10 +103,10 @@ export function renderSummaryCard(match, opts = {}) {
   y += th + (compact ? 44 : 52);
   // 每位球員：擊球與球種群組
   g.textAlign = 'left'; g.font = `600 26px ${FONT_BODY}`; g.fillStyle = INK; g.fillText('每位球員的擊球', X, y); y += 18;
-  const nameW = 196, cw = (W - nameW - 8) / (COLS.length + 1);
+  const nameW = 196, cw = (W - nameW - 8) / (COLS.length + 1 + (L ? 1 : 0));
   const headY = y + 32;
   g.font = `500 21px ${FONT_BODY}`; g.fillStyle = MUTED; g.textAlign = 'center';
-  ['擊球', ...COLS.map(c2 => c2.name)].forEach((t, i) => g.fillText(t, X + nameW + cw * (i + 0.5), headY));
+  ['擊球', ...COLS.map(c2 => c2.name), ...(L ? ['移動 m'] : [])].forEach((t, i) => g.fillText(t, X + nameW + cw * (i + 0.5), headY));
   y = headY + 16;
   const rowH = d.players.length > 2 ? (compact ? 52 : 56) : 66;
   for (const p of d.players) {
@@ -117,12 +121,13 @@ export function renderSummaryCard(match, opts = {}) {
       g.font = `${i === 0 ? 700 : 600} ${i === 0 ? 30 : 27}px ${FONT_NUM}`; g.fillStyle = n ? INK : '#4C6476';
       g.fillText(String(n), X + nameW + cw * (i + 0.5), my + 1);
     });
+    if (L) { const v = shortEst(L.players.find(q => q.code === p.code)?.dist); g.font = `600 22px ${FONT_NUM}`; g.fillStyle = v === '—' ? '#4C6476' : INK; g.fillText(v, X + nameW + cw * (COLS.length + 1.5), my + 1); }
     g.textBaseline = 'alphabetic';
     y += rowH;
   }
   y += 24;
   // 兩隊球種分布
-  const footH = d.startScore || d.edited ? 124 : 92;
+  const footH = (d.startScore || d.edited ? 124 : 92) + (L ? 32 : 0);
   const mixH = CARD_H - footH - y - 12;
   g.fillStyle = PANEL; rr(g, X, y, W, mixH, 20); g.fill();
   drawMixBars(g, match, mixRows({ teams: d.teams }), { x: X + 28, y: y + 36, w: W - 56, h: mixH - 48 }, 30);
@@ -134,6 +139,7 @@ export function renderSummaryCard(match, opts = {}) {
   else if (d.startScore) notes.push([`影片從第 ${d.startScore.game} 局 ${d.startScore.us}:${d.startScore.opp} 開始（局數 ${d.startScore.gamesUs}:${d.startScore.gamesOpp}），之前的回合不在統計裡。`, MUTED]);
   notes.push(['統計來自這場比賽的標記紀錄；擊球數包含沒有填球種的拍子。', MUTED]);
   notes.push(d.hasAuto ? ['自動分析的球種是建議值，可能有誤；擊球時刻與擊球者也是程式判斷的。', WARN] : ['球種與擊球者是人工標記的。', MUTED]);
+  if (L) notes.push(['「移動」與「工作：休息」是估計值（±1 個標準差）；移動只算在近端半場的時段。', WARN]);
   notes.forEach(([tx, col], i) => { g.fillStyle = col; g.fillText(tx, X, CARD_H - footH + 30 + i * 32); });
   return c;
 }
