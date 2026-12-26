@@ -23,7 +23,9 @@ const INK = '#DCE8EE', MUTED = '#8FA6B3', PANEL = 'rgba(8,16,23,0.78)', WARN = '
 
 const short = (s, n) => ([...String(s ?? '')].length > n ? [...String(s)].slice(0, n).join('') + '…' : String(s ?? ''));
 export function roundRect(g, x, y, w, hh, r) {
-  const rr = Math.min(r, w / 2, hh / 2);
+  // 畫面很窄或還沒顯示時，寬高可能是 0 或負的：圓角半徑不能是負數（arcTo 會丟錯）
+  w = Math.max(0, w); hh = Math.max(0, hh);
+  const rr = Math.max(0, Math.min(r, w / 2, hh / 2));
   g.beginPath(); g.moveTo(x + rr, y); g.arcTo(x + w, y, x + w, y + hh, rr); g.arcTo(x + w, y + hh, x, y + hh, rr); g.arcTo(x, y + hh, x, y, rr); g.arcTo(x, y, x + w, y, rr); g.closePath();
 }
 const teamOf = (data, id) => (data.teams || []).find(t => t.id === id) || null;
