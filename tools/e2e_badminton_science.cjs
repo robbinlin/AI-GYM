@@ -32,6 +32,22 @@ async function run(browser, [W, H]) {
   const R = (fn, arg) => page.evaluate(fn, arg);
   const auto = 'window.__motionlab.state.badminton.ui.auto';
   const shot = (name) => page.screenshot({ path: path.join(OUT, `${tag}-${name}.png`), fullPage: false });
+  // 範圍：這個工作包加的區塊（爆發力、跳躍、移動每局／每回合、負荷摘要）與回合面板；既有的「外部負荷」區塊不在內
+  const noRepeat = async (when, roots = ['#bm-sec-force', '#bm-sec-jumps', '#bm-sec-movepr', '#bm-sec-loadsum']) => {
+    const bad = await R((roots) => {
+      const out = [];
+      const rows = roots.flatMap(rt => [...document.querySelectorAll(`${rt} .kv dd, ${rt} table tbody tr, ${rt} .bm-rp-row, ${rt} .bm-rp-facts li, ${rt} .bm-rp-facts p`)]);
+      for (const r of rows) {
+        const txt = r.textContent; const where = `${r.closest('section')?.id || ''} ${r.dataset.k || r.dataset.row || r.querySelector('th,td')?.textContent.slice(0, 12) || ''}`;
+        const msgs = [...r.querySelectorAll('.est-na')].map(e => e.textContent.trim()).filter(t => t.length >= 4);
+        for (const t of new Set(msgs)) if (txt.split(t).length - 1 > 1) out.push(`${where}：「${t}」出現 ${txt.split(t).length - 1} 次`);
+        const lines = r.innerText.split('\n').map(x => x.trim()).filter(Boolean);
+        for (const l of lines) if (/^[）)]$|^[（(][^）)]*$/.test(l)) out.push(`${where}：落單的括號「${l}」`);
+      }
+      return out;
+    }, roots);
+    check(`${when}：同一格裡沒有重複的原因、沒有落單的括號`, bad.length === 0, bad.slice(0, 4).join(' | '));
+  };
   const noOverflow = async (where) => {
     const o = await R(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(`${where}：沒有水平捲動`, o <= 0, `${o} px`);
@@ -136,6 +152,7 @@ async function run(browser, [W, H]) {
   check('匯出影片的畫格：回合面板與示意連線的圖例燒進去', comp.legend && comp.burned && comp.ink > 2000 && comp.links >= 1, JSON.stringify(comp));
   await page.click('#bma-rp-links');
   await noOverflow('檢查畫面（回合面板）');
+  await noRepeat('檢查畫面（回合面板）', ['#bma-rally-host']);
   await shot('review-rally');
 
   // ---------- 細看：中止保留已完成的回合，再完整跑一次 ----------
@@ -188,6 +205,10 @@ async function run(browser, [W, H]) {
   check('分析頁：跳躍區塊寫明 25 fps 只給粗的數字、60 fps 以上才到公分', /25 fps/.test(an.fpsNote) && /60 fps/.test(an.fpsNote), an.fpsNote.slice(0, 80));
   check('分析頁：「發力」「力量」「功率」出現的地方都有「代理」或「不是力」', an.powerWords.every(s => /代理|不是力|不是量到的力|量不到/.test(s) || /^體重/.test(s)), JSON.stringify(an.powerWords.filter(s => !/代理|不是力|不是量到的力|量不到/.test(s))).slice(0, 300));
   check('分析頁：事件清單與負荷摘要', an.jumpRows >= 1 && an.loadRows >= 8, JSON.stringify({ j: an.jumpRows, l: an.loadRows }));
+  // 同一格（dd、表格的一列）裡同一句原因不能出現兩次，也不能有落單的括號行（整合審查：跨步次數、深度、第一步）
+  await noRepeat('分析頁（還沒確認）');
+  await page.evaluate(() => document.querySelector('#bm-sec-force').scrollIntoView());
+  await shot('analysis-force-pending');
   // 填體重 → 功率有數字（只存在這台裝置、不寫進紀錄）
   const bmSel = '#bm-sec-force input[id^="bm-bm-"]';
   await page.fill(bmSel, '68');
@@ -217,6 +238,15 @@ async function run(browser, [W, H]) {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z').catch(() => {});
   const undone = await R(() => { const s = window.__motionlab.state.badminton; return { canUndo: s.undo?.length, tf: s.match.sci.jumps[0].tf }; });
   check('事件清單：每一步都是一次修改（可以復原）', undone.canUndo === undefined || undone.canUndo >= 1, JSON.stringify(undone));
+  await noRepeat('分析頁（確認一跳之後）');
+  // 確認兩次跨步：跨步次數一行「n 次（前場 k 次）」
+  for (let k = 0; k < 2; k++) {
+    const sel = `#bm-lunge-table tbody tr:nth-child(${k + 1}) td:last-child button:first-child`;
+    if (await page.$(sel)) { await page.click(sel); await page.waitForTimeout(250); }
+  }
+  const lc = await R(() => ({ text: document.querySelector('#bm-sec-force [data-k="lungeCount"]')?.innerText || '', depth: document.querySelector('#bm-sec-force [data-k="lungeDepth"]')?.innerText || '', n: window.__motionlab.state.badminton.match.sci.lunges.filter(e => e.ok === true).length }));
+  check('分析頁：確認跨步後，跨步次數一行寫「n 次」與前場、深度一個子數字一行', lc.n >= 1 && /^\d+\s*次\s*（前場(\s*\d+\s*次|：已確認的裡沒有)）$/.test(lc.text.replace(/\n/g, '')) && /步幅/.test(lc.depth) && /髖下降/.test(lc.depth), JSON.stringify(lc));
+  await noRepeat('分析頁（確認跨步之後）');
   // 遠端球員（沒有細看）：負荷摘要裡沒有起跳、跨步、啟動的列（不寫 0）
   const farRows = await R(() => [...document.querySelectorAll('#bm-loadsum tbody tr')].map(r => r.dataset.row).filter(k => /^(jumps|jsm|jh|jmax|lunge|start):Opp_/.test(k)));
   check('負荷摘要：遠端球員沒有姿勢類的列', farRows.length === 0, farRows.join('、'));
@@ -234,6 +264,8 @@ async function run(browser, [W, H]) {
   await noOverflow('分析頁（運科區塊）');
   await page.evaluate(() => document.querySelector('#bm-sec-force').scrollIntoView());
   await shot('analysis-force');
+  await page.evaluate(() => document.querySelector('#bm-sec-force [data-k="lungeCount"]').scrollIntoView({ block: 'center' }));
+  await shot('analysis-force-confirmed');
   check(`${tag}：沒有主控台錯誤`, errors.length === 0, errors.slice(0, 3).join(' | '));
   await context.close();
 }
