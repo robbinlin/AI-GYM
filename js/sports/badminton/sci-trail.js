@@ -22,12 +22,12 @@ export const GAP_SEC = 0.5;
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 
 /** 這一回合的地面軌跡。見檔頭。 */
-export function rallyTrail(match, rallyId, upTo = Infinity) {
+export function rallyTrail(match, rallyId, upTo = Infinity, o = {}) {
   const w = rallyWindows(match, [rallyId])[0];
   const info = match.track?.load || null;
   const sc = sideChangesOf(match);
   const codes = ['Us', 'Opp'].flatMap(team => playersOf(team, match.meta.discipline).map(p => `${team}_${p}`));
-  const out = { players: [], dist: {}, distFar: {}, jumps: {}, hasLoad: !!info, src: null };
+  const out = { players: [], dist: {}, distFar: {}, jumps: {}, pending: {}, hasLoad: !!info, src: null };
   if (!w) return out;
   const t1 = Math.min(w.b, fin(upTo) ? upTo : w.b);
   for (const code of codes) {
@@ -47,12 +47,16 @@ export function rallyTrail(match, rallyId, upTo = Infinity) {
     const lastQ = arr.at(-1);
     const now = lastQ && t1 - lastQ[0] <= GAP_SEC + 1e-9 ? [lastQ[1], lastQ[2]] : null;
     out.players.push({ code, team, near: near.filter(s => s.length), far: far.filter(s => s.length), now });
-    if (info && arr.length) {
+    if (info && arr.length && o.dist !== false) {
       const d = distRally(match, code, rallyId, { upTo: t1 });
       if (near.some(seg => seg.length)) out.dist[code] = d.near;   // 只給有近端時段的球員
       if (d.far) out.distFar[code] = d.far;
     }
-    if (match.sci) out.jumps[code] = match.sci.jumps.filter(e => e.player === code && confirmedOrAll(e) && e.tTo >= w.a - 0.5 && e.tTo <= t1).length;   // 確認過的才算（REQUIRE_CONFIRM）
+    if (match.sci) {
+      const inR = (e) => e.player === code && e.tTo >= w.a - 0.5 && e.tTo <= t1;
+      out.jumps[code] = match.sci.jumps.filter(e => inR(e) && confirmedOrAll(e)).length;   // 確認過的才算（REQUIRE_CONFIRM）
+      out.pending[code] = match.sci.jumps.filter(e => inR(e) && e.ok == null).length;
+    }
   }
   return out;
 }

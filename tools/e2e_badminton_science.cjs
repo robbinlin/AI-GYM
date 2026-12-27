@@ -83,6 +83,13 @@ async function run(browser, [W, H]) {
   const jumped = await R(() => +document.querySelector('#bma-rv-seek').value);
   const t1 = await R(([a, i]) => eval(a).state.result.match.rallies[i].shots[1].t, [auto, r0.i]);
   check('回合面板：點逐拍表的一列，跳到那一拍', Math.abs(jumped - t1) < 0.06, `${jumped} vs ${t1}`);
+  // 計時跟著播放時刻（不是每 0.5 秒跳一次）
+  const clk = await R(async (a) => {
+    const P = await import('./js/app/badminton-rally-panel.js');
+    const m = eval(a).state.result.match; const r = m.rallies.find(x => x.shots.length >= 4) || m.rallies[0]; const b = Math.floor(r.shots[1].t * 2) / 2;
+    return [P.panelData(m, b + 0.02).clock.sec, P.panelData(m, b + 0.45).clock.sec];
+  }, auto);
+  check('回合面板：計時跟著播放時刻（同一個 0.5 秒裡也會變）', Math.abs(clk[1] - clk[0] - 0.43) < 1e-6, JSON.stringify(clk));
   // 舊紀錄（沒有 track.load）：只畫軌跡、不給距離
   const old = await R(async (a) => {
     const { panelData } = await import('./js/app/badminton-rally-panel.js');
@@ -210,6 +217,17 @@ async function run(browser, [W, H]) {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z').catch(() => {});
   const undone = await R(() => { const s = window.__motionlab.state.badminton; return { canUndo: s.undo?.length, tf: s.match.sci.jumps[0].tf }; });
   check('事件清單：每一步都是一次修改（可以復原）', undone.canUndo === undefined || undone.canUndo >= 1, JSON.stringify(undone));
+  // 遠端球員（沒有細看）：負荷摘要裡沒有起跳、跨步、啟動的列（不寫 0）
+  const farRows = await R(() => [...document.querySelectorAll('#bm-loadsum tbody tr')].map(r => r.dataset.row).filter(k => /^(jumps|jsm|jh|jmax|lunge|start):Opp_/.test(k)));
+  check('負荷摘要：遠端球員沒有姿勢類的列', farRows.length === 0, farRows.join('、'));
+  check('負荷摘要與面板：沒有「起跳 0 次」這種還沒確認就寫 0 的句子', await R(() => !/起跳 0 次/.test(document.querySelector('#bm-analysis-host').innerText)));
+  // 新的 CSV 有按鈕
+  const btns = await R(() => ({ shots: !!document.querySelector('#bm-exp-shots-sci'), ev: !!document.querySelector('#bm-exp-events') }));
+  check('匯出：「逐拍明細＋擊球間隔 CSV」與「細看事件 CSV」有按鈕', btns.shots && btns.ev, JSON.stringify(btns));
+  await page.click('#bm-exp-events');
+  await page.waitForTimeout(400);
+  const lastEx = await R(() => window.__motionlab.state.badminton.ui?.analysis?.state?.lastExport?.filename || document.querySelector('#bm-export-msg')?.textContent || '');
+  check('匯出：按「細看事件 CSV」會存檔或下載', /events\.csv/.test(lastEx), lastEx);
   // CSV：事件表沒有隱藏項目；逐拍表附加欄
   const csv = await R(async () => { const E = await import('./js/sports/badminton/export.js'); const m = window.__motionlab.state.badminton.match; return { ev: E.eventsCsv(m), shots: E.shotsSciCsv(m).split('\r\n')[0] }; });
   check('CSV：事件表有每一跳、沒有隱藏項目與遠端球員；逐拍表最後兩欄是 Interval_Sec、Time_Src', /jump/.test(csv.ev) && !/split|accel|hand|knee/i.test(csv.ev) && !/Opp_1/.test(csv.ev) && /Interval_Sec,Time_Src$/.test(csv.shots), csv.shots);

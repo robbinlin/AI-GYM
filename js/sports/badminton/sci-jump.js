@@ -46,8 +46,9 @@ export function flightSdEnd(fps) {
   return frames / fps;
 }
 /** 滯空法的高度（公尺）與 ±：h = g·tf²／8；σ_tf = √2·σ_端。 */
-export function flightHeightEst(tf, fps) {
-  const sdTf = Math.SQRT2 * flightSdEnd(fps);
+export function flightHeightEst(tf, fps, sdEnd = null) {
+  // sdEnd：這一跳量到的每一端誤差（雜訊大時比表的值大，見 detectFlights）；沒給用表的值
+  const sdTf = Math.SQRT2 * Math.max(flightSdEnd(fps), fin(sdEnd) ? sdEnd : 0);
   const p = propagate(({ tf: x }) => G * x * x / 8, { tf: { value: tf, sd: sdTf } });
   return gated(GATES, 'jumpHeight', est(p.value, p.err, {
     level: 'estimate', inputs: { tf: { value: tf, sd: sdTf, label: '滯空時間（秒）', digits: 3 }, fps: { value: fps, label: '幀率', digits: 0 } },
@@ -228,9 +229,23 @@ export function detectFlights(series, cam, o = {}) {
     // 落地屈膝的判斷只看髖高本身的抖動（一格的關節點雜訊換成公尺），不含起跳時刻的誤差
     const sigHip = fin(hipAt(i, 1)) && fin(hipAt(i)) ? Math.abs(hipAt(i, 1) - hipAt(i)) * (fin(o.sigmaPx) ? o.sigmaPx : 2) : 0.03;
     const bent = fin(hipTo) && fin(hipLand) && hipTo - hipLand > Math.max(P.bentMin, 2 * Math.SQRT2 * sigHip);
-    out.push({ i, j, tTo, tLand, tf, peakFoot, hipTo, hipLand, hipRise, sdHip, bent, thr });
+    // 每一端的時刻誤差：表的值（≤ 30 fps 一格、≥ 50 fps 半格），雜訊大時改用「腳的高度雜訊 ÷ 起跳速度」（高幀率、4 px 雜訊時表的半格太樂觀）
+    const v0 = G * Math.max(0.05, tf) / 2;
+    const sdEnd = Math.max(flightSdEnd(1 / dt), sigH / v0);
+    out.push({ i, j, tTo, tLand, tf, sdEnd, peakFoot, hipTo, hipLand, hipRise, sdHip, bent, thr });
   }
-  return out;
+  return mergeFlights(out);
+}
+/** 同一位球員重疊的區間（不同的候選往外推到同一跳）併成一段：留滯空比較長的那一段。 */
+export function mergeFlights(list) {
+  const out = list.slice().sort((a, b) => a.tTo - b.tTo);
+  const merged = [];
+  for (const f of out) {
+    const L = merged[merged.length - 1];
+    if (L && f.tTo < L.tLand) { if (f.tf > L.tf) merged[merged.length - 1] = f; }
+    else merged.push(f);
+  }
+  return merged;
 }
 
 /** 起跳的事件（兩腳同時離地 ≥ 0.12 秒、腳的最高點 ≥ 0.10 m）。o：JUMP_DEFAULTS 的覆寫等，同 detectFlights。 */
@@ -255,18 +270,21 @@ export function hipRiseEst(e) {
  * 幀率 ≤ 30 時，滯空法估不準（低於約 17 cm、25 fps）的跳躍高度一律不顯示（次數照算），不拿幾何法替代：那個 ± 沒有實拍檢查過。
  */
 export function jumpHeightOf(e, fps) {
-  const flight = flightHeightEst(e.tf, fps);
+  const flight = flightHeightEst(e.tf, fps, fin(e.sdTf) ? e.sdTf / Math.SQRT2 : null);
   const hip = hipRiseEst(e);
   const shown = [flight, hip].filter(x => x.show);
+  const inconsistent0 = shown.length === 2 && Math.abs(flight.value - hip.value) > 2 * Math.hypot(flight.err, hip.err);
   let main = null, method = null;
   if (flight.show) {
-    main = hip.show && hip.err < flight.err ? hip : flight;
+    // 幾何法只在「兩法一致、沒有人工修正過邊界、幀率 > 30」時才當主數字（它的 ± 沒有實拍檢查過，姿勢改變造成的關節點偏移也沒有算進去）；其餘一律用滯空法，幾何法只當對照
+    const hipOk = hip.show && !inconsistent0 && !e.nudged && fps > 30 && hip.err < flight.err;
+    main = hipOk ? hip : flight;
     method = main === hip ? 'hip' : 'flight';
   } else {
     main = est(null, null, { level: 'estimate', noValueReason: `${flight.reason || '估不準'}（只算次數）` });
     main.show = false; main.reason = flight.reason ? `${flight.reason}（只算次數）` : '估不準（只算次數）';
   }
-  const inconsistent = shown.length === 2 && Math.abs(flight.value - hip.value) > 2 * Math.hypot(flight.err, hip.err);
+  const inconsistent = inconsistent0;
   return { main, flight, hip, method, inconsistent, bent: !!e.bent };
 }
 
@@ -275,7 +293,7 @@ export function jumpHeightOf(e, fps) {
  * hEst：jumpHeightOf 的 main（公尺）；bm：體重（kg，選填）。h 不顯示或沒填體重時隱藏，原因寫清楚。
  */
 export function jumpPowerEst(hEst, bm) {
-  const note = '站立垂直跳的公式（Sayers et al. 1999，用蹲跳推得），套用在殺球起跳是外推；這是由跳躍高度與體重換算的代理量，不是量到的力或功率。';
+  const note = '站立垂直跳的公式（Sayers et al. 1999，用蹲跳推得），套用在殺球起跳是外推；這是由跳躍高度與體重換算的代理量，不是量到的力或功率。高度用滯空法時可能高估（殺球落地多半屈膝），功率跟著高估。';
   const missing = fin(bm) && bm > 0 ? [] : ['體重'];
   if (!hEst || !hEst.show) {
     const e = est(null, null, { level: 'estimate', missing, noValueReason: '跳躍高度沒有顯示（估不準），功率也不算' });
@@ -325,20 +343,23 @@ export function jumpSummary(match, code, o = {}) {
   const covered = (sci.meta?.coverage?.[code] || []).length > 0 || sci.jumps.some(e => e.player === code) || Object.prototype.hasOwnProperty.call(sci.bodyPx || {}, code);
   if (!covered) return { has: false, n: 0, count: none('遠端球員不算跳躍（畫面裡太小）'), smash: none('遠端球員不算'), heights: [], median: none('遠端球員不算'), max: none('遠端球員不算'), power: none('遠端球員不算') };
   const unconf = list.filter(e => e.ok !== true).length;
-  const cnt = (n, u, key, what) => {
+  const cnt = (n, u, key, what, pendingOf = pending) => {
     const err = u > 0 ? Math.max(1, 0.1 * u) : 0;
-    const e = est(n, err, { level: u > 0 ? 'estimate' : 'measure', formula: what, note: u > 0 ? `${u} 筆是自動找的、還沒有人確認：合成測試的誤差約每 10 次 ±1 次（至少 ±1）。確認過的那幾筆算量測。` : '每一筆都經過人工確認。', refs: ['Bahr & Bahr 2014（跳躍負荷的概念，排球、穿戴式裝置）'] });
+    const cov = (sci.meta?.coverage?.[code] || []).length, nR = wins.length;
+    const e = est(n, err, { level: u > 0 ? 'estimate' : 'measure', formula: what, note: `${u > 0 ? `${u} 筆是自動找的、還沒有人確認：合成測試的誤差約每 10 次 ±1 次（至少 ±1）。` : '已確認的次數，是下限：自動偵測可能漏掉（實拍召回約 50 %），沒找到的不在清單裡。'}細看了 ${cov}／${nR} 個回合。`, refs: ['Bahr & Bahr 2014（跳躍負荷的概念，排球、穿戴式裝置）'] });
+    if (list.length === 0 && pending === 0) { e.show = false; e.value = null; e.reason = `細看的回合裡沒有找到（自動偵測可能漏，不寫 0；細看了 ${cov}／${nR} 個回合）`; }
     if (!e.show && n === 0 && err > 0) e.reason = `次數太少（± ${err.toFixed(0)} 次）`;
-    if (pending > 0) { if (n === 0) { e.show = false; e.value = null; e.reason = `自動找到 ${pending} 次，要在事件清單確認後才計入（實拍檢查的誤報多）`; } else e.note += `另有 ${pending} 次自動找到、還沒確認，沒有計入。`; }
+    if (pendingOf > 0) { if (n === 0) { e.show = false; e.value = null; e.reason = `自動找到 ${pendingOf} 次，要在事件清單確認後才計入（實拍檢查的誤報多）`; } else e.note += `另有 ${pendingOf} 次自動找到、還沒確認，沒有計入。`; }
     return gated(GATES, u > 0 ? key : `${key}Confirmed`, e);
   };
   const smashes = list.filter(e => e.smash);
   const heights = list.map(e => ({ e, ...jumpHeightOf(e, e.fps || fps) }));
-  const shownH = heights.filter(x => x.main.show);
+  // 兩種方法不一致的那一跳不進中位數、最高與功率（不知道哪一個對）
+  const shownH = heights.filter(x => x.main.show && !x.inconsistent);
   const pick = (arr, f) => (arr.length ? arr.reduce((a, b) => (f(b) > f(a) ? b : a)) : null);
   const best = pick(shownH, x => x.main.value);
   const medV = shownH.length ? median(shownH.map(x => x.main.value)) : null;
-  const medE = shownH.length ? MEDIAN_K * median(shownH.map(x => x.main.err)) / Math.sqrt(shownH.length) : NaN;
+  const medE = shownH.length ? (shownH.length > 1 ? MEDIAN_K : 1) * median(shownH.map(x => x.main.err)) / Math.sqrt(shownH.length) : NaN;
   const noneWhy = list.length ? '每一跳的高度都估不準（只算次數）' : pending ? `自動找到 ${pending} 跳，確認後才計入` : '沒有起跳';
   const medEst = shownH.length ? gated(GATES, 'jumpHeight', est(medV, medE, { level: 'estimate', formula: '顯示得出高度的那幾跳的中位數；± ≈ 1.25 × 單跳的 ± ÷ √N', note: `只算確認過、高度顯示得出來的 ${shownH.length} 跳（共 ${list.length} 跳）。滯空法在殺球落地屈膝時可能高估。` })) : none(noneWhy);
   const bm = o.bodyMassKg;
@@ -347,7 +368,7 @@ export function jumpSummary(match, code, o = {}) {
   return {
     has: true, n: list.length, unconfirmed: unconf, fps,
     count: cnt(list.length, unconf, 'jumpCount', '兩腳同時離地 ≥ 0.12 秒的次數'),
-    smash: cnt(smashes.length, smashes.filter(e => e.ok !== true).length, 'jumpCount', '起跳區間和一次自己的頭頂殺球重疊的次數'),
+    smash: cnt(smashes.length, smashes.filter(e => e.ok !== true).length, 'jumpCount', '起跳區間和一次自己的頭頂殺球重疊的次數', all.filter(e => e.smash).length - smashes.length),
     heights, median: medEst, max: best ? best.main : none(noneWhy), pending,
     best, power, powerKg: power.show ? perKg(power, bm) : power,
   };

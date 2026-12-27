@@ -6,7 +6,7 @@ import { GATES as BM_GATES } from '../sports/badminton/gates.js';
 import { computeStats } from '../sports/badminton/stats.js';
 import { deriveMatch } from '../sports/badminton/derive.js';
 import { setScoreStr, serverInfoStr, isEdited } from '../sports/badminton/rules.js';
-import { ralliesCsv, shotsCsv, matchJson, summaryText, RALLY_FIELDS, SHOT_FIELDS } from '../sports/badminton/export.js';
+import { ralliesCsv, shotsCsv, shotsSciCsv, eventsCsv, matchJson, summaryText, RALLY_FIELDS, SHOT_FIELDS } from '../sports/badminton/export.js';
 import { ZONES, ZONE_NAME, zoneToScreen, ROW_NAME } from '../sports/badminton/zones.js';
 import { DEFAULTS, TEAM_NAME } from '../sports/badminton/vocab.js';
 import { barChart } from './charts.js';
@@ -375,6 +375,11 @@ export function createAnalysis(app) {
         msg.textContent = ok ? '已複製，可以直接貼到通訊軟體。' : '這個環境不能直接複製，請長按下面的文字全選後複製。';
       } }, '文字摘要')),
     h('p', { class: 'fine' }, `CSV 是 UTF-8（試算表可以直接開），第一列是欄位代碼：回合總表 ${RALLY_FIELDS.length} 欄＋附加欄位，逐拍明細表 ${SHOT_FIELDS.length} 欄＋時間。JSON 可以在首頁「載入紀錄檔」匯入。`),
+    // 運科（SCIENCE_SPEC A.3、A.6）：逐拍表多擊球間隔與時刻來源兩欄；細看的事件表（候選也列出，只有確認過的列有高度與步幅）
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'btn', id: 'bm-exp-shots-sci', onclick: () => save(`${base}_shots_interval.csv`, shotsSciCsv(m), 'text/csv') }, '逐拍明細＋擊球間隔 CSV'),
+      m.sci ? h('button', { type: 'button', class: 'btn', id: 'bm-exp-events', onclick: () => save(`${base}_events.csv`, eventsCsv(m), 'text/csv') }, '細看事件 CSV') : null),
+    h('p', { class: 'fine' }, '「逐拍明細＋擊球間隔」最後兩欄是 Interval_Sec（秒）與 Time_Src（frame 逐格、key 邊播邊按、audio 自動有聲音、pose 自動只用姿勢）。「細看事件」的 Status：Auto＝自動找到、還沒確認（只是候選，不給高度與步幅），Confirmed，Rejected。遠端球員沒有事件。'),
     msg, ta);
     return section('匯出', '', box);
   }

@@ -86,6 +86,10 @@ const checkMerge = (M) => {
   // 重跑同一個回合：同一回合、同一位球員的事件換成新的（不會重複）
   const again = M.applySci(m, M.buildSci(m, D.detail, D.cam));
   assert.equal(again.sci.jumps.length, m.sci.jumps.length);
+  // 重新細看：人確認過的、修正過的不丟
+  const conf = M.nudgeEvent(M.setEventOk(m, 'jumps', 0, true), 'jumps', 0, 'land', 1);
+  const re = M.applySci(conf, M.buildSci(conf, D.detail, D.cam));
+  assert.equal(re.sci.jumps[0].ok, true); assert.equal(re.sci.jumps[0].src, 'manual'); close(re.sci.jumps[0].tLand, conf.sci.jumps[0].tLand, 1e-9);
   assert.equal(again.track.hi.players.Us_A.length, m.track.hi.players.Us_A.length);
   // 存不下：降成每秒 6.25 筆
   const small = M.applySci(D.match, M.buildSci(D.match, D.detail, D.cam), { maxHz: 6.25 });
@@ -100,7 +104,7 @@ const checkMerge = (M) => {
 test('合併與事件編輯：重跑同一回合不重複；存不下降成每秒 6.25 筆；確認、否決、復原、前後一格', () => checkMerge(EV));
 
 test('細看的幀率與耗時：原始幀率、上限 60（120 fps 以上取每 2 格）；每 1 秒回合約多 1.8 秒（單打 25 fps）、3.5 秒（雙打）', () => {
-  assert.equal(EV.detailFps(25), 25); assert.equal(EV.detailFps(30), 30); assert.equal(EV.detailFps(60), 60); assert.equal(EV.detailFps(120), 60); assert.equal(EV.detailFps(240), 60);
+  assert.equal(EV.detailFps(25), 25); assert.equal(EV.detailFps(30), 30); assert.equal(EV.detailFps(60), 60); assert.equal(EV.detailFps(120), 60); assert.equal(EV.detailFps(240), 60); assert.equal(EV.detailFps(100), 50); assert.equal(EV.detailFps(90), 45);
   close(EV.detailCost([{ tStart: 0, tEnd: 1, nNear: 1 }], 25).sec, 1.75, 1e-9);
   close(EV.detailCost([{ tStart: 0, tEnd: 1, nNear: 2 }], 25).sec, 3.5, 1e-9);
   assert.equal(EV.MIN_BODY_PX, 140);
@@ -175,12 +179,31 @@ test('單打、頭部高度機位（1.6／1.8 m，5 種子）：回合找到 ≥
   assert.ok(s.rates.rallyFound >= 0.95); assert.ok(s.pos <= 0.3);
 });
 
+test('閘門表：新的鍵照 D.1 的初始值（隱藏的四項一定是 hidden）', async () => {
+  const { GATES } = await import('../../js/sports/badminton/gates.js');
+  for (const k of ['firstAccel', 'splitStep', 'handSpeed', 'kneeAngle', 'hsr', 'accel']) assert.equal(GATES[k], 'hidden', k);
+  for (const k of ['jumpCount', 'flightTime', 'jumpHeight', 'hipRise', 'jumpPower', 'startDelay', 'firstStep', 'lungeCount', 'lungeDepth', 'distRally', 'distGame', 'distMatch', 'baseDist', 'backToBase', 'interval']) assert.equal(GATES[k], 'estimate', k);
+  for (const k of ['intervalFrame', 'jumpCountConfirmed', 'lungeCountConfirmed', 'rpeLoad']) assert.equal(GATES[k], 'measure', k);
+});
+test('事件 CSV：Status 欄（Auto／Confirmed／Rejected）；只有確認過的列有高度', async () => {
+  const { eventsCsv } = await import('../../js/sports/badminton/export.js');
+  let { m } = withSci();
+  m = EV.setEventOk(m, 'jumps', 0, true); m = EV.setEventOk(m, 'lunges', 0, false);
+  const rows = eventsCsv(m).replace('\uFEFF', '').split('\r\n').filter(Boolean).map(l => l.split(','));
+  const H = rows[0], st = H.indexOf('Status'), hf = H.indexOf('Height_cm');
+  const jumps = rows.slice(1).filter(r => r[0] === 'jump'), lunges = rows.slice(1).filter(r => r[0] === 'lunge');
+  assert.equal(jumps[0][st], 'Confirmed'); assert.ok(jumps[0][hf] !== '');
+  assert.ok(lunges.some(r => r[st] === 'Rejected'));
+  assert.ok(jumps.slice(1).every(r => r[st] === 'Auto' && r[hf] === ''), '沒確認的列不給高度');
+});
+
 test('sci-events.js：故意改壞一行，檢查都會抓到', async () => {
   await runMutants('sci-events.js', [
     ['遠端也細看', [["if (team !== near) { warnings.push(`${r.id} ${code} 在遠端，不細看`); continue; }", '']]],
     ['騰空不內插', [['const f = flights.find(([a, b]) => s.t > a && s.t < b);', 'const f = null;']]],
     ['太小也細看', [['if (fin(bpx) && bpx < (o.minBodyPx ?? MIN_BODY_PX))', 'if (false)']]],
     ['重跑會重複', [['const keep = (e) => !done.has(`${e.rally}|${e.player}`);', 'const keep = (e) => true;']]],
-    ['上限 60 拿掉', [['  return Math.min(MAX_DETAIL_FPS, videoFps);', '  return videoFps;'], ['  if (videoFps >= 119) return videoFps / 2 > MAX_DETAIL_FPS ? MAX_DETAIL_FPS : videoFps / 2;', '']]],
-  ], [['事件', checkEvents], ['合併', checkMerge], ['幀率', (M) => { assert.equal(M.detailFps(240), 60); assert.equal(M.detailFps(90), 60); }]]);
+    ['上限 60 拿掉', [['  if (videoFps <= MAX_DETAIL_FPS) return videoFps;', '  return videoFps;']]],
+    ['重新細看把確認丟掉', [['const c = { ...e, ok: old.ok };', 'const c = { ...e };']]],
+  ], [['事件', checkEvents], ['合併', checkMerge], ['幀率', (M) => { assert.equal(M.detailFps(240), 60); assert.equal(M.detailFps(90), 45); }]]);
 });

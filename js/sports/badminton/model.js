@@ -431,7 +431,9 @@ export function checkSci(sc, disc, notes = []) {
       const ok = e && typeof e === 'object' && isStr(e.rally) && isCode(e.player, codes) && spec.num.every(k => isNum(e[k]))
         && spec.opt.every(k => e[k] == null || isNum(e[k])) && (!spec.order || e[spec.order[1]] > e[spec.order[0]])
         && (e.ok == null || typeof e.ok === 'boolean') && (e.src == null || e.src === 'auto' || e.src === 'manual')
-        && (e.shotNo == null || (Number.isInteger(e.shotNo) && e.shotNo >= 1)) && (kind !== 'lunges' || e.side == null || e.side === 'L' || e.side === 'R');
+        && (e.shotNo == null || (Number.isInteger(e.shotNo) && e.shotNo >= 1)) && (kind !== 'lunges' || e.side == null || e.side === 'L' || e.side === 'R')
+        && (e.fps == null || (isNum(e.fps) && e.fps >= 1 && e.fps <= 240)) && (kind !== 'jumps' || Math.abs(e.tf - (e.tLand - e.tTo)) < 0.02)
+        && ['smash', 'bent', 'noisy', 'nudged'].every(k => e[k] == null || typeof e[k] === 'boolean');
       if (!ok) { dropped++; continue; }
       const c = clone(e);
       if (kind === 'jumps' || kind === 'lunges') { c.src = e.src || 'auto'; c.ok = e.ok ?? null; c.shotNo = e.shotNo ?? null; }

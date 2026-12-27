@@ -139,6 +139,25 @@ const checkHipCover = (M) => {
     assert.ok(n >= 22 && cov / n >= 0.9, `相機 ${ch} m：± 涵蓋 ${cov}/${n}`);
   }
 };
+const check60 = (M) => {
+  // 60 fps、4 px：表的半格太樂觀，端點誤差改用「腳的高度雜訊 ÷ 起跳速度」，±2σ 涵蓋 ≥ 90 %
+  for (const ch of [1.6, 3]) {
+    let n = 0, cov = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      const h = 0.18 + 0.3 * ((seed * 37) % 100) / 100;
+      const sim = simulatePose({ seed: 900 + seed, fps: 60, camHeight: ch, px: 4, duration: 2.6, jumps: [{ t: 1.0, h }] });
+      const J = M.detectJumps(poseSeries(sim.frames, sim.cam), sim.cam);
+      if (!J.length) continue;
+      n++;
+      const e = M.flightHeightEst(J[0].tf, 60, J[0].sdEnd);
+      if (Math.abs(e.value - h) <= 2 * e.err) cov++;
+    }
+    console.log(`  60 fps、4 px、相機 ${ch} m：滯空法 ±2σ 涵蓋 ${cov}/${n}`);
+    assert.ok(n >= 50 && cov / n >= 0.9, `相機 ${ch} m：涵蓋 ${cov}/${n}`);
+  }
+};
+test('滯空法的 ±（60 fps、4 px、相機 1.6／3 m）：±2σ 涵蓋 ≥ 90 %', () => check60(JUMP));
+
 test('髖部上升（幾何法）：相機 1.6／3／5 m，±2σ 涵蓋真值 ≥ 90 %', () => checkHipCover(JUMP));
 
 test('滯空法的 ±：200 次合成（25 fps、2 px、不屈膝），真值落在 ±2σ 內的比例（90–99 %；100 % 表示保守）', () => {
@@ -173,14 +192,22 @@ const checkBent = (M) => {
 };
 test('落地屈膝：滯空法高估、bent 旗標抓得到（12 個種子 ≥ 10），同姿勢落地幾乎不誤標', () => checkBent(JUMP));
 
+const checkMerge = (M) => {
+  const r = M.mergeFlights([{ tTo: 52.76, tLand: 53.34, tf: 0.58 }, { tTo: 52.86, tLand: 53.32, tf: 0.46 }, { tTo: 60, tLand: 60.4, tf: 0.4 }]);
+  assert.equal(r.length, 2); assert.equal(r[0].tf, 0.58);
+};
+test('重疊的起跳區間併成一跳（實拍看過同一跳被找到兩次）', () => checkMerge(JUMP));
 const checkPick = (M) => {
   // 兩法一致：取 ± 小的；不一致（差 > 2 個合成標準差）：兩個都列、標不一致
-  const e = { tf: tfOf(0.3), hipRise: 0.3, sdHip: 0.02 };
-  const a = M.jumpHeightOf(e, 25);
+  const e = { tf: tfOf(0.3), hipRise: 0.3, sdHip: 0.005 };
+  // 幾何法只在 > 30 fps、兩法一致、沒有人工修正時當主數字；25 fps 一律滯空法
+  assert.equal(M.jumpHeightOf(e, 25).method, 'flight');
+  const a = M.jumpHeightOf(e, 60);
   assert.equal(a.method, 'hip'); assert.equal(a.inconsistent, false); assert.equal(a.main.value, 0.3);
-  const b = M.jumpHeightOf({ ...e, hipRise: 0.12 }, 25);
-  assert.equal(b.inconsistent, true);
-  const c = M.jumpHeightOf({ ...e, sdHip: 0.2 }, 25);
+  const b = M.jumpHeightOf({ ...e, hipRise: 0.4 }, 60);
+  assert.equal(b.inconsistent, true); assert.equal(b.method, 'flight', '不一致時不讓幾何法當主數字');
+  assert.equal(M.jumpHeightOf({ ...e, nudged: true }, 60).method, 'flight', '人工修正過邊界：只用滯空法');
+  const c = M.jumpHeightOf({ ...e, sdHip: 0.2 }, 60);
   assert.equal(c.method, 'flight');
   // 25 fps 滯空法估不準（低於約 17 cm）時高度不顯示，不拿幾何法替代
   const d = M.jumpHeightOf({ tf: tfOf(0.14), hipRise: 0.14, sdHip: 0.01 }, 25);
@@ -214,6 +241,14 @@ const checkSummary = (M) => {
   const before = m.sci.jumps[0].tf;
   const m2 = nudgeEvent(m, 'jumps', 0, 'land', 1);
   close(m2.sci.jumps[0].tf, before + 0.04, 1e-3); assert.equal(m2.sci.jumps[0].src, 'manual');
+  // 中位數的 ±：1.25 × 單跳的 ± ÷ √N（3 跳）
+  const H = s.heights.filter(x => x.main.show && !x.inconsistent);
+  if (H.length >= 2) close(s.median.err, 1.25 * quantile(H.map(x => x.main.err), 0.5) / Math.sqrt(H.length), 1e-9, '中位數的 ±');
+  // 修正邊界：幾何法拿掉
+  assert.equal(m2.sci.jumps[0].hipRise, null); assert.equal(m2.sci.jumps[0].nudged, true);
+  // 否決後再修正邊界：仍然是否決
+  const m3 = nudgeEvent(setEventOk(m, 'jumps', 2, false), 'jumps', 2, 'to', 1);
+  assert.equal(m3.sci.jumps[2].ok, false);
   // 沒有細看：資料不足；遠端球員：不算
   const none = M.jumpSummary(D.match, 'Us_A', {});
   assert.equal(none.has, false); assert.match(none.count.reason, /資料不足/);
@@ -225,10 +260,14 @@ const checkSummary = (M) => {
 test('跳躍統計：細看事件 → 次數（未確認＝估計 ±1、全確認＝量測）、否決不算、前後一格修正、沒有細看與遠端球員的原因', () => checkSummary(JUMP));
 
 test('sci-jump.js：故意改壞一行，檢查都會抓到', async () => {
-  const checks = [['表', checkTable], ['30 %', check30], ['功率', checkPower], ['偵測', checkDetect25], ['跑動', checkMoving], ['墊步', checkSplitNotJump], ['屈膝', checkBent], ['兩法', checkPick], ['統計', checkSummary]];
+  const checks = [['合併', checkMerge], ['60 fps', check60], ['表', checkTable], ['30 %', check30], ['功率', checkPower], ['偵測', checkDetect25], ['跑動', checkMoving], ['墊步', checkSplitNotJump], ['屈膝', checkBent], ['兩法', checkPick], ['統計', checkSummary]];
   await runMutants('sci-jump.js', [
     ['g／8 寫成 g／4', [['G * x * x / 8', 'G * x * x / 4']]],
-    ['σ_tf 少了 √2', [['const sdTf = Math.SQRT2 * flightSdEnd(fps);', 'const sdTf = flightSdEnd(fps);']]],
+    ['σ_tf 少了 √2', [['const sdTf = Math.SQRT2 * Math.max(flightSdEnd(fps),', 'const sdTf = Math.max(flightSdEnd(fps),']]],
+    ['中位數的 ± 沒有除以 √N', [['* median(shownH.map(x => x.main.err)) / Math.sqrt(shownH.length) : NaN;', '* median(shownH.map(x => x.main.err)) : NaN;']]],
+    ['不一致也讓幾何法當主數字', [['const hipOk = hip.show && !inconsistent0 && !e.nudged && fps > 30 && hip.err < flight.err;', 'const hipOk = hip.show && hip.err < flight.err;']]],
+    ['雜訊大時端點誤差不放大', [['const sdEnd = Math.max(flightSdEnd(1 / dt), sigH / v0);', 'const sdEnd = flightSdEnd(1 / dt);']]],
+    ['重疊的起跳不合併', [['    if (L && f.tTo < L.tLand) { if (f.tf > L.tf) merged[merged.length - 1] = f; }', '    if (false) { }']]],
     ['≤ 30 fps 用半格', [['const frames = fps <= 30 ? 1 :', 'const frames = fps <= 30 ? 0.5 :']]],
     ['Sayers 少了 355 W', [['{ extra: [JUMP_SCI.sayersSeeW] }', '{ extra: [] }']]],
     ['高度沒有換成公分', [['const hCm = hEst.value * 100, sdCm = hEst.err * 100;', 'const hCm = hEst.value, sdCm = hEst.err;']]],
@@ -238,7 +277,7 @@ test('sci-jump.js：故意改壞一行，檢查都會抓到', async () => {
     ['墊步也算起跳', [['f.peakFoot >= P.minRise && f.peakFoot >= P.consistency', 'f.peakFoot >= 0 && f.peakFoot >= P.consistency']]],
     ['只要一隻腳離地', [['return Math.min(hL, hR);', 'return Math.max(hL, hR);']]],
     ['屈膝判斷反了', [['hipTo - hipLand > Math.max(P.bentMin', 'hipLand - hipTo > Math.max(P.bentMin']]],
-    ['主數字取 ± 大的', [['main = hip.show && hip.err < flight.err ? hip : flight;', 'main = hip.show && hip.err > flight.err ? hip : flight;']]],
+    ['主數字取 ± 大的', [['const hipOk = hip.show && !inconsistent0 && !e.nudged && fps > 30 && hip.err < flight.err;', 'const hipOk = hip.show && !inconsistent0 && !e.nudged && fps > 30 && hip.err > flight.err;']]],
     ['確認過的也算估計', [["level: u > 0 ? 'estimate' : 'measure'", "level: 'estimate'"]]],
   ], checks);
 });

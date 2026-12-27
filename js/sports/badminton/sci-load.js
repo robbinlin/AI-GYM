@@ -11,9 +11,10 @@
 //   loadSummary(match, o) → 每場負荷摘要的列（每格都帶等級）；不合成單一「負荷分數」
 //   rpeLoad(rpe, minutes) → 自覺強度負荷（RPE × 分鐘，Foster et al. 2001）：量測（自填），主觀量表
 import { loadWithError } from './load-core.js';
+import { externalLoad } from '../shared/external-load.js';
 import { est, gated } from '../shared/estimate.js';
 import { GATES } from './gates.js';
-import { BM_LOAD, badmintonWorkRest, shotRateOf, countEst } from './load.js';
+import { BM_LOAD, BOUNDARY_SD, badmintonWorkRest, shotRateOf, countEst } from './load.js';
 import { nearTeamAt, sideChangesOf } from './rules.js';
 import { playersOf } from './vocab.js';
 import { rallyWindows, jumpSummary } from './sci-jump.js';
@@ -53,7 +54,7 @@ function distOf(r, low, src, match, key = 'distRally') {
   const e = est(r.distance.value, r.distance.err, {
     level: 'estimate', missing: missingInfo(match),
     inputs: { sigmaK: { value: r.sigmaK, label: '比例尺相對誤差', digits: 3 }, noise: { value: r.noise ?? 0, label: '位置雜訊（m）', digits: 2 } },
-    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項² + 平滑項² + 取樣項²)',
+    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項² + 平滑項² + 取樣項² + 靜止門檻項²)',
     note: `${src === 'hi' ? NOTE_HI : NOTE_LO}${low ? NOTE_FAR : ''}短回合（< 4 秒）的 ± 常超過 30 %，那時寫「估不準」。`, refs: REFS_DIST,
     noValueReason: '這個回合沒有位置',
   });
@@ -63,13 +64,25 @@ function distOf(r, low, src, match, key = 'distRally') {
   return gated(GATES, key, e);
 }
 
+/**
+ * 靜止門檻項（這個檔自己加的，load-core.js 不改）：0.3 m/s 以下的慢速移動不計，模擬真值裡的慢速晃動因此被去掉、距離偏低。
+ * 門檻降到三分之一（0.1 m/s）再算一次，兩者的差當成 1 個標準差，和其他四項平方和（併進 bias，加總時平方和）。
+ */
+export const DEADBAND_LOW = 0.1;
+function withDeadband(r, samples) {
+  if (!r || !fin(r.distance.err)) return r;
+  const lo = externalLoad(samples, { ...OPTS, deadband: DEADBAND_LOW }).distance;
+  const db = Math.abs(lo - r.distance.value);
+  const bias = Math.hypot(r.distance.bias || 0, db);
+  return { ...r, distance: { ...r.distance, deadband: db, bias, err: Math.hypot(r.distance.err, db) } };
+}
 /** 每回合距離（這一回合到 upTo 為止）。 */
 export function distRally(match, code, rallyId, o = {}) {
   const S = rallySamples(match, code, rallyId, o);
   const info = match.track?.load;
   // 樣本太少（< 5 筆，例如回合只有一小段在近端）不算：± 會是 0 或算不出來
-  const rN = nValid(S.near) >= 5 ? loadWithError(S.near, { sigmaK: info ? info.sigmaK.near : NaN, opts: OPTS, only: 'distance' }) : null;
-  const rF = nValid(S.far) >= 5 ? loadWithError(S.far, { sigmaK: info ? info.sigmaK.far : NaN, opts: OPTS, only: 'distance' }) : null;
+  const rN = nValid(S.near) >= 5 ? withDeadband(loadWithError(S.near, { sigmaK: info ? info.sigmaK.near : NaN, opts: OPTS, only: 'distance' }), S.near) : null;
+  const rF = nValid(S.far) >= 5 ? withDeadband(loadWithError(S.far, { sigmaK: info ? info.sigmaK.far : NaN, opts: OPTS, only: 'distance' }), S.far) : null;
   const near = rN ? distOf(rN, false, S.src, match) : gated(GATES, 'distRally', est(null, null, { level: 'estimate', missing: missingInfo(match), noValueReason: nValid(S.far) ? '這個回合在遠端' : '這個回合沒有位置' }));
   const far = rF ? { ...distOf(rF, true, S.src, match), low: true } : null;
   return { near, far, src: S.src, raw: rN, rawFar: rF };
@@ -151,16 +164,20 @@ export function loadSummary(match, o = {}) {
   const tag = auto ? '（自動，建議）' : '';
   const meas = (v, note) => est(v, 0, { level: 'measure', note });
   const span = wins.length ? wins.at(-1).b - wins[0].a : null;
+  // 自動、未確認的回合邊界：總時間是估計 ±（兩個邊界各 ± BOUNDARY_SD）；回合數、拍數沒有誤差模型，標「自動，未確認」（不是量測）
+  const autoFirst = wins.length && !!wins[0].r.auto, autoLast = wins.length && !!wins.at(-1).r.auto;
+  const spanEst = autoFirst || autoLast ? est(span, Math.hypot(autoFirst ? BOUNDARY_SD : 0, autoLast ? BOUNDARY_SD : 0), { level: 'estimate', note: `自動分析找的回合邊界（每個 ± ${BOUNDARY_SD} 秒）` }) : meas(span, '影片上的時間');
   const rows = [
-    { key: 'time', label: '總時間（第一回合開始到最後一回合結束）', cells: [{ value: meas(span, '影片上的時間'), unit: '秒', digits: 0 }] },
+    { key: 'time', label: '總時間（第一回合開始到最後一回合結束）', cells: [{ value: spanEst, unit: '秒', digits: 0 }] },
     { key: 'work', label: `有效比賽時間${tag}`, cells: [{ value: wr.work, unit: '秒', digits: 0 }] },
     { key: 'ratio', label: `工作：休息${tag}`, cells: [{ value: wr.ratio, unit: '', digits: 2 }] },
     { key: 'density', label: `回合密度${tag}`, cells: [{ value: wr.density, unit: '回合／分鐘', digits: 2 }] },
-    { key: 'rallies', label: `回合數${tag}`, cells: [{ value: meas((match.rallies || []).length, auto ? '自動分析找到的回合（建議）' : '人工標記'), unit: '', digits: 0 }] },
-    { key: 'shots', label: `總拍數${tag}`, cells: [{ value: meas(nShots, auto ? '自動分析的拍數（建議）' : '人工標記'), unit: '', digits: 0 }] },
+    { key: 'rallies', label: `回合數${tag}`, cells: [{ value: meas((match.rallies || []).length, auto ? '自動分析找到的回合（建議）' : '人工標記'), unit: '', digits: 0, suggested: auto }] },
+    { key: 'shots', label: `總拍數${tag}`, cells: [{ value: meas(nShots, auto ? '自動分析的拍數（建議）' : '人工標記'), unit: '', digits: 0, suggested: auto }] },
     { key: 'shotRate', label: `擊球頻率（回合內）${tag}`, cells: [{ value: sr.value, unit: '拍／秒', digits: 2 }] },
   ];
   const codes = nearCodes(match);
+  const examinedOf = (c) => (match.sci?.meta?.coverage?.[c] || []).length > 0 || (match.sci?.jumps || []).some(e => e.player === c);
   for (const c of codes) {
     const D = distGames(match, c);
     const J = jumpSummary(match, c, { bodyMassKg: o.bodyMass?.[c] });
@@ -171,12 +188,15 @@ export function loadSummary(match, o = {}) {
       { key: `dist:${c}`, code: c, label: '移動距離（近端時段，整場）', cells: [{ code: c, value: D.match, unit: 'm', digits: 0 }] },
       ...D.games.map(g => ({ key: `distG${g.game}:${c}`, code: c, label: `　第 ${g.game} 局`, cells: [{ code: c, value: g.dist, unit: 'm', digits: 0 }] })),
       { key: `distR:${c}`, code: c, label: '　每回合（中位數）', cells: [{ code: c, value: D.perRallyMedian, unit: 'm', digits: 1 }] },
-      { key: `jumps:${c}`, code: c, label: '起跳次數', cells: [{ code: c, value: J.count, unit: '次', digits: 0 }] },
-      { key: `jsm:${c}`, code: c, label: '　其中起跳殺球', cells: [{ code: c, value: J.smash, unit: '次', digits: 0 }] },
-      { key: `jh:${c}`, code: c, label: '　跳躍高度（中位數）', cells: [{ code: c, value: J.median, unit: 'cm', digits: 0, scale: 100 }] },
-      { key: `jmax:${c}`, code: c, label: '　跳躍高度（最高）', cells: [{ code: c, value: J.max, unit: 'cm', digits: 0, scale: 100 }] },
-      { key: `lunge:${c}`, code: c, label: '跨步次數（前場）', cells: [{ code: c, value: L.count, unit: '次', digits: 0 }, { code: c, value: L.front, unit: '次', digits: 0 }] },
-      { key: `start:${c}`, code: c, label: '啟動延遲（中位數）', cells: [{ code: c, value: S.value, unit: '秒', digits: 2 }] },
+      // 姿勢類（起跳、跨步、啟動）只給細看過的近端球員；遠端或沒看過的不列（不寫 0、不寫「資料不足」）
+      ...(examinedOf(c) ? [
+        { key: `jumps:${c}`, code: c, label: '起跳次數（已確認，下限）', cells: [{ code: c, value: J.count, unit: '次', digits: 0 }] },
+        { key: `jsm:${c}`, code: c, label: '　其中起跳殺球', cells: [{ code: c, value: J.smash, unit: '次', digits: 0 }] },
+        { key: `jh:${c}`, code: c, label: '　跳躍高度（中位數）', cells: [{ code: c, value: J.median, unit: 'cm', digits: 0, scale: 100 }] },
+        { key: `jmax:${c}`, code: c, label: '　跳躍高度（最高）', cells: [{ code: c, value: J.max, unit: 'cm', digits: 0, scale: 100 }] },
+        { key: `lunge:${c}`, code: c, label: '跨步次數（已確認，下限；前場）', cells: [{ code: c, value: L.count, unit: '次', digits: 0 }, { code: c, value: L.front, unit: '次', digits: 0 }] },
+        { key: `start:${c}`, code: c, label: '啟動延遲（中位數）', cells: [{ code: c, value: S.value, unit: '秒', digits: 2 }] },
+      ] : []),
       { key: `base:${c}`, code: c, label: '回位比例（對方擊球時離中心 ≤ 1.0 m）', cells: [{ code: c, value: B.ratio, unit: '', digits: 2 }] },
     );
   }

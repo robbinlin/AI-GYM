@@ -57,10 +57,13 @@ const checkRally = (M) => {
   assert.ok(b.cover >= 0.9, `σ 0.15 m：±2σ 涵蓋 ${b.cover.toFixed(3)}`);
 };
 test('每回合距離：sim.js 真值加 σ = 0.05／0.15 m、12.5 筆／秒，誤差中位數 ≤ 8／15 %；σ = 0.15 m 時真值在 ±2σ 內 ≥ 90 %', () => checkRally(SL));
-test('每回合距離：σ = 0.05 m 時真值在 ±2σ 內 ≥ 90 %', { todo: '約 65 %：0.3 m/s 的靜止門檻把模擬真值裡的慢速晃動去掉了（偏低約 7 %），共用誤差模型的平滑項沒有涵蓋這一部分；load-core.js 不能改，已寫進 PLATFORM_REQUESTS.md' }, () => {
-  const a = rallyEval(SL, 0.05);
+const checkCover05 = (M) => {
+  // 加了靜止門檻項（sci-load.js 的 withDeadband）之後：σ = 0.05 m 也要涵蓋 ≥ 90 %（原本 65 %）
+  const a = rallyEval(M, 0.05);
+  console.log(`  σ 0.05 m：±2σ 涵蓋 ${(a.cover * 100).toFixed(1)} %（偏差 ${(a.bias * 100).toFixed(1)} %、n=${a.n}）`);
   assert.ok(a.cover >= 0.9, `σ 0.05 m：±2σ 涵蓋 ${a.cover.toFixed(3)}（偏差 ${a.bias.toFixed(3)}）`);
-});
+};
+test('每回合距離：σ = 0.05 m 時真值在 ±2σ 內 ≥ 90 %（靜止門檻項）', () => checkCover05(SL));
 
 const checkSums = (M) => {
   const { m, sim } = truthMatch(3, 0.05);
@@ -74,6 +77,7 @@ const checkSums = (M) => {
   const rest = Math.sqrt(per.reduce((a, x) => a + x.raw.distance.bias ** 2 + x.raw.distance.smooth ** 2 + x.raw.distance.sampling ** 2, 0));
   close(G.match.err, Math.hypot(sc, rest), 1e-9, '整場的 ±');
   close(G.games.reduce((a, g) => a + (g.dist.value || 0), 0), G.match.value, 1e-9, '各局相加＝整場');
+  assert.ok(per.every(x => x.raw.sigmaK === m.track.load.sigmaK.near), '近端用近端半場的比例尺誤差');
   // 遠端的時段不加總
   const farCode = code === 'Us_A' ? 'Opp_1' : 'Us_A';
   const F = M.distGames(m, farCode);
@@ -136,14 +140,16 @@ test('每局的工作／休息與速度區間：照局拆開', () => {
 function baseTree() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-base-'));
   try {
-    const tar = execFileSync('git', ['-C', ROOT, 'archive', 'HEAD', 'js'], { maxBuffer: 1 << 28 });
+    // 基準＝這個分支和運科整合分支的分岔點（不是 HEAD：提交之後 HEAD 就是這個分支自己）
+    const base = execFileSync('git', ['-C', ROOT, 'merge-base', 'HEAD', 'origin/integration/sports-science']).toString().trim();
+    const tar = execFileSync('git', ['-C', ROOT, 'archive', base, 'js'], { maxBuffer: 1 << 28 });
     execFileSync('tar', ['-x', '-C', dir], { input: tar });
     return dir;
   } catch { fs.rmSync(dir, { recursive: true, force: true }); return null; }
 }
-test('沒有 match.sci、track.hi 的紀錄：badmintonLoad、movementStats、兩份既有 CSV 和基準分支（git HEAD）逐項相同', async (t) => {
+test('沒有 match.sci、track.hi 的紀錄：badmintonLoad、movementStats、兩份既有 CSV 和基準分支（和 origin/integration/sports-science 的分岔點）逐項相同', async (t) => {
   const dir = baseTree();
-  if (!dir) { t.skip('沒有 git，無法取出基準分支'); return; }
+  if (!dir) { t.skip('沒有 git 或找不到 origin/integration/sports-science，無法取出基準分支'); return; }
   try {
     const B = (p) => import(pathToFileURL(path.join(dir, 'js/sports/badminton', p)).href);
     const [bLoad, bStats, bExp, bModel] = await Promise.all([B('load.js'), B('stats.js'), B('export.js'), B('model.js')]);
@@ -177,5 +183,7 @@ test('sci-load.js：故意改壞一行，檢查都會抓到', async () => {
     ['沒有 track.hi 也不退回', [['const arr = useHi ? hi : (match.track?.players?.[code] || []).filter(inW);', 'const arr = hi;']]],
     ['RPE 寫成估計', [["level: 'measure', missing: ok ? [] : ['自覺強度（RPE 0–10）與時間（分鐘）'],", "level: 'estimate', missing: ok ? [] : ['自覺強度（RPE 0–10）與時間（分鐘）'],"]]],
     ['RPE × 小時', [['return gated(GATES, \'rpeLoad\', est(ok ? rpe * minutes : null', 'return gated(GATES, \'rpeLoad\', est(ok ? rpe * minutes / 60 : null']]],
-  ], [['回合', checkRally], ['加總', checkSums], ['換邊', checkSides], ['來源', checkHi], ['摘要', checkSummary]]);
+      ['沒有靜止門檻項', [['err: Math.hypot(r.distance.err, db) } };', 'err: r.distance.err } };']]],
+    ['近端用遠端的比例尺', [['withDeadband(loadWithError(S.near, { sigmaK: info ? info.sigmaK.near : NaN,', 'withDeadband(loadWithError(S.near, { sigmaK: info ? info.sigmaK.far : NaN,']]],
+  ], [['回合', checkRally], ['涵蓋', checkCover05], ['加總', checkSums], ['換邊', checkSides], ['來源', checkHi], ['摘要', checkSummary]]);
 });

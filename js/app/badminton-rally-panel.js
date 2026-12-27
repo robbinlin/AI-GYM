@@ -6,7 +6,7 @@
 // 沒有 track.load（舊紀錄）時只畫軌跡、不給距離。示意連線一律虛線、半透明、直線，兩端空心圓，下一拍發生後才畫上一拍的線，
 // 回合最後一拍沒有線（標了落點區才畫到該區中心，端點「×」並標「標記的落點區」），圖例常駐一行；兩端任一擊球是自動未確認的 → 再淡一階。
 import { rallyTrail, rallyClock, shotIntervals, hitLinks, LINK_LEGEND } from '../sports/badminton/sci-trail.js';
-import { rallyFacts, FACTS_TITLE, playerName } from '../sports/badminton/sci-facts.js';
+import { rallyFacts, FACTS_TITLE, playerName, pmStr } from '../sports/badminton/sci-facts.js';
 import { fmtEst, fmtNum } from '../sports/shared/estimate.js';
 import { nearTeamAt, sideChangesOf } from '../sports/badminton/rules.js';
 import { isDoubles } from '../sports/badminton/vocab.js';
@@ -34,17 +34,21 @@ export function panelData(match, t, o = {}) {
   const i = rallyIndexAt(match, t);
   if (i < 0) return { i, rally: null };
   const r = match.rallies[i];
-  const key = `${i}|${Math.floor(t * 2)}|${o.links ? 1 : 0}`;
-  let c = cache.get(match); if (!c) { c = new Map(); cache.set(match, c); }
-  if (c.has(key)) return c.get(key);
-  if (c.size > 400) c.clear();
-  const trail = rallyTrail(match, r.id, t);
+  // 計時、軌跡、示意連線照播放時刻算（便宜）；距離與事實句每 0.5 秒算一次（快取）
+  const trail = rallyTrail(match, r.id, t, { dist: false });
   const clk = rallyClock(match, i, t);
   const links = o.links ? hitLinks(match, r.id, t) : [];
-  const facts = fin(r.tEnd) && t >= r.tEnd ? rallyFacts(match, r.id) : null;   // 回合結束後才陳述
-  const d = { i, rally: r, trail, clock: clk, links, facts, hasFar: trail.players.some(p => p.far.length > 0) };
-  c.set(key, d);
-  return d;
+  const key = `${i}|${Math.floor(t * 2)}`;
+  let c = cache.get(match); if (!c) { c = new Map(); cache.set(match, c); }
+  if (c.size > 400) c.clear();
+  if (!c.has(key)) {
+    const full = rallyTrail(match, r.id, Math.floor(t * 2) / 2 + 0.499);
+    c.set(key, { dist: full.dist, facts: fin(r.tEnd) && t >= r.tEnd ? rallyFacts(match, r.id) : null });   // 回合結束後才陳述
+  }
+  const cached = c.get(key);
+  trail.dist = cached.dist;
+  const facts = fin(r.tEnd) && t >= r.tEnd ? (cached.facts || rallyFacts(match, r.id)) : null;
+  return { i, rally: r, trail, clock: clk, links, facts, hasFar: trail.players.some(p => p.far.length > 0) };
 }
 
 /** 俯視球場的座標換算：近端（此刻靠近鏡頭的隊）在下方。box：{x,y,w,h}。 */
@@ -63,7 +67,7 @@ function courtMap(match, t, box) {
  */
 export function drawRallyPanel(g, match, t, box, s, o = {}) {
   const D = panelData(match, t, o);
-  const out = { rally: D.rally?.id || null, segments: { near: 0, far: 0 }, farLegend: false, linkLegend: false, links: 0, dashed: true, facts: [] };
+  const out = { rally: D.rally?.id || null, segments: { near: 0, far: 0 }, farLegend: false, linkLegend: false, links: 0, facts: [] };
   g.save();
   g.textBaseline = 'middle'; g.textAlign = 'left';
   // 標題列：回合計時（courtOnly：只畫球場，文字由 DOM 顯示）
@@ -120,7 +124,7 @@ export function drawRallyPanel(g, match, t, box, s, o = {}) {
       const e = D.trail.dist[p.code];
       if (!e) continue;
       const j = D.trail.jumps[p.code];
-      line(`${playerName(match, p.code)}：移動 ${fmtEst(e, { unit: 'm', digits: 1 })}${fin(j) && j > 0 ? `；起跳 ${j} 次` : ''}`, `600 ${s * 0.78}px ${FONT_BODY}`, PLAYER_COLOR[p.code] || INK);
+      line(`${playerName(match, p.code)}：移動 ${fmtEst(e, { unit: 'm', digits: 1 })}${fin(j) && j > 0 ? `；起跳 ${j} 次（已確認）` : ''}`, `600 ${s * 0.78}px ${FONT_BODY}`, PLAYER_COLOR[p.code] || INK);
     }
     if (!D.trail.hasLoad) line('沒有校正資訊（舊紀錄）：只畫軌跡、不算距離', `500 ${s * 0.7}px ${FONT_BODY}`, MUTED);
     if (D.hasFar) { line(FAR_LEGEND, `500 ${s * 0.7}px ${FONT_BODY}`, MUTED); out.farLegend = true; }
@@ -185,7 +189,9 @@ export function createRallyPanel(o) {
       const e = D.trail.dist[p.code];
       if (!e) continue;
       const j = D.trail.jumps[p.code];
-      dist.append(h('p', { class: 'bm-rp-row' }, h('b', { style: `color:${PLAYER_COLOR[p.code]}` }, playerName(m, p.code)), '　移動 ', estEl(e, { unit: 'm', digits: 1, name: '這一回合的移動距離' }) || '—', Number.isFinite(j) ? `　起跳 ${j} 次` : ''));
+      const pend = D.trail.pending?.[p.code] || 0;
+      dist.append(h('p', { class: 'bm-rp-row' }, h('b', { style: `color:${PLAYER_COLOR[p.code]}` }, playerName(m, p.code)), '　移動 ', estEl(e, { unit: 'm', digits: 1, name: '這一回合的移動距離' }) || '—',
+        Number.isFinite(j) && j > 0 ? `　起跳 ${j} 次（已確認）` : '', pend > 0 ? h('span', { class: 'fine' }, `　待確認的起跳 ${pend} 次`) : null));
     }
     if (D.rally && !D.trail.hasLoad) dist.append(h('p', { class: 'fine' }, '這份紀錄沒有校正資訊（舊紀錄）：只畫軌跡、不算距離。'));
     if (D.hasFar) dist.append(h('p', { class: 'fine bm-rp-far' }, FAR_LEGEND));
@@ -204,7 +210,7 @@ export function createRallyPanel(o) {
         const iv = shotIntervals(m, D.i);
         const rows = D.rally.shots.map((s, k) => {
           const x = iv[k];
-          const ivText = x?.interval ? (x.interval.show ? (x.interval.level === 'measure' ? fmtNum(x.interval.value, x.digits) : `${fmtNum(x.interval.value, x.digits)} ± ${fmtNum(x.interval.err, x.digits === 1 ? 1 : 2)}`) : x.interval.reason) : '';
+          const ivText = x?.interval ? (x.interval.show ? (x.interval.level === 'measure' ? fmtNum(x.interval.value, x.digits) : `${pmStr(x.interval.value, x.interval.err, x.digits)}（估計）`) : x.interval.reason) : '';
           return h('tr', { class: `bm-rp-shot${Number.isFinite(s.t) && s.t <= (o.video.currentTime ?? 0) + 1e-6 ? ' done' : ''}`, tabindex: '0', 'data-t': Number.isFinite(s.t) ? String(s.t) : '', onclick: () => Number.isFinite(s.t) && o.onSeek(s.t), onkeydown: (ev) => { if (ev.key === 'Enter' && Number.isFinite(s.t)) o.onSeek(s.t); } },
             h('td', {}, String(s.no)), h('td', {}, s.player ? `${s.team === 'Us' ? '我方' : '對方'} ${s.player}` : s.team === 'Us' ? '我方' : '對方'), h('td', { class: 'mono' }, clock(s.t)),
             h('td', { class: 'mono bm-rp-iv' }, ivText, x?.suggested && x.interval ? h('span', { class: 'bm-small' }, '建議') : null), h('td', {}, s.type || '—'), h('td', { class: 'fine' }, SRC_TAG[x?.src] || ''));

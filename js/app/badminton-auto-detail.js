@@ -180,15 +180,16 @@ export function createDetailCard(o) {
     const m = D.result.match;
     const plan = S.plan;
     const rallies = m.rallies.filter(r => Number.isFinite(r.tStart) && Number.isFinite(r.tEnd));
-    host.append(h('p', { class: 'fine' }, '用影片原始幀率（上限每秒 60 格）再看一次回合中的近端球員，量起跳（滯空、高度）、跨步與啟動。遠端球員畫面裡太小，不細看。結果是估計值，可以在分析頁的事件清單逐一確認或否決。'));
+    host.append(h('p', { class: 'fine' }, '用影片原始幀率（上限每秒 60 格）再看一次回合中的近端球員，找起跳（滯空、高度）、跨步與啟動的候選。遠端球員畫面裡太小，不細看。找到的起跳與跨步只是候選（實拍檢查的誤報多），要在分析頁的事件清單確認後才計入次數、高度與功率。'));
     if (!plan) { host.append(h('p', { class: 'status' }, '還沒有可以細看的回合。')); return; }
     const covered = Object.values(m.sci?.meta?.coverage || {}).flat();
     if (plan.tooSmall) host.append(h('p', { class: 'status', id: 'bma-detail-small' }, `球員在畫面裡太小（近端身高約 ${Math.round(plan.bodyPx)} px，要至少 ${MIN_BODY_PX} px），不細看。`));
     else if (!plan.rallies.length) host.append(h('p', { class: 'status' }, '找不到近端球員的外框，不能細看。'));
     else host.append(h('p', { id: 'bma-detail-est' }, `${plan.rallies.length} 個回合、每秒 ${plan.fps} 格、約 ${Math.round(plan.cost.poses)} 次姿勢：估計約 ${fmtSec(plan.cost.sec)}（每 1 秒回合約多 ${plan.perRallySec != null ? plan.perRallySec.toFixed(1) : '—'} 秒）。`));
     const bar = h('div', { class: 'progress', id: 'bma-detail-progress' }, h('i', { style: 'width:0%' }));
-    const status = h('p', { class: 'status', id: 'bma-detail-status', role: 'status' }, msg || (covered.length ? `已細看 ${new Set(covered).size} 個回合：起跳 ${m.sci.jumps.length} 次、跨步 ${m.sci.lunges.length} 次、啟動 ${m.sci.starts.length} 次。` : ''));
-    const start = h('button', { type: 'button', class: 'btn primary', id: 'bma-detail-start', disabled: plan.tooSmall || !plan.rallies.length || S.running || !D.url ? true : null, onclick: () => run() }, covered.length ? '重新細看' : '開始細看');
+    const status = h('p', { class: 'status', id: 'bma-detail-status', role: 'status' }, msg || (covered.length ? `已細看 ${new Set(covered).size} 個回合：起跳候選 ${m.sci.jumps.length} 個、跨步候選 ${m.sci.lunges.length} 個、啟動 ${m.sci.starts.length} 次（候選確認後才計入）。` : ''));
+    // 重新細看：時間重疊的事件會沿用之前的確認／否決與人工修正（sci-events.js 的 applySci），其餘重新找
+    const start = h('button', { type: 'button', class: 'btn primary', id: 'bma-detail-start', disabled: plan.tooSmall || !plan.rallies.length || S.running || !D.url ? true : null, onclick: () => { if (covered.length && !window.confirm('重新細看：時間對得上的事件會保留確認、否決與修正，其餘的候選會重新找。要繼續嗎？')) return; run(); } }, covered.length ? '重新細看' : '開始細看');
     const stop = h('button', { type: 'button', class: 'btn', id: 'bma-detail-stop', disabled: S.running ? null : true, onclick: () => { S.abort?.abort(); status.textContent = '停止中，保留已完成的回合…'; } }, '停止（保留已完成的回合）');
     host.append(bar, status, h('div', { class: 'actions' }, start, stop));
     if (!D.url) host.append(h('p', { class: 'fine' }, '這次的結果沒有對應的影片（模擬資料），不能細看。'));
@@ -204,7 +205,7 @@ export function createDetailCard(o) {
     D.result.match = m;
     S.last = { ...res, built: { jumps: built.sci.jumps.length, lunges: built.sci.lunges.length, starts: built.sci.starts.length, tooSmall: built.tooSmall.length, warnings: built.warnings } };
     S.running = false; S.abort = null;
-    render(`${res.aborted ? '已停止。' : '完成。'}細看了 ${res.done.length}／${S.plan.rallies.length} 個回合：起跳 ${built.sci.jumps.length} 次、跨步 ${built.sci.lunges.length} 次、啟動 ${built.sci.starts.length} 次${res.msPerPose ? `（每次姿勢約 ${Math.round(res.msPerPose)} ms）` : ''}。`);
+    render(`${res.aborted ? '已停止。' : '完成。'}細看了 ${res.done.length}／${S.plan.rallies.length} 個回合：起跳候選 ${built.sci.jumps.length} 個、跨步候選 ${built.sci.lunges.length} 個、啟動 ${built.sci.starts.length} 次（候選要在分析頁的事件清單確認後才計入）${res.msPerPose ? `（每次姿勢約 ${Math.round(res.msPerPose)} ms）` : ''}。`);
     o.onApplied?.(m);
   }
   const progress = (p) => { if (!S.ui) return; S.ui.bar.firstChild.style.width = `${(p.fraction * 100).toFixed(1)}%`; S.ui.status.textContent = `細看中… 第 ${Math.min(p.total, p.done + 1)}／${p.total} 個回合，剩約 ${fmtSec(p.etaSec)}`; };

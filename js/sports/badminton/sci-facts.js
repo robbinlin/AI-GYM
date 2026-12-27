@@ -23,11 +23,17 @@ export const NO_FACTS = '這一回合沒有可陳述的量測';
 export const AUTO_SUFFIX = '（自動，未確認）';
 export const FACTS_TITLE = '本回合量到的';
 /** 模板（固定順序＝同分時的順序）。text(v) 只用數字與名稱組句子。 */
+/** 「數 ± 誤差」：誤差四捨五入後是 0 時多給一位（「± 0.0」讀起來像完全確定）。 */
+export function pmStr(v, e, d) {
+  let de = d;
+  while (de < d + 3 && Math.round(Math.abs(e) * 10 ** de) === 0) de++;
+  return `${fmtNum(v, d)} ± ${fmtNum(e, de)}`;
+}
 export const FACT_TEMPLATES = [
   { id: 'shots', metrics: ['shots', 'duration'], text: (v) => `本回合 ${v.n} 拍、${fmtNum(v.sec, 1)} 秒${v.most ? '，是這一局拍數最多的回合' : ''}。` },
   { id: 'interval', metrics: ['interval'], text: (v) => `擊球間隔中位數 ${v.med}秒；最短 ${v.min}秒（第 ${v.k} 拍）。` },
-  { id: 'dist', metrics: ['distRally', 'jumpCount'], text: (v) => `${v.name} 移動 ${fmtNum(v.d, 1)} ± ${fmtNum(v.e, 1)} m（估計）${v.j != null ? `；起跳 ${v.j} 次` : ''}。` },
-  { id: 'base', metrics: ['baseDist'], text: (v) => `對方擊球時，${v.name} 離場地中心的距離中位數 ${fmtNum(v.d, 1)} ± ${fmtNum(v.e, 1)} m（估計）。` },
+  { id: 'dist', metrics: ['distRally', 'jumpCount'], text: (v) => `${v.name} 移動 ${pmStr(v.d, v.e, 1)} m（估計）${v.j != null ? `；起跳 ${v.j} 次` : ''}。` },
+  { id: 'base', metrics: ['baseDist'], text: (v) => `對方擊球時，${v.name} 離場地中心的距離中位數 ${pmStr(v.d, v.e, 1)} m（估計）。` },
   { id: 'jumps', metrics: ['jumpCount'], text: (v) => `${v.name} 起跳 ${v.n} 次，其中起跳殺球 ${v.k} 次。` },
   { id: 'lunges', metrics: ['lungeCount'], text: (v) => `${v.name} 跨步 ${v.n} 次（前場 ${v.f} 次）。` },
 ];
@@ -104,7 +110,7 @@ export function rallyFacts(match, rallyId, o = {}) {
     const minRow = ivRows.reduce((a, b) => (b.interval.value < a.interval.value ? b : a));
     const est0 = ivRows.some(x => x.interval.level === 'estimate');
     const dg = Math.min(...ivRows.map(x => x.digits));
-    const fmtI = (e, err) => (est0 ? `${fmtNum(e, dg)} ± ${fmtNum(err, dg === 1 ? 1 : 2)} ` : `${fmtNum(e, dg)} `);
+    const fmtI = (e, err) => (est0 ? `${pmStr(e, err, dg)} ` : `${fmtNum(e, dg)} `);
     const mErr = 1.25 * median(ivRows.map(x => x.interval.err)) / Math.sqrt(ivRows.length);
     const v = { med: fmtI(me.interval, mErr), min: fmtI(minRow.interval.value, minRow.interval.err), k: minRow.no };
     add('interval', v, me.interval, all.map(x => vals.get(x.id).interval), ivRows.some(x => x.suggested), est0 ? 'estimate' : 'measure');
@@ -119,7 +125,8 @@ export function rallyFacts(match, rallyId, o = {}) {
       const pool = all.map(x => { const e = distRally(match, code, x.id).near; return e.show ? e.value : null; });
       add('dist', { name, d: d.value, e: d.err, j: jOk ? J.n : null }, d.value, pool, me.auto || (jOk && J.unconfirmed > 0), 'estimate');
     } else if (jOk && J.n > 0) {
-      add('jumps', { name, n: J.n, k: J.smash.show ? match.sci.jumps.filter(e => e.player === code && e.smash && e.ok !== false && e.tTo >= w.a - 0.5 && e.tTo <= w.b + 0.5).length : 0 }, J.n, all.map(x => jumpSummary(match, code, { rallyIds: [x.id] }).n), J.unconfirmed > 0, J.count.level);
+      // 次數與「其中起跳殺球」都只算確認過的（同一份清單，子集不會比總數多）
+      add('jumps', { name, n: J.n, k: J.smash.show ? J.smash.value : 0 }, J.n, all.map(x => jumpSummary(match, code, { rallyIds: [x.id] }).n), J.unconfirmed > 0, J.count.level);
     }
     const B = baseDistSummary(match, code, { rallyIds: [rallyId] });
     if (B.n >= 3 && B.value.show) {
@@ -128,7 +135,8 @@ export function rallyFacts(match, rallyId, o = {}) {
     }
     if (match.sci) {
       const L = lungeSummary(match, code, { rallyIds: [rallyId] });
-      if (L.n > 0 && L.count.show) add('lunges', { name, n: L.n, f: match.sci.lunges.filter(e => e.player === code && e.ok !== false && e.t >= w.a - 0.5 && e.t <= w.b + 0.5 && e.netDist <= 3).length }, L.n, all.map(x => lungeSummary(match, code, { rallyIds: [x.id] }).n), match.sci.lunges.some(e => e.player === code && e.ok !== true && e.t >= w.a - 0.5 && e.t <= w.b + 0.5), L.count.level);
+      // 次數與前場次數都來自 lungeSummary 的同一份（確認過的）清單；字尾依實際計入的事件（都確認過 → 不加「自動，未確認」）
+      if (L.n > 0 && L.count.show) add('lunges', { name, n: L.n, f: L.front.show ? L.front.value : 0 }, L.n, all.map(x => lungeSummary(match, code, { rallyIds: [x.id] }).n), false, L.count.level);
     }
   }
   if (!cands.length) return [{ id: 'none', text: NO_FACTS, metrics: [], level: null, auto: false }];

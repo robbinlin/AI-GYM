@@ -29,6 +29,8 @@ export const FOOT_DEFAULTS = {
   baseY: 3.35,          // 半場幾何中心離網的距離（單打、雙打都一樣：x = 0, |y| = 3.35）
   frontCourt: 3.0,      // 前場＝離網 ≤ 3 m
   onsetJitter: 0.015,   // 門檻穿越的時刻抖動（秒，和一格的誤差平方和）
+  onsetBias: 0.03,      // 起動門檻造成、不會平均掉的偏差（秒；合成：0.02–0.06）
+  posFloor: 0.05,       // 近端位置雜訊的下限（m，規格 B.1 的 σp ≈ 0.05–0.10）
 };
 /** 擊球時刻的 1 個標準差（秒，SCIENCE_SPEC A.3 的表）。 */
 export const HIT_SD = { frame: 0.04, key: 0.15, audio: 0.015, pose: 0.08 };
@@ -138,7 +140,12 @@ export function detectStarts(series, cam, oppHits, o = {}) {
       return { x: a.x + (b.x - a.x) * w, y: a.y + (b.y - a.y) * w };
     };
     const p0 = at(tOnset), p1 = at(tOnset + 0.5);
-    out.push({ afterShot: h.no, tHit: h.t, tOnset, d05: p0 && p1 ? Math.hypot(p1.x - p0.x, p1.y - p0.y) : null, noise, noisy, src: 'auto' });
+    // 起動時刻的不確定：一格、門檻穿越的抖動，與「往回推」那一段的一半（2 倍到 4 倍穿越點之間越長，往回推得越遠、越不準）
+    const sOn = Math.hypot(dtS, P.onsetJitter, back / 2);
+    // 0.5 秒窗的終點速度：起動時刻差 δ，位移差約 v(終點)·δ（起動時速度近 0）
+    const pe = at(tOnset + 0.5), pe2 = at(tOnset + 0.6);
+    const vEnd = pe && pe2 ? Math.hypot(pe2.x - pe.x, pe2.y - pe.y) / 0.1 : null;
+    out.push({ afterShot: h.no, tHit: h.t, tOnset, sdOnset: sOn, vEnd, d05: p0 && p1 ? Math.hypot(p1.x - p0.x, p1.y - p0.y) : null, noise, noisy, src: 'auto' });
   }
   return out;
 }
@@ -187,7 +194,7 @@ export function detectLunges(series, cam, ownHits, o = {}) {
     const front = side === 'L' ? s.L : s.R;
     const sp = fin(o.sigmaP) ? o.sigmaP : 0.08;
     const sz = fin(o.sigmaPx) && fin(o.mPerPx) ? o.sigmaPx * o.mPerPx : 0.03;
-    out.push({ shotNo: h.no, t: best.t, stride: best.stride, hipDrop: best.hipDrop, hipStand, side, netDist: Math.abs(front.y), sdStride: Math.hypot(Math.SQRT2 * sp, best.stride * (o.sigmaK || 0)), sdHipDrop: Math.hypot(Math.SQRT2 * sz, best.hipDrop * (fin(o.sigmaK) ? o.sigmaK : 0.05)), src: 'auto', ok: null });
+    out.push({ shotNo: h.no, t: best.t, stride: best.stride, hipDrop: best.hipDrop, hipStand, side, netDist: Math.abs(front.y), sdStride: Math.hypot(Math.SQRT2 * Math.max(sp, P.posFloor), best.stride * (o.sigmaK || 0)), sdHipDrop: Math.hypot(Math.SQRT2 * sz, best.hipDrop * (fin(o.sigmaK) ? o.sigmaK : 0.05)), src: 'auto', ok: null });
   }
   return out;
 }
@@ -202,6 +209,9 @@ function eventsOf(match, kind, code, o = {}) {
 }
 const shotAt = (match, t) => { for (const r of match.rallies) for (const s of r.shots) if (fin(s.t) && Math.abs(s.t - t) < 1e-3) return s; return null; };
 const noSci = (key, why = '資料不足：要先做「運科細看」（近端球員）') => gated(GATES, key, est(null, null, { level: 'estimate', noValueReason: why }));
+/** 這位球員有沒有細看過（細看只做近端球員；遠端或沒看過的球員，姿勢類指標一律不給，也不寫 0）。 */
+export const examined = (match, code) => (match.sci?.meta?.coverage?.[code] || []).length > 0 || (match.sci?.jumps || []).some(e => e.player === code) || Object.prototype.hasOwnProperty.call(match.sci?.bodyPx || {}, code);
+const FAR_WHY = '遠端球員或沒有細看過：姿勢類的數字不給';
 const iqr = (a) => { const q1 = quantile(a, 0.25), q3 = quantile(a, 0.75); return fin(q1) && fin(q3) ? [q1, q3] : null; };
 
 /**
@@ -211,6 +221,7 @@ const iqr = (a) => { const q1 = quantile(a, 0.25), q3 = quantile(a, 0.75); retur
 export function startDelaySummary(match, code, o = {}) {
   const sci = match.sci;
   if (!sci) return { n: 0, value: noSci('startDelay') };
+  if (!examined(match, code)) return { n: 0, value: noSci('startDelay', FAR_WHY) };
   const all = eventsOf(match, 'starts', code, o);
   const fps = sci.fps;
   const withSrc = all.map(e => ({ e, src: hitSrcOf(shotAt(match, e.tHit)) }));
@@ -221,7 +232,8 @@ export function startDelaySummary(match, code, o = {}) {
   const sOn = Math.hypot(1 / fps, FOOT_DEFAULTS.onsetJitter);
   const sig = good.length ? Math.sqrt(good.reduce((a, x) => a + HIT_SD[x.src] ** 2 + sOn * sOn, 0) / good.length) : NaN;
   const value = d.length ? median(d) : null;
-  const err = d.length ? MEDIAN_K * sig / Math.sqrt(d.length) : NaN;
+  // ± ＝ 隨機的部分 ÷ √N 再加上門檻造成、不會平均掉的偏差（onsetBias）
+  const err = d.length ? Math.hypot(MEDIAN_K * sig / Math.sqrt(d.length), FOOT_DEFAULTS.onsetBias) : NaN;
   let level = 'estimate', why = '';
   if (fps < 25) { level = 'hidden'; why = `細看的幀率 ${fps} fps 低於 25 fps`; }
   else if (d.length < 10) {
@@ -231,7 +243,7 @@ export function startDelaySummary(match, code, o = {}) {
   const e = est(value, err, {
     level, hiddenReason: why,
     inputs: { n: { value: d.length, label: '次數', digits: 0 }, sig: { value: sig, label: '單次的 1 個標準差（秒）', digits: 3 } },
-    formula: '中位數（近端球員開始移動的時刻 − 對方擊球的時刻）；± ≈ 1.25 × 單次的 σ ÷ √N，單次 σ = √(擊球時刻² + 起動偵測²)',
+    formula: '中位數（近端球員開始移動的時刻 − 對方擊球的時刻）；± ≈ 1.25 × 單次的 σ ÷ √N，單次 σ = √(擊球時刻² + 起動偵測²)，再和門檻的偏差 0.03 秒平方和',
     note: `開始移動＝髖中點地面速度連續 3 格超過靜止雜訊的 4 倍，往回推到越過 2 倍的那一格。可為負（預判）。門檻會讓時刻偏晚約 0.02–0.06 秒（沒有從數字裡扣掉）。這是步法啟動的描述量，不是反應時間。${good.length < all.length ? `擊球時刻只用姿勢或邊播邊按、或雜訊太大的 ${all.length - good.length} 次沒有算。` : ''}`,
     refs: ['Uzu et al. 2009（分腿墊步與反應，網球，不是羽球）'],
   });
@@ -241,12 +253,18 @@ export function startDelaySummary(match, code, o = {}) {
 /** 第一步位移（啟動後 0.5 秒內的地面位移）中位數與平均速度。 */
 export function firstStepSummary(match, code, o = {}) {
   if (!match.sci) return { n: 0, value: noSci('firstStep'), speed: noSci('firstStep') };
+  if (!examined(match, code)) return { n: 0, value: noSci('firstStep', FAR_WHY), speed: noSci('firstStep', FAR_WHY) };
   const ev = eventsOf(match, 'starts', code, o).filter(e => fin(e.d05) && !e.noisy);
   if (!ev.length) return { n: 0, value: noSci('firstStep', '沒有量到啟動'), speed: noSci('firstStep', '沒有量到啟動') };
   const v = median(ev.map(e => e.d05));
-  const sd = median(ev.map(e => (fin(e.sdD05) ? e.sdD05 : NaN)).filter(fin)) ?? NaN;
-  const err = MEDIAN_K * sd / Math.sqrt(ev.length);
-  const mk = (val, er, unit) => gated(GATES, 'firstStep', est(val, er, { level: 'estimate', formula: unit === 'm' ? '中位數（啟動後 0.5 秒內的地面位移）' : '第一步位移 ÷ 0.5 秒', note: '單次的 ± ＝ √2 × 位置雜訊（兩端）與比例尺誤差的平方和；中位數的 ± ≈ 1.25 × 單次 ÷ √N。只算近端。', inputs: { n: { value: ev.length, label: '次數', digits: 0 } } }));
+  // 單次的 ±（隨機的部分）：√2 × 位置雜訊（至少 0.05 m，規格 B.1）＋ 終點速度 × 起動時刻的不確定
+  const sk = match.track?.load?.sigmaK?.near ?? 0.03;
+  const sp = Math.max(match.sci.meta?.sigmaP?.[code] ?? 0, FOOT_DEFAULTS.posFloor);
+  const sdRand = ev.map(e => Math.hypot(Math.SQRT2 * sp, fin(e.vEnd) && fin(e.sdOnset) ? e.vEnd * e.sdOnset : 0.1));
+  // 中位數的 ±：隨機的部分 ÷ √N，加上不會平均掉的部分（門檻讓起動偏一個方向 ONSET_BIAS 秒 × 終點速度、比例尺誤差）
+  const vE = median(ev.map(e => e.vEnd).filter(fin)) ?? 2;
+  const err = Math.hypot((ev.length > 1 ? MEDIAN_K : 1) * median(sdRand) / Math.sqrt(ev.length), vE * FOOT_DEFAULTS.onsetBias, v * sk);
+  const mk = (val, er, unit) => gated(GATES, 'firstStep', est(val, er, { level: 'estimate', formula: unit === 'm' ? '中位數（啟動後 0.5 秒內的地面位移）' : '第一步位移 ÷ 0.5 秒', note: `單次的 ± ＝ √(2 × 位置雜訊²（至少 ${FOOT_DEFAULTS.posFloor} m）＋（終點速度 × 起動時刻的不確定）²)；中位數的 ± ＝ √((1.25 × 單次 ÷ √N)² ＋（終點速度 × ${FOOT_DEFAULTS.onsetBias} 秒）² ＋（中位數 × 比例尺誤差）²)：起動門檻造成的偏差不會因為次數多而變小。只算近端。`, inputs: { n: { value: ev.length, label: '次數', digits: 0 } } }));
   return { n: ev.length, value: mk(v, err, 'm'), speed: mk(v / 0.5, err / 0.5, 'm/s') };
 }
 
@@ -268,13 +286,14 @@ export function splitSummary(match, code, o = {}) {
 /** 跨步次數（前場／其他）與深度（步幅、髖下降）。 */
 export function lungeSummary(match, code, o = {}) {
   if (!match.sci) return { n: 0, count: noSci('lungeCount'), front: noSci('lungeCount'), stride: noSci('lungeDepth'), hipDrop: noSci('lungeDepth'), hipDropPct: noSci('lungeDepth') };
+  if (!examined(match, code)) return { n: 0, far: true, count: noSci('lungeCount', FAR_WHY), front: noSci('lungeCount', FAR_WHY), stride: noSci('lungeDepth', FAR_WHY), hipDrop: noSci('lungeDepth', FAR_WHY), hipDropPct: noSci('lungeDepth', FAR_WHY) };
   const evAll = eventsOf(match, 'lunges', code, o);
   const ev = evAll.filter(confirmedOrAll);   // 自動找到的跨步確認後才計入（sci-jump.js 的 REQUIRE_CONFIRM）
   const pending = evAll.length - ev.length;
   const nR = rallyWindows(match, o.rallyIds).filter(w => (match.sci.meta?.coverage?.[code] || []).includes(w.id)).length || rallyWindows(match, o.rallyIds).length;
   const unconf = ev.filter(e => e.ok !== true).length;
   const cntErr = unconf ? Math.max(1, Math.sqrt(Math.max(1, nR)) * Math.min(1, unconf / Math.max(1, ev.length))) : 0;
-  const cnt = (n, err, what) => { const e = est(n, err, { level: err > 0 ? 'estimate' : 'measure', formula: what, note: err > 0 ? `自動找的、還沒確認的跨步：每一回合約 ±1 次（${nR} 個回合合計 ±${err.toFixed(1)}）。` : '每一筆都經過人工確認。', refs: ['Kuntze et al. 2010（羽球跨步的生物力學）'] }); if (!e.show && n === 0 && err > 0) e.reason = `次數太少（± ${err.toFixed(1)} 次）`; if (pending > 0 && n === 0) { e.show = false; e.value = null; e.reason = `自動找到 ${pending} 次，要在事件清單確認後才計入`; } return gated(GATES, err > 0 ? 'lungeCount' : 'lungeCountConfirmed', e); };
+  const cnt = (n, err, what) => { const e = est(n, err, { level: err > 0 ? 'estimate' : 'measure', formula: what, note: err > 0 ? `自動找的、還沒確認的跨步：每一回合約 ±1 次（${nR} 個回合合計 ±${err.toFixed(1)}）。` : `已確認的次數，是下限：自動偵測可能漏掉。細看了 ${(match.sci.meta?.coverage?.[code] || []).length} 個回合。`, refs: ['Kuntze et al. 2010（羽球跨步的生物力學）'] }); if (!e.show && n === 0 && err > 0) e.reason = `次數太少（± ${err.toFixed(1)} 次）`; if (pending > 0 && n === 0) { e.show = false; e.value = null; e.reason = `自動找到 ${pending} 次，要在事件清單確認後才計入`; } else if (evAll.length === 0 && n === 0) { e.show = false; e.value = null; e.reason = '細看的回合裡沒有找到（自動偵測可能漏，不寫 0）'; } return gated(GATES, err > 0 ? 'lungeCount' : 'lungeCountConfirmed', e); };
   const front = ev.filter(e => fin(e.netDist) && e.netDist <= FOOT_DEFAULTS.frontCourt);
   const mid = (k, sk, key, unit, f = 1) => {
     if (!ev.length) return noSci(key, pending ? `自動找到 ${pending} 次跨步，確認後才計入` : '沒有跨步');
@@ -382,7 +401,10 @@ export function backToBaseSummary(match, code, o = {}) {
   const pt = (k + 0.5) / (n + 1);
   const phi = (z) => 0.5 * (1 + erf(z / Math.SQRT2));
   const border = Math.sqrt(A.list.reduce((a, q) => { const pr = phi(-Math.abs(q.d - P.baseR) / sp); return a + pr * (1 - pr); }, 0)) / n;
-  const ratio = gated(GATES, 'backToBase', est(k / n, Math.hypot(Math.sqrt(pt * (1 - pt) / n), border), { level: 'estimate', missing: miss, formula: `對方擊球時離基準點 ≤ ${P.baseR} m 的比例（${k}／${n}）`, note: '± 由二項標準誤（加半個的比例）與位置誤差造成的門檻誤判合成。半徑 1.0 m 與基準點（半場幾何中心）是暫定值。' }));
+  // 比例用絕對的門檻（± ≤ 0.15 才顯示）：比例是 0 時「相對誤差」沒有意義（不寫 ±Infinity %）
+  const rErr = Math.hypot(Math.sqrt(pt * (1 - pt) / n), border);
+  const ratio = gated(GATES, 'backToBase', est(k / n, rErr, { level: 'estimate', missing: miss, maxRel: 1e9, formula: `對方擊球時離基準點 ≤ ${P.baseR} m 的比例（${k}／${n}）`, note: '± 由二項標準誤（加半個的比例）與位置誤差造成的門檻誤判合成；± 超過 0.15 時不顯示。半徑 1.0 m 與基準點（半場幾何中心）是暫定值。' }));
+  if (!miss.length && ratio.level !== 'hidden') { ratio.show = rErr <= RATIO_MAX_ERR; ratio.reason = ratio.show ? '' : `估不準：比例的誤差約 ±${rErr.toFixed(2)}（超過 ±${RATIO_MAX_ERR}，次數太少）`; }
   // 回位時間
   const team = code.split('_')[0], b = basePoint(team);
   const wins = rallyWindows(match, o.rallyIds);
@@ -413,6 +435,8 @@ export function backToBaseSummary(match, code, o = {}) {
 }
 function medianDt(s) { const d = []; for (let i = 1; i < s.length; i++) { const x = s[i].t - s[i - 1].t; if (x > 0 && x < 0.5) d.push(x); } return median(d); }
 /** 誤差函數（Abramowitz–Stegun 7.1.26，誤差 < 1.5e-7）。 */
+/** 比例（0–1）的 ± 超過這個就不顯示（絕對門檻）。 */
+export const RATIO_MAX_ERR = 0.15;
 export function erf(x) {
   const t = 1 / (1 + 0.3275911 * Math.abs(x));
   const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);

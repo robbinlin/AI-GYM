@@ -24,8 +24,9 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 /** 細看用的幀率：影片原始幀率，上限 60（120 fps 以上取每 2 格）。 */
 export function detailFps(videoFps) {
   if (!fin(videoFps) || videoFps <= 0) return 25;
-  if (videoFps >= 119) return videoFps / 2 > MAX_DETAIL_FPS ? MAX_DETAIL_FPS : videoFps / 2;
-  return Math.min(MAX_DETAIL_FPS, videoFps);
+  if (videoFps <= MAX_DETAIL_FPS) return videoFps;
+  // 超過 60 fps：每 k 格取一格（k 取最小、讓幀率 ≤ 60），對得上原始的格（120 → 60、100 → 50、240 → 60）
+  return videoFps / Math.ceil(videoFps / MAX_DETAIL_FPS);
 }
 /**
  * 細看的時間估計（秒）：每一格每位近端球員一次姿勢（msPerPose，測試機無顯示卡約 70 ms）。
@@ -89,7 +90,7 @@ export function buildSci(match, detail, cam, o = {}) {
       for (const j of J) {
         const hit = own.find(s => s.t >= j.tTo - 0.1 && s.t <= j.tLand + 0.1);
         const overhead = hit && hit.type ? hitHeight(hit.type) >= 2.0 : false;
-        sci.jumps.push({ ...base, tTo: r3(j.tTo), tLand: r3(j.tLand), tf: r3(j.tf), sdTf: r3(Math.SQRT2 * flightSdEnd(fps)), hipRise: r3(j.hipRise), sdHip: r3(j.sdHip), peakFoot: r3(j.peakFoot), hipTo: r3(j.hipTo), hipLand: r3(j.hipLand), bent: !!j.bent, smash: !!(overhead && categoryOf(hit.type) === 'smash'), shotNo: hit ? hit.no : null, fps, src: 'auto', ok: null });
+        sci.jumps.push({ ...base, tTo: r3(j.tTo), tLand: r3(j.tLand), tf: r3(j.tf), sdTf: r3(Math.SQRT2 * (fin(j.sdEnd) ? j.sdEnd : flightSdEnd(fps))), hipRise: r3(j.hipRise), sdHip: r3(j.sdHip), peakFoot: r3(j.peakFoot), hipTo: r3(j.hipTo), hipLand: r3(j.hipLand), bent: !!j.bent, smash: !!(overhead && categoryOf(hit.type) === 'smash'), shotNo: hit ? hit.no : null, fps, src: 'auto', ok: null });
         flights.push([series[j.i].t, series[j.j].t]);
       }
       // 跨步、啟動、墊步
@@ -129,12 +130,23 @@ function roundAll(o) { const c = {}; for (const [k, v] of Object.entries(o)) c[k
  * 把 buildSci 的結果放進紀錄：覆蓋同一個回合、同一位球員的事件與 track.hi（其他回合保留）。回傳通過 validateMatch 的新紀錄。
  * o.maxHz：存不下時把 track.hi 降成每秒這麼多筆（例如 6.25）。
  */
-export function applySci(match, built, o = {}) {
+export function applySci(match, built0, o = {}) {
+  let built = built0;
   const m = clone(match);
   const old = m.sci && m.sci.version === 1 ? m.sci : null;
   const done = new Set();
   for (const [code, ids] of Object.entries(built.sci.meta?.coverage || {})) for (const id of ids) done.add(`${id}|${code}`);
   const keep = (e) => !done.has(`${e.rally}|${e.player}`);
+  // 重新細看同一個回合時，人做過的事不丟：時間重疊的新事件沿用舊的確認／否決；人工修正過邊界（src 'manual'）的沿用舊的時刻
+  const carry = (kind, list) => list.map(e => {
+    const tOf = (x) => x.tTo ?? x.t;
+    const old = (m.sci?.[kind] || []).find(o => o.player === e.player && !keep(o) && Math.abs(tOf(o) - tOf(e)) < 0.15 && (o.ok != null || o.src === 'manual'));
+    if (!old) return e;
+    const c = { ...e, ok: old.ok };
+    if (old.src === 'manual') { for (const k of ['tTo', 'tLand', 'tf', 't', 'nudged', 'hipRise', 'sdHip']) if (k in old) c[k] = old[k]; c.src = 'manual'; }
+    return c;
+  });
+  built = { ...built, sci: { ...built.sci, jumps: carry('jumps', built.sci.jumps), lunges: carry('lunges', built.sci.lunges) } };
   const sci = {
     version: 1, fps: built.sci.fps, bodyPx: { ...(old?.bodyPx || {}), ...built.sci.bodyPx },
     jumps: [...(old?.jumps || []).filter(keep), ...built.sci.jumps], lunges: [...(old?.lunges || []).filter(keep), ...built.sci.lunges],
@@ -192,8 +204,12 @@ export function nudgeEvent(match, kind, i, edge, frames) {
     if (edge === 'to') e.tTo = r3(e.tTo + frames * dt); else e.tLand = r3(e.tLand + frames * dt);
     if (!(e.tLand > e.tTo + dt / 2)) return match;
     e.tf = r3(e.tLand - e.tTo);
+    // 幾何法（髖部上升）是用自動的邊界算的，姿勢沒有存下來不能重算：修正後拿掉，只留滯空法
+    e.hipRise = null; e.sdHip = null; e.nudged = true;
   } else if (fin(e.t)) e.t = r3(e.t + frames * dt);
-  e.src = 'manual'; e.ok = true;
+  e.src = 'manual';
+  if (e.ok !== false) e.ok = true;   // 否決的事件修正邊界不會被重新計入
+
   return m;
 }
 export { toMatchFrame };

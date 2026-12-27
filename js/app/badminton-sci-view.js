@@ -65,7 +65,7 @@ export function sciSections(app, onChange) {
           h('br'), h('small', { class: 'fine' }, '最高一跳的高度由站立垂直跳的公式（Sayers et al. 1999）換算；套用在殺球起跳是外推，不是量到的力或功率。')),
         h('dt', {}, '啟動延遲（中位數，不是反應時間）'), h('dd', { 'data-k': 'startDelay' }, ev(S.value, '秒', 2, '啟動延遲'), S.iqr && S.value.show ? h('span', { class: 'fine' }, `　四分位距 ${fmtNum(S.iqr[0], 2)}–${fmtNum(S.iqr[1], 2)} 秒（${S.n} 次）`) : null),
         h('dt', {}, '第一步位移（啟動後 0.5 秒）'), h('dd', { 'data-k': 'firstStep' }, ev(F.value, 'm', 2, '第一步位移'), '　平均 ', ev(F.speed, 'm/s', 1, '第一步平均速度')),
-        h('dt', {}, '跨步次數（前場）'), h('dd', { 'data-k': 'lungeCount' }, ev(L.count, '次'), '（前場 ', ev(L.front, '次'), '）'),
+        h('dt', {}, '跨步次數（已確認，下限；前場）'), h('dd', { 'data-k': 'lungeCount' }, ev(L.count, '次'), '（前場 ', ev(L.front, '次'), '）'),
         h('dt', {}, '跨步深度（中位數）'), h('dd', { 'data-k': 'lungeDepth' }, '步幅 ', ev(L.stride, 'm', 2, '步幅'), '　髖下降 ', ev(L.hipDrop, 'cm', 0, '髖下降'), '（', ev(L.hipDropPct, '%', 0, '髖下降比例'), '）')),
       !(inputs.bodyMass[c] > 0) ? bmField : h('p', { class: 'fine' }, `體重 ${inputs.bodyMass[c]} kg（只在這台裝置）`, h('button', { type: 'button', class: 'btn small ghost', onclick: () => { const bm = { ...loadInputs(m.id).bodyMass }; delete bm[c]; setIn({ bodyMass: bm }); } }, '清除')));
   }
@@ -80,7 +80,7 @@ export function sciSections(app, onChange) {
     for (const c of sciCodes) {
       const J = jumpSummary(m, c, { bodyMassKg: inputs.bodyMass[c] });
       jk.push(h('h3', { style: `color:${PLAYER_COLOR[c] || 'inherit'}` }, name(c)),
-        h('dl', { class: 'kv' }, h('dt', {}, '起跳次數'), h('dd', { 'data-k': 'jumpCount' }, ev(J.count, '次')), h('dt', {}, '其中起跳殺球'), h('dd', {}, ev(J.smash, '次')),
+        h('dl', { class: 'kv' }, h('dt', {}, '起跳次數（已確認，下限）'), h('dd', { 'data-k': 'jumpCount' }, ev(J.count, '次')), h('dt', {}, '其中起跳殺球'), h('dd', {}, ev(J.smash, '次')),
           h('dt', {}, '高度（中位數）'), h('dd', { 'data-k': 'jumpHeight' }, ev(J.median, 'cm', 0, '跳躍高度中位數', 100)), h('dt', {}, '高度（最高）'), h('dd', {}, ev(J.max, 'cm', 0, '最高的跳躍', 100))));
     }
     const rows = (m.sci.jumps || []).map((e, i) => ({ e, i })).filter(x => sciCodes.includes(x.e.player));
@@ -93,7 +93,10 @@ export function sciSections(app, onChange) {
         h('td', {}, h('button', { type: 'button', class: 'btn small ghost', onclick: () => app.seek?.(e.tTo) }, clock(e.tTo))),
         h('td', {}, name(e.player)), h('td', { class: 'mono' }, `${fmtNum(e.tf, 2)} ± ${fmtNum(e.sdTf, 2)} 秒`),
         h('td', {}, H.main.show ? estEl({ ...H.main, value: H.main.value * 100, err: H.main.err * 100 }, { unit: 'cm', digits: 0, name: '這一跳的高度' }) : h('span', { class: 'est est-na' }, H.main.reason),
-          H.main.show ? h('small', { class: 'fine' }, ` ${methodName[H.method]}`) : null, H.inconsistent ? h('small', { class: 'bm-small' }, `兩種方法不一致（滯空法 ${fmtNum(H.flight.value * 100, 0)}、髖部 ${fmtNum(H.hip.value * 100, 0)} cm）`) : null, H.bent ? h('small', { class: 'fine' }, ' 落地屈膝：可能高估') : null),
+          H.main.show ? h('small', { class: 'fine' }, ` ${methodName[H.method]}`) : null,
+          // 幾何法只當對照（不一致時也只列出來，不進中位數、最高與功率）
+          H.main.show && H.method === 'flight' && H.hip.show && !H.inconsistent ? h('small', { class: 'fine' }, `（對照：髖部上升 ${fmtNum(H.hip.value * 100, 0)} ± ${fmtNum(H.hip.err * 100, 0)} cm）`) : null,
+          H.inconsistent ? h('small', { class: 'bm-small' }, `兩種方法不一致（滯空法 ${fmtNum(H.flight.value * 100, 0)}、髖部 ${fmtNum(H.hip.value * 100, 0)} cm）：不列入統計`) : null, e.nudged ? h('small', { class: 'fine' }, ' 邊界人工修正過：只用滯空法') : null, H.bent ? h('small', { class: 'fine' }, ' 落地屈膝：可能高估') : null),
         h('td', {}, e.smash ? '是' : '—'), h('td', {}, e.shotNo ? `第 ${e.shotNo} 拍` : '—'), h('td', { 'data-status': status }, status),
         h('td', { class: 'bm-ev-actions' },
           btn('確認', () => setEventOk(m, 'jumps', i, true), { 'data-act': 'ok' }), btn('否決', () => setEventOk(m, 'jumps', i, false), { 'data-act': 'reject' }), btn('復原', () => setEventOk(m, 'jumps', i, null), { 'data-act': 'reset' }),
@@ -136,10 +139,10 @@ export function sciSections(app, onChange) {
     out.push(sec('movepr', '移動（每局／每回合）', '近端時段', ...mk));
   }
 
-  // ---------- 負荷摘要 ----------
+  // ---------- 負荷摘要（只有分析頁這一張表；B.4 的「總結卡一頁」這一輪沒有做，見規格的實作紀錄） ----------
   const S = loadSummary(m, { rpe: inputs.rpe, minutes: inputs.minutes, bodyMass: inputs.bodyMass });
   const cellEl = (c) => (c.scale ? ev(c.value, c.unit, c.digits, '', c.scale) : ev(c.value, c.unit, c.digits));
-  const tbody = S.rows.map(r => h('tr', { 'data-row': r.key }, h('th', { scope: 'row' }, r.code ? `${name(r.code)}：${r.label.trim()}` : r.label), h('td', {}, ...r.cells.flatMap((c, k) => (k ? ['　', cellEl(c)] : [cellEl(c)]))), h('td', { class: 'fine' }, r.cells.map(c => ({ measure: '量測', estimate: '估計', hidden: '隱藏' }[c.value.level])).join('／'))));
+  const tbody = S.rows.map(r => h('tr', { 'data-row': r.key }, h('th', { scope: 'row' }, r.code ? `${name(r.code)}：${r.label.trim()}` : r.label), h('td', {}, ...r.cells.flatMap((c, k) => (k ? ['　', cellEl(c)] : [cellEl(c)]))), h('td', { class: 'fine' }, r.cells.map(c => (c.suggested ? '自動，未確認' : { measure: '量測', estimate: '估計', hidden: '隱藏' }[c.value.level])).join('／'))));
   out.push(sec('loadsum', '負荷摘要', '每一格都標了等級', h('p', { class: 'fine' }, S.note),
     h('div', { class: 'table-wrap' }, h('table', { class: 'bm-table', id: 'bm-loadsum' }, h('thead', {}, h('tr', {}, h('th', {}, '項目'), h('th', {}, '數值'), h('th', {}, '等級'))), h('tbody', {}, ...tbody))),
     h('div', { class: 'bm-rpe', style: 'display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:8px' },

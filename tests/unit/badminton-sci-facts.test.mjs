@@ -9,7 +9,7 @@ import { validateMatch } from '../../js/sports/badminton/model.js';
 import { trackLoadInfo } from '../../js/sports/badminton/load.js';
 import { makeDemoMatch } from '../../js/sports/badminton/demo.js';
 import { simDetail } from '../../js/sports/badminton/auto/sim-pose.js';
-import { buildSci, applySci } from '../../js/sports/badminton/sci-events.js';
+import { buildSci, applySci, setEventOk } from '../../js/sports/badminton/sci-events.js';
 import { autoTimeSources } from '../../js/sports/badminton/sci-trail.js';
 import { runMutants } from './badminton-sci-helpers.mjs';
 
@@ -116,6 +116,30 @@ const checkFiltered = (M) => {
 };
 test('不引用估不準或隱藏的指標：± 超過 30 % 的距離、只有一次未確認的起跳都不說', () => checkFiltered(F));
 
+const checkMixed = (M) => {
+  // 三跳（都是自己的殺球）＋三次跨步，各只確認一筆：句子裡的次數、「其中」與「前場」都只算確認過的，子集不會比總數多
+  const D = simDetail({ seed: 5, fps: 25, camHeight: 1.6, px: 1, duration: 10, jumps: [{ t: 1.5, h: 0.32 }, { t: 4.0, h: 0.3 }, { t: 6.5, h: 0.34 }], lunges: [{ t: 2.8, stride: 1.2, drop: 0.25, dir: [0, 1] }, { t: 5.3, stride: 1.15, drop: 0.25, dir: [0, 1] }, { t: 8.3, stride: 1.2, drop: 0.25, dir: [0, 1] }] });
+  let m = applySci(D.match, buildSci(D.match, D.detail, D.cam));
+  assert.ok(m.sci.jumps.length >= 2 && m.sci.lunges.length >= 2, `${m.sci.jumps.length} 跳、${m.sci.lunges.length} 跨步`);
+  m = setEventOk(setEventOk(m, 'jumps', 0, true), 'lunges', 0, true);
+  m = JSON.parse(JSON.stringify(m)); m.track.load.sigmaK.near = 0.45;   // 讓距離估不準，事實句改說起跳次數
+  const v = validateMatch(m).match;
+  const fs = M.rallyFacts(v, v.rallies[0].id, { max: 10 });
+  const j = fs.find(f => f.id === 'jumps'), l = fs.find(f => f.id === 'lunges');
+  assert.ok(j, JSON.stringify(fs.map(f => f.text)));
+  const [, n, k] = j.text.match(/起跳 (\d+) 次，其中起跳殺球 (\d+) 次/).map(Number);
+  assert.equal(n, 1); assert.ok(k <= n, j.text);
+  assert.ok(!j.text.includes(M.AUTO_SUFFIX), '只算確認過的：不加「自動，未確認」');
+  if (l) { const [, ln, lf] = l.text.match(/跨步 (\d+) 次（前場 (\d+) 次）/).map(Number); assert.equal(ln, 1); assert.ok(lf <= ln, l.text); assert.ok(!l.text.includes(M.AUTO_SUFFIX), l.text); }
+  // 沒有確認：不說起跳、跨步
+  const none = applySci(D.match, buildSci(D.match, D.detail, D.cam)); none.track.load.sigmaK.near = 0.45;
+  const f0 = M.rallyFacts(validateMatch(none).match, 'R001', { max: 10 });
+  assert.ok(!f0.some(f => f.id === 'jumps' || f.id === 'lunges'), JSON.stringify(f0.map(f => f.text)));
+  // ± 不寫成 0
+  assert.equal(M.pmStr(0.7, 0.03, 1), '0.7 ± 0.03');
+};
+test('混合狀態（各確認一筆）：次數、「其中起跳殺球」「前場」都只算確認過的；沒確認不說；± 不寫成 0', () => checkMixed(F));
+
 test('sci-facts.js：故意改壞一行，檢查都會抓到', async () => {
   await runMutants('sci-facts.js', [
     ['清單少一個字', [["export const FACT_BANNED = ['好', '差',", "export const FACT_BANNED = ['差',"]]],
@@ -123,6 +147,8 @@ test('sci-facts.js：故意改壞一行，檢查都會抓到', async () => {
     ['自動不加字樣', [['const suffix = (auto) => (auto ? AUTO_SUFFIX : \'\');', 'const suffix = (auto) => \'\';']]],
     ['估不準的距離也說', [['    if (d.show) {', '    if (d.value != null) {']]],
     ['選句不排序', [['cands.sort((a, b) => b.score - a.score || a.order - b.order);', 'cands.sort((a, b) => a.order - b.order);']]],
-    ['距離沒有 ±', [['`${v.name} 移動 ${fmtNum(v.d, 1)} ± ${fmtNum(v.e, 1)} m（估計）', '`${v.name} 移動 ${fmtNum(v.d, 1)} m']]],
-  ], [['模板', checkTemplates], ['200 回合', check200], ['選句', checkSelect], ['過濾', checkFiltered]]);
+    ['距離沒有 ±', [['`${v.name} 移動 ${pmStr(v.d, v.e, 1)} m（估計）', '`${v.name} 移動 ${fmtNum(v.d, 1)} m']]],
+      ['起跳殺球用全部事件', [['k: J.smash.show ? J.smash.value : 0 }', 'k: match.sci.jumps.filter(e => e.player === code && e.smash && e.ok !== false).length }']]],
+    ['± 是 0 也照寫', [['while (de < d + 3 && Math.round(Math.abs(e) * 10 ** de) === 0) de++;', '']]],
+  ], [['模板', checkTemplates], ['200 回合', check200], ['選句', checkSelect], ['過濾', checkFiltered], ['混合', checkMixed]]);
 });
