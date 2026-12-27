@@ -4,6 +4,7 @@
 import { projectCourtLines } from '../sports/badminton/auto/court.js';
 import { $, h, clock, num, playerShort, teamName, PLAYER_COLOR } from './badminton-dom.js';
 import { createPlaybackOverlay, drawPlayerMarkers } from './badminton-share.js';
+import { createDetailCard } from './badminton-auto-detail.js';
 import { inMainView } from '../sports/badminton/share.js';
 import { exportButtonState, openExportDialog } from './badminton-share-export.js';
 import { GAMES_TO_WIN } from '../sports/badminton/vocab.js';
@@ -280,6 +281,7 @@ export function createAutoReview(cb) {
       toggle: $('#bma-rv-share-ov'), panelHost: $('#bma-live-host'), details: $('#bma-live'),
       markers: () => !$('#bma-rv-ov').checked,   // 「疊上球場線與球員」勾選時球員代號已經畫在下面那一層
       timeOf: () => +$('#bma-rv-seek').value,
+      seekTo: (t) => seek(t),
     });
     const m = data.result.match;
     const b = exportButtonState({ hasVideo: !!data.url, hasTimes: m.rallies.some(r => r.shots.some(x => Number.isFinite(x.t))) });
@@ -298,6 +300,9 @@ export function createAutoReview(cb) {
       R.ro?.disconnect(); R.ro = new ResizeObserver(() => fit()); R.ro.observe(stage);
       renderReport(); renderSides(); renderRallies(); legend(data.result.match);
       shareSetup(data);
+      // 運科細看（SCIENCE_SPEC A.6）：結果寫回 data.result.match，「接受」時一起帶走
+      R.detail ??= createDetailCard({ h, host: $('#bma-detail'), video, onApplied: () => { R.share?.refresh(); } });
+      R.detail.open(data);
       requestAnimationFrame(fit);
     },
     close() {

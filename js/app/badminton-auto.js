@@ -246,7 +246,10 @@ export function createAutoFlow(app) {
     if (audio?.onsets) audioIn = { onsets: audio.onsets };
     else if (audio?.ok) audioIn = { samples: audio.samples, sampleRate: audio.sampleRate, t0: audio.t0 };
     // 精華剪輯（比賽設定勾的）與換邊（檢查畫面確認過的；沒有就讓核心自動偵測）
-    const out = core.analyzeObservations({ frames, cam, fps, audio: audioIn, meta: {
+    // 單打用單打的參數組與球種表（SCIENCE_SPEC A.4；auto/singles.js）；雙打照原樣
+    const singles = !isDoubles(base.meta.discipline);
+    const analyzeFn = singles ? (await import('../sports/badminton/auto/singles.js')).analyzeSingles : core.analyzeObservations;
+    const out = analyzeFn({ frames, cam, fps, audio: audioIn, meta: {
       discipline: base.meta.discipline, nearTeam: st.nearTeam, title: base.meta.title, points: base.meta.scoring.points,
       ...(base.meta.startScore ? { startScore: base.meta.startScore } : {}),
       ...(base.meta.edited === true ? { edited: true } : {}),
@@ -255,6 +258,8 @@ export function createAutoFlow(app) {
     // 保留設定畫面填的名稱、計分制、影片資訊與比賽編號，換上自動分析的局、回合與球員位置
     let match = out.match;
     try { match = core.mergeAutoIntoMatch(base, out.match); } catch (e) { console.error(e); }
+    // 每一拍的擊球時刻來源（對到聲音尖峰＝audio、其餘＝pose）：擊球間隔與啟動延遲的精度依它（SCIENCE_SPEC A.3）
+    try { const { autoTimeSources } = await import('../sports/badminton/sci-trail.js'); match = autoTimeSources(match, out.analysis.rallies); } catch (e) { console.error(e); }
     // 外部負荷（運科規格 B.5）要用的校正資訊：影片開始時的近端、兩個半場的比例尺誤差（只有數字，不含相機本身）
     // 相機沒有校正的誤差資訊（測試入口給的模擬真實相機）而有校正點時，用校正點校正出來的相機算（實際使用時 cam 就是校正出來的）
     if (match.track && cam?.C) {
@@ -329,5 +334,7 @@ export function createAutoFlow(app) {
     Object.assign(st, { file: null, url: null, duration: 0, calib: null, setup: null, obs: null, result: null, audio: null, nearTeam: 'Us', stopped: false, cancelled: false, sideChanges: null, lastInput: null });
   }
 
-  return { start, setSegment, inject, reanalyze, cleanup, state: st, get review() { return review; }, get calibUI() { return st.calibUI; }, enterSetup, run };
+  return { start, setSegment, inject, reanalyze, cleanup, state: st, get review() { return review; }, get calibUI() { return st.calibUI; }, enterSetup, run,
+    /** 測試用：把事先準備好的細看 detail（auto/sim-pose.js）經檢查畫面的「運科細看」卡片送進核心。 */
+    detailInject: (detail, o) => review.state.detail?.simulate(detail, o) };
 }

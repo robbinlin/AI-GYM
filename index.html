@@ -978,6 +978,10 @@
           </div>
           <p class="fine bm-share-note" id="bm-share-note" hidden></p>
           <details class="bm-live" id="bm-live" open><summary>即時數據<span class="sub">跟著影片時間</span></summary><div id="bm-live-host"></div></details>
+          <details class="bm-live" id="bm-rally-box" open><summary>回合面板<span class="sub">跑位軌跡、計時、擊球間隔、量到的事實</span></summary>
+            <label class="check"><input type="checkbox" id="bm-rp-links" data-bm-rally-links> 顯示擊球位置連線（示意，不是球的軌跡）</label>
+            <div id="bm-rally-host" data-bm-rally></div>
+          </details>
         </div>
         <div class="card bm-reattach" id="bm-reattach" hidden>
           <p id="bm-reattach-msg"></p>
@@ -1089,6 +1093,10 @@
           </div>
           <p class="fine bm-share-note" id="bma-rv-share-note" hidden></p>
           <details class="bm-live" id="bma-live" open><summary>即時數據<span class="sub">跟著影片時間</span></summary><div id="bma-live-host"></div></details>
+          <details class="bm-live" id="bma-rally-box" open><summary>回合面板<span class="sub">跑位軌跡、計時、擊球間隔、量到的事實</span></summary>
+            <label class="check"><input type="checkbox" id="bma-rp-links" data-bm-rally-links> 顯示擊球位置連線（示意，不是球的軌跡）</label>
+            <div id="bma-rally-host" data-bm-rally></div>
+          </details>
         </div>
         <div class="card" id="bma-rv-report-card">
           <div class="card-head"><h2>分析摘要</h2><span class="sub" id="bma-rv-report-sub"></span></div>
@@ -1099,6 +1107,10 @@
             <button type="button" class="btn ghost" id="bma-rv-cancel">放棄這次分析</button>
           </div>
         </div>
+      </div>
+      <div class="card" id="bma-detail-card">
+        <div class="card-head"><h2>運科細看（近端球員，較慢）</h2><span class="sub">選用：跳躍、跨步、啟動</span></div>
+        <div id="bma-detail"></div>
       </div>
       <div class="card" id="bma-rv-sides-card">
         <div class="card-head"><h2>換邊</h2><span class="sub">哪一隊靠近鏡頭</span></div>

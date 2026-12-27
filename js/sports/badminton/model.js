@@ -108,6 +108,7 @@ export function newShot(o = {}) {
     startZone: o.startZone ?? null, endZone: o.endZone ?? null, type: o.type ?? null,
     direction: o.direction ?? null, initiative: o.initiative ?? null, formation: o.formation ?? null,
     ...(o.auto ? { auto: clone(o.auto) } : {}),
+    ...(SHOT_TSRC.includes(o.tSrc) ? { tSrc: o.tSrc } : {}),
   };
 }
 
@@ -195,7 +196,9 @@ function checkTrack(tk, disc, errors, notes = []) {
   }
   // 外部負荷用的校正資訊（運科規格 B.5；load.js 的 trackLoadInfo。新的自動分析才有，舊紀錄沒有時照舊）：{ nearTeam, sigmaK: { near, far } }
   const load = tk.load != null ? checkTrackLoad(tk.load, notes) : null;
-  const withLoad = (o) => (load ? { ...o, load } : o);
+  // 原始幀率的腳點（SCIENCE_SPEC A.6；細看才有）：不合格時丟掉這一項、記一句（比照 track.load）
+  const hi = tk.hi != null ? checkTrackHi(tk.hi, codes, notes) : null;
+  const withLoad = (o) => { const a = load ? { ...o, load } : o; return hi ? { ...a, hi } : a; };
   // 主鏡頭的時段（自動分析才有；舊紀錄沒有時照舊）：[[t0, t1]…]，t0 ≤ t1，依時間排序
   if (tk.segments != null) {
     if (!Array.isArray(tk.segments) || tk.segments.some(q => !Array.isArray(q) || q.length !== 2 || !q.every(isNum) || q[0] > q[1])) { errors.push('主鏡頭的時段（track.segments）要是 [開始, 結束] 的陣列'); return withLoad({ hz: tk.hz, players }); }
@@ -304,6 +307,7 @@ export function validateMatch(obj) {
   // 回合與擊球
   if (obj.rallies !== undefined && !Array.isArray(obj.rallies)) { errors.push('rallies 應該是陣列'); return fail(); }
   const types = shotTypes(disc), kps = keyPlayers(disc);
+  const trackNotesSci = [];
   (obj.rallies || []).forEach((r, i) => {
     const tag = `第 ${i + 1} 回合`;
     if (!r || typeof r !== 'object') { errors.push(`${tag} 不是物件`); return; }
@@ -338,6 +342,7 @@ export function validateMatch(obj) {
       if (!nullOr(s.initiative, v => INITIATIVES.includes(v))) errors.push(`${st} 的主動性不正確：${s.initiative}`);
       if (!nullOr(s.formation, v => FORMATIONS.includes(v))) errors.push(`${st} 的隊形不正確：${s.formation}`);
       if (s.auto != null) checkShotAuto(s.auto, st, errors);
+      if (s.tSrc != null && !SHOT_TSRC.includes(s.tSrc)) trackNotesSci.push(`${st} 的擊球時刻來源（tSrc）不認得，已略過：${s.tSrc}`);
     });
     const rAuto = r.auto != null ? checkRallyAuto(r.auto, tag, errors) : null;
     if (errors.length > e0) return;
@@ -355,6 +360,9 @@ export function validateMatch(obj) {
   });
   const trackNotes = [];
   if (obj.track != null) { const tk = checkTrack(obj.track, disc, errors, trackNotes); if (tk) out.track = tk; }
+  // 細看的事件（SCIENCE_SPEC A.6）：選填；格式錯只丟掉不合格的部分、記 warning，紀錄照開
+  if (obj.sci != null) { const sc = checkSci(obj.sci, disc, trackNotesSci); if (sc) out.sci = sc; }
+  trackNotes.push(...trackNotesSci);
   if (errors.length) return fail();
   const synced = syncMatch(out, { touch: false });
   // 擊球隊伍由發球方與輪流推出來；雙打的球員代碼插入、刪除回合後可能暫時不屬於那一隊（見 syncMatch 的說明），
@@ -370,5 +378,67 @@ export function teamPlayerMismatches(match) {
   (match.rallies || []).forEach((r, i) => (r.shots || []).forEach(s => {
     if (s.player != null && s.team && !playersOf(s.team, disc).includes(s.player)) out.push({ rally: i, rallyId: r.id, no: s.no, team: s.team, player: s.player });
   }));
+  return out;
+}
+
+// ---------- 回合面板與運科數據的選填欄位（docs/badminton/SCIENCE_SPEC.md A.3、A.6；沒有的舊紀錄照舊） ----------
+/** shot.tSrc：擊球時刻的來源。人工：'frame'（逐格，前後一格）、'key'（邊播邊按；沒有這一欄的人工紀錄當成這個）；自動：'audio'（有聲音）、'pose'（只用姿勢）。 */
+export const SHOT_TSRC = ['frame', 'key', 'audio', 'pose'];
+const isCode = (c, codes) => typeof c === 'string' && codes.includes(c);
+/** track.hi：{ hz, players: { 代碼: [[t, x, y, conf]…] } }，時間要遞增。不合格回傳 null 並記一句。 */
+export function checkTrackHi(hi, codes, notes = []) {
+  const bad = (why) => { notes.push(`原始幀率的球員位置（track.hi）不合格，已略過：${why}`); return null; };
+  if (!hi || typeof hi !== 'object' || Array.isArray(hi)) return bad('不是物件');
+  if (!(isNum(hi.hz) && hi.hz > 0 && hi.hz <= 240)) return bad(`取樣率不正確：${hi.hz}`);
+  if (!hi.players || typeof hi.players !== 'object' || Array.isArray(hi.players)) return bad('players 不是物件');
+  const players = {};
+  for (const [code, arr] of Object.entries(hi.players)) {
+    if (!isCode(code, codes)) return bad(`球員代碼不正確：${code}`);
+    if (!Array.isArray(arr) || arr.some(q => !Array.isArray(q) || q.length !== 4 || !q.every(isNum))) return bad(`${code} 的資料要是 [t, x, y, conf] 的陣列`);
+    for (let i = 1; i < arr.length; i++) if (!(arr[i][0] > arr[i - 1][0])) return bad(`${code} 的時間沒有遞增`);
+    players[code] = arr.map(q => [q[0], q[1], q[2], q[3]]);
+  }
+  return { hz: hi.hz, players };
+}
+const SCI_EVENT = {
+  jumps: { num: ['tTo', 'tLand', 'tf', 'sdTf'], opt: ['hipRise', 'sdHip', 'peakFoot', 'hipTo', 'hipLand'], order: ['tTo', 'tLand'] },
+  lunges: { num: ['t', 'stride', 'hipDrop'], opt: ['sdStride', 'sdHipDrop', 'hipStand', 'netDist'] },
+  starts: { num: ['afterShot', 'tHit', 'tOnset'], opt: ['d05', 'sdD05', 'noise'] },
+  splits: { num: ['afterShot', 'tLand'], opt: ['tTo'] },
+};
+/**
+ * 檢查 match.sci：{ version, fps, bodyPx:{ 代碼: px }, input?:{ bodyMassKg:{ 代碼: kg } }, jumps, lunges, starts, splits, meta? }。
+ * 最上層不對（不是物件、版本或幀率不對）→ 整個丟掉；個別事件缺欄、NaN、時間倒退 → 只丟那一筆。都記在 notes，不推進 errors。
+ */
+export function checkSci(sc, disc, notes = []) {
+  if (!sc || typeof sc !== 'object' || Array.isArray(sc) || sc.version !== 1 || !(isNum(sc.fps) && sc.fps > 0 && sc.fps <= 240)) {
+    notes.push('細看的事件（sci）格式不對，已略過：要重新細看才會有跳躍、跨步等數字'); return null;
+  }
+  const codes = TEAMS.flatMap(team => playersOf(team, disc).map(p => `${team}_${p}`));
+  const out = { version: 1, fps: sc.fps, bodyPx: {}, jumps: [], lunges: [], starts: [], splits: [] };
+  if (sc.bodyPx && typeof sc.bodyPx === 'object') for (const [c, v] of Object.entries(sc.bodyPx)) if (isCode(c, codes) && isNum(v) && v > 0) out.bodyPx[c] = v;
+  if (sc.input?.bodyMassKg && typeof sc.input.bodyMassKg === 'object') {
+    const bm = {};
+    for (const [c, v] of Object.entries(sc.input.bodyMassKg)) if (isCode(c, codes) && isNum(v) && v >= 20 && v <= 250) bm[c] = v;
+    if (Object.keys(bm).length) out.input = { bodyMassKg: bm };
+  }
+  if (sc.meta && typeof sc.meta === 'object' && !Array.isArray(sc.meta)) out.meta = clone(sc.meta);
+  let dropped = 0;
+  for (const [kind, spec] of Object.entries(SCI_EVENT)) {
+    const arr = sc[kind] == null ? [] : sc[kind];
+    if (!Array.isArray(arr)) { dropped++; continue; }
+    for (const e of arr) {
+      const ok = e && typeof e === 'object' && isStr(e.rally) && isCode(e.player, codes) && spec.num.every(k => isNum(e[k]))
+        && spec.opt.every(k => e[k] == null || isNum(e[k])) && (!spec.order || e[spec.order[1]] > e[spec.order[0]])
+        && (e.ok == null || typeof e.ok === 'boolean') && (e.src == null || e.src === 'auto' || e.src === 'manual')
+        && (e.shotNo == null || (Number.isInteger(e.shotNo) && e.shotNo >= 1)) && (kind !== 'lunges' || e.side == null || e.side === 'L' || e.side === 'R');
+      if (!ok) { dropped++; continue; }
+      const c = clone(e);
+      if (kind === 'jumps' || kind === 'lunges') { c.src = e.src || 'auto'; c.ok = e.ok ?? null; c.shotNo = e.shotNo ?? null; }
+      out[kind].push(c);
+    }
+    out[kind].sort((a, b) => (a.tTo ?? a.t ?? a.tHit ?? a.tLand) - (b.tTo ?? b.t ?? b.tHit ?? b.tLand));
+  }
+  if (dropped) notes.push(`細看的事件有 ${dropped} 筆格式不對（缺欄、不是數字或時間倒退），已略過`);
   return out;
 }

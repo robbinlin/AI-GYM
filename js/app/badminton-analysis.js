@@ -16,6 +16,7 @@ import { exportButtonState } from './badminton-share-export.js';
 import { badmintonLoad, BM_LOAD } from '../sports/badminton/load.js';
 import { estEl } from './shared/estimate-view.js';
 import { fmtNum } from '../sports/shared/estimate.js';
+import { sciSections } from './badminton-sci-view.js';
 
 const ZONES_KEY = 'motionlab.badminton.loadZones';
 function loadZones() {
@@ -46,7 +47,7 @@ export function createAnalysis(app) {
     const t = h('table', { class: `bm-table ${cls}` }, h('thead', {}, h('tr', {}, ...head.map(x => h('th', {}, x)))), h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map(c => h('td', {}, c ?? '—'))))));
     return h('div', { class: 'table-wrap' }, t);
   }
-  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 外部負荷: 'load', 分享: 'share', 匯出: 'export' };
+  const SEC_ID = { 總覽: 'overview', 回合長度: 'lengths', 教練問題: 'coach', 球種與方向: 'shots', 落點分布: 'landing', 球員與節奏: 'players', 移動: 'move', 外部負荷: 'load', 爆發力代理: 'force', 跳躍: 'jumps', 每局移動: 'movepr', 負荷摘要: 'loadsum', 分享: 'share', 匯出: 'export' };
   const section = (title, sub, ...kids) => h('section', { class: 'card bm-sec', id: `bm-sec-${SEC_ID[title] || 'x'}` }, h('div', { class: 'card-head' }, h('h2', {}, title), sub ? h('span', { class: 'sub' }, sub) : null), ...kids);
 
   // ---------- 回合清單（點數字之後） ----------
@@ -410,6 +411,8 @@ export function createAnalysis(app) {
       if (st.movement && Object.keys(st.movement.players).length) host.append(moveSec(st));
       else host.append(h('div', { class: 'card' }, h('p', { class: 'fine' }, '這場只記了回合，沒有逐拍資料，所以沒有球種、方向、落點與球員的統計。')));
       host.append(loadSec(st));
+      // 運科區塊（SCIENCE_SPEC B 節）：爆發力代理指標（不是力）、跳躍與事件清單、每局／每回合移動、負荷摘要
+      host.append(...sciSections({ match: m, commit: (mm) => { app.commit(mm); render(); }, seek: (t) => { app.gotoRally?.(Math.max(0, m.rallies.findIndex(r => (r.tEnd ?? Infinity) >= t))); setTimeout(() => app.video?.seek(t), 0); }, isDemo: app.isDemo }, () => render()));
     }
     host.append(shareSec(), exportSec());
     // 只記回合、或篩選後沒有回合時，有些區塊不存在：對應的「跳到」按鈕也收起來

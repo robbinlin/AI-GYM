@@ -21,4 +21,35 @@ export const GATES = {
   coverArea: 'estimate',
   // B.4／B.5 加減速：隱藏（打開條件同排球：人工逐格標的加減速 ≥ 30 次，計數誤差 ≤ 25 %）
   accel: 'hidden',
+  // ---------- 回合面板與運科數據（docs/badminton/SCIENCE_SPEC.md D.1 的初始值；只加不改） ----------
+  // B.3 跳躍（近端球員；遠端一律不算）
+  jumpCount: 'estimate',
+  // 事件清單上每一筆都經人確認的次數＝量測（B.3「確認後該筆＝量測」）；跨步同
+  jumpCountConfirmed: 'measure',
+  lungeCountConfirmed: 'measure',
+  flightTime: 'estimate',
+  jumpHeight: 'estimate',
+  hipRise: 'estimate',
+  // B.1 爆發力代理指標（不是力）
+  jumpPower: 'estimate',
+  startDelay: 'estimate',
+  firstStep: 'estimate',
+  lungeCount: 'estimate',
+  lungeDepth: 'estimate',
+  // B.2 移動距離（每回合、每局、整場）、離中心距離、回位
+  distRally: 'estimate',
+  distGame: 'estimate',
+  distMatch: 'estimate',
+  baseDist: 'estimate',
+  backToBase: 'estimate',
+  // A.3 擊球間隔：上限是估計；人工逐格標的（shot.tSrc＝'frame'）照 A.3 的表是量測，另一個鍵
+  interval: 'estimate',
+  intervalFrame: 'measure',
+  // B.4 自覺強度負荷（使用者自填的 RPE × 分鐘；主觀量表，不是影片算的）
+  rpeLoad: 'measure',
+  // 隱藏（程式與合成測試保留；打開條件見 SCIENCE_SPEC.md B.1）
+  firstAccel: 'hidden',
+  splitStep: 'hidden',
+  handSpeed: 'hidden',
+  kneeAngle: 'hidden',
 };

@@ -386,6 +386,7 @@ export function createPlaybackOverlay(o) {
     const view = { x: 0, y: 0, w, h: hh, cam: v.cam || null, nearTeam: v.nearTeam || 'Us' };
     const r = drawOverlay(g, m, t, view, { markers: o.markers ? o.markers() : true });
     last = { t, drawn: true, label: r.label, banner: r.banner, markers: r.markers, inView: r.inView, notice: r.notice, header: headerParts(m, r.ov.stats), ov: r.ov };
+    rally?.update();
   }
   function loop() { cancelAnimationFrame(raf); const f = () => { draw(); if (!o.video.paused) raf = requestAnimationFrame(f); }; raf = requestAnimationFrame(f); }
   o.video.addEventListener('play', loop, sig);
@@ -394,9 +395,19 @@ export function createPlaybackOverlay(o) {
   o.details?.addEventListener('toggle', draw, sig);
   const ro = new ResizeObserver(() => fit()); ro.observe(o.stage);
   requestAnimationFrame(fit);
+  // 回合面板（SCIENCE_SPEC A.2、A.3、A.5、A.8）：同一張卡片裡有 [data-bm-rally] 的地方就掛上（標記畫面與檢查畫面都有）
+  const card = o.stage.closest('.card');
+  const rallyHost = o.rallyHost || card?.querySelector('[data-bm-rally]');
+  let rally = null;
+  if (rallyHost) {
+    import('./badminton-rally-panel.js').then(({ createRallyPanel }) => {
+      if (ac.signal.aborted) return;
+      rally = createRallyPanel({ host: rallyHost, video: o.video, getMatch: o.getMatch, timeOf: o.timeOf, linksToggle: card?.querySelector('[data-bm-rally-links]'), onSeek: o.seekTo || ((t) => { o.video.pause(); o.video.currentTime = Math.max(0, t); }) });
+    });
+  }
   return {
-    draw, refresh: () => { panel?.clear(); fit(); },
-    destroy() { cancelAnimationFrame(raf); ac.abort(); ro.disconnect(); canvas.remove(); panel?.clear(); },
-    get last() { return last; }, canvas,
+    draw, refresh: () => { panel?.clear(); rally?.refresh(); fit(); },
+    destroy() { cancelAnimationFrame(raf); ac.abort(); ro.disconnect(); canvas.remove(); panel?.clear(); rally?.destroy(); },
+    get last() { return last; }, get rally() { return rally; }, canvas,
   };
 }

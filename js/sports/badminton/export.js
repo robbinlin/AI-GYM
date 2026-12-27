@@ -108,3 +108,32 @@ export function summaryText(match) {
   if (m.demo) lines.push('※ 這是模擬資料。');
   return lines.join('\n');
 }
+
+// ---------- 回合面板與運科數據（docs/badminton/SCIENCE_SPEC.md A.3、A.6；只加不改，上面兩份 CSV 的輸出不變） ----------
+import { shotIntervals } from './sci-trail.js';
+import { hitSrcOf } from './sci-footwork.js';
+import { flightHeightEst, hipRiseEst } from './sci-jump.js';
+/** 逐拍明細表加兩欄（附加在最後，既有欄位順序不動）：擊球間隔（秒）、擊球時刻的來源（frame｜key｜audio｜pose）。 */
+export const SHOT_SCI_FIELDS = ['Interval_Sec', 'Time_Src'];
+export function shotSciRows(match) {
+  const base = shotRows(match);
+  const extra = [];
+  match.rallies.forEach((r, i) => { const iv = shotIntervals(match, i); r.shots.forEach((s, k) => extra.push({ Interval_Sec: iv[k]?.interval?.show ? String(Math.round(iv[k].interval.value * 100) / 100) : '', Time_Src: Number.isFinite(s.t) ? hitSrcOf(s) : '' })); });
+  return base.map((row, k) => ({ ...row, ...extra[k] }));
+}
+export const shotsSciCsv = (match) => toCsv([...SHOT_FIELDS, ...SHOT_EXTRA_FIELDS, ...SHOT_SCI_FIELDS], shotSciRows(match));
+/** 細看的事件表：每一跳、每一次跨步一列。遠端球員本來就沒有事件（不細看）。否決的事件標 Rejected、不刪。 */
+export const EVENT_FIELDS = ['Kind', 'Rally_ID', 'Player', 'Time_Sec', 'End_Sec', 'Flight_Sec', 'Height_Flight_cm', 'Height_Flight_SD_cm', 'Hip_Rise_cm', 'Hip_Rise_SD_cm', 'Bent_Landing', 'Jump_Smash', 'Shot_No', 'Stride_m', 'Hip_Drop_cm', 'Front_Court', 'Source', 'Status'];
+export function eventRows(match) {
+  const sci = match.sci; if (!sci) return [];
+  const n2 = (v, k = 100) => (Number.isFinite(v) ? String(Math.round(v * k) / k) : '');
+  const status = (e) => (e.ok === true ? 'Confirmed' : e.ok === false ? 'Rejected' : 'Auto');
+  const rows = [];
+  for (const e of sci.jumps) {
+    const f = flightHeightEst(e.tf, e.fps || sci.fps), hp = hipRiseEst(e);
+    rows.push({ Kind: 'jump', Rally_ID: e.rally, Player: e.player, Time_Sec: n2(e.tTo, 1000), End_Sec: n2(e.tLand, 1000), Flight_Sec: n2(e.tf, 1000), Height_Flight_cm: f.show ? n2(f.value * 100, 10) : '', Height_Flight_SD_cm: f.show ? n2(f.err * 100, 10) : '', Hip_Rise_cm: hp.show ? n2(hp.value * 100, 10) : '', Hip_Rise_SD_cm: hp.show ? n2(hp.err * 100, 10) : '', Bent_Landing: e.bent ? 'yes' : '', Jump_Smash: e.smash ? 'yes' : '', Shot_No: e.shotNo ?? '', Stride_m: '', Hip_Drop_cm: '', Front_Court: '', Source: e.src, Status: status(e) });
+  }
+  for (const e of sci.lunges) rows.push({ Kind: 'lunge', Rally_ID: e.rally, Player: e.player, Time_Sec: n2(e.t, 1000), End_Sec: '', Flight_Sec: '', Height_Flight_cm: '', Height_Flight_SD_cm: '', Hip_Rise_cm: '', Hip_Rise_SD_cm: '', Bent_Landing: '', Jump_Smash: '', Shot_No: e.shotNo ?? '', Stride_m: n2(e.stride), Hip_Drop_cm: n2(e.hipDrop * 100, 10), Front_Court: Number.isFinite(e.netDist) && e.netDist <= 3 ? 'yes' : '', Source: e.src, Status: status(e) });
+  return rows.sort((a, b) => Number(a.Time_Sec) - Number(b.Time_Sec));
+}
+export const eventsCsv = (match) => toCsv(EVENT_FIELDS, eventRows(match));

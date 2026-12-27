@@ -6,6 +6,7 @@ import { exportRanges, pickRecordMime, fileBase } from '../sports/badminton/shar
 import { h, clock, num } from './badminton-dom.js';
 import { drawOverlay, drawHeader, drawPanel, overlayStateAt, FONT_BODY } from './badminton-share.js';
 import { saveBlob, canShareFile, shareFile } from './badminton-share-card.js';
+import { drawRallyPanel } from './badminton-rally-panel.js';
 
 export const LAYOUTS = {
   portrait: { id: 'portrait', name: '直式（手機）', w: 1080, h: 1920, desc: '1080×1920：上面是影片與標註，下面是即時數據' },
@@ -59,7 +60,12 @@ export function drawComposite(g, video, t, o) {
     g.fillText([...title].length > 30 ? [...title].slice(0, 30).join('') + '…' : title, 44, 60);
     drawHeader(g, o.match, st, L.header, 40);
     const r = drawOverlay(g, o.match, t, view, { header: false, scale: 30 });
-    drawPanel(g, o.match, st, L.panel, 36, t);
+    if (o.rallyPanel) {
+      // 回合面板（SCIENCE_SPEC A.2、A.3、A.5、A.8）：即時數據縮到上半，下半畫回合面板；示意連線打開時圖例一起燒進去
+      const top = { ...L.panel, h: Math.round(L.panel.h * 0.5) };
+      drawPanel(g, o.match, st, top, 32, t);
+      r.rallyPanel = drawRallyPanel(g, o.match, t, { x: L.panel.x, y: L.panel.y + top.h + 24, w: L.panel.w, h: L.panel.h - top.h - 24 }, 30, { links: !!o.links });
+    } else drawPanel(g, o.match, st, L.panel, 36, t);
     g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.font = `500 24px ${FONT_BODY}`; g.fillStyle = '#8FA6B3';
     g.fillText(o.note || '標註依這場比賽的紀錄畫上；數據只算播放到目前為止的擊球。', 44, L.H - 52);
     g.textAlign = 'right'; g.fillText(clock(t), L.W - 44, L.H - 52);
@@ -144,7 +150,7 @@ export async function recordRange(o) {
  */
 export function openExportDialog(o) {
   const sup = exportSupport();
-  const st = { phase: 'setup', ranges: [], range: null, layout: 'portrait', abort: null, result: null, error: null, progress: 0, filename: null };
+  const st = { phase: 'setup', ranges: [], range: null, layout: 'portrait', abort: null, result: null, error: null, progress: 0, filename: null, rallyPanel: true, links: !!o.links };
   const dlg = h('dialog', { class: 'bm-xp card', id: 'bm-xp', 'aria-labelledby': 'bm-xp-title' });
   const makeVideo = () => { const v = h('video', { class: 'bm-xp-src', playsinline: true, preload: 'auto', 'aria-hidden': 'true' }); v.playsInline = true; v.muted = true; v.src = o.videoUrl; return v; };
   let video = makeVideo();
@@ -172,6 +178,9 @@ export function openExportDialog(o) {
       h('label', { class: 'bm-xp-field' }, h('span', {}, '範圍'), select),
       h('div', { class: 'bm-xp-field' }, h('span', {}, '版面'), lay),
       h('p', { class: 'fine' }, LAYOUTS[st.layout].desc),
+      st.layout === 'portrait' ? h('div', { class: 'bm-xp-field' }, h('span', {}, '面板'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'bm-xp-rally', checked: st.rallyPanel ? true : null, onchange: (e) => { st.rallyPanel = e.target.checked; } }), ' 回合面板（跑位軌跡、計時、量到的事實）'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'bm-xp-links', checked: st.links ? true : null, onchange: (e) => { st.links = e.target.checked; } }), ' 擊球位置連線（示意，圖例一起錄進去）')) : null,
       h('p', { class: 'notice info', id: 'bm-xp-eta' }, h('b', {}, `錄製約需 ${fmtSec(len)}`), '錄製是即時的：影片會從起點播到終點，邊播邊錄。錄製期間請留在這個畫面，不要切到其他分頁或關掉螢幕，否則畫面可能會停住。'),
       h('p', { class: 'fine', id: 'bm-xp-format' }, sup.ext === 'mp4' ? '格式：MP4（H.264），手機相簿與通訊軟體大多可以直接播放。' : '格式：WebM。這個瀏覽器不能直接錄 MP4；有些手機相簿不能播 WebM，可以用電腦轉檔，或改用支援 MP4 錄製的瀏覽器。', ' 會盡量把影片原本的聲音一起錄進去。'),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn primary', id: 'bm-xp-start', onclick: start }, '開始錄製')));
@@ -206,7 +215,7 @@ export function openExportDialog(o) {
     const L = layoutFor(st.layout, video.videoWidth, video.videoHeight);
     preview.width = L.W; preview.height = L.H;
     preview.style.aspectRatio = `${L.W} / ${L.H}`;
-    const ctx = { match: o.match, cam: o.cam, nearTeam: o.nearTeam, layout: L, kind: st.layout };
+    const ctx = { match: o.match, cam: o.cam, nearTeam: o.nearTeam, layout: L, kind: st.layout, rallyPanel: st.layout === 'portrait' && st.rallyPanel, links: st.rallyPanel && st.links };
     const bar = body.querySelector('#bm-xp-progress i'), status = body.querySelector('#bm-xp-status');
     const len = r.t1 - r.t0;
     try {
