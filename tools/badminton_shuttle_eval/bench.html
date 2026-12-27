@@ -1,0 +1,75 @@
+<!doctype html><meta charset="utf-8"><title>shuttle bench (research only)</title>
+<body><pre id="log"></pre>
+<script type="module">
+// Research-only speed page: TrackNetV3 (TrackNet stage) on the vendored onnxruntime-web wasm.
+// ?model=/mount/onnx/tracknetv3_int8.onnx&threads=1&video=/mount/...mp4&fps=25&windows=4&parity=/mount/parity
+const q = new URLSearchParams(location.search);
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const W = 512, H = 288, L = 8;
+const out = { threads: +q.get('threads') || 1, isolated: self.crossOriginIsolated };
+try {
+  let ort = await import('/vendor/ort/ort.wasm.min.mjs'); ort = ort.default?.InferenceSession ? ort.default : ort;
+  ort.env.wasm.wasmPaths = '/vendor/ort/'; ort.env.wasm.numThreads = out.threads; ort.env.wasm.proxy = false;
+  window.__phase = 'load';
+  let t0 = performance.now();
+  const sess = await ort.InferenceSession.create(q.get('model'), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  out.loadMs = Math.round(performance.now() - t0);
+  const run = async (x) => (await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 27, H, W]) }))[sess.outputNames[0]].data;
+
+  // parity: identical tensors to the Python run
+  if (q.get('parity')) {
+    const pr = [];
+    for (let i = 0; i < 2; i++) {
+      const x = new Float32Array(await (await fetch(`${q.get('parity')}/in${i}.bin`)).arrayBuffer());
+      const ref = new Float32Array(await (await fetch(`${q.get('parity')}/out${i}.bin`)).arrayBuffer());
+      const y = await run(x); let m = 0, s = 0;
+      for (let k = 0; k < y.length; k++) { const d = Math.abs(y[k] - ref[k]); m = Math.max(m, d); s += d; }
+      pr.push({ maxAbs: m, meanAbs: s / y.length });
+    }
+    out.parity = pr;
+  }
+
+  // real frames: decode via <video> seek + canvas, median background, 8-frame windows
+  const fps = +q.get('fps'), nWin = q.has('windows') ? +q.get('windows') : 4;
+  const v = document.createElement('video'); v.src = q.get('video'); v.muted = true; v.preload = 'auto';
+  await new Promise((r, j) => { v.onloadeddata = r; v.onerror = j; });
+  const cv = new OffscreenCanvas(W, H), cx = cv.getContext('2d', { willReadFrequently: true });
+  const seek = (t) => new Promise((r) => { v.onseeked = r; v.currentTime = t; });
+  const grab = async (t) => { await seek(t); cx.drawImage(v, 0, 0, W, H); return cx.getImageData(0, 0, W, H).data; };
+  window.__phase = 'median';
+  t0 = performance.now();
+  const NB = 30, samples = [];
+  for (let i = 0; i < NB; i++) samples.push(await grab((i + 0.5) * v.duration / NB));
+  const med = new Float32Array(3 * W * H), col = new Uint8Array(NB);
+  for (let p = 0; p < W * H; p++) for (let c = 0; c < 3; c++) {
+    for (let i = 0; i < NB; i++) col[i] = samples[i][p * 4 + c];
+    col.sort(); med[c * W * H + p] = col[NB >> 1] / 255;
+  }
+  out.medianMs = Math.round(performance.now() - t0);
+  window.__phase = 'run';
+  const x = new Float32Array(27 * W * H); x.set(med, 0);
+  let decMs = 0, infMs = 0, postMs = 0, start = 10;
+  const per = [];
+  for (let w = 0; w < nWin; w++) {
+    let a = performance.now();
+    for (let k = 0; k < L; k++) {
+      const d = await grab((start + w * L + k + 0.5) / fps), off = (3 + 3 * k) * W * H;
+      for (let p = 0; p < W * H; p++) { x[off + p] = d[p * 4] / 255; x[off + W * H + p] = d[p * 4 + 1] / 255; x[off + 2 * W * H + p] = d[p * 4 + 2] / 255; }
+    }
+    let b = performance.now(); decMs += b - a;
+    const y = await run(x);
+    let c = performance.now(); infMs += c - b; per.push(Math.round(c - b));
+    // post: threshold + count of hot pixels per map (cheap stand-in for the contour step)
+    let hot = 0; for (let k = 0; k < y.length; k++) if (y[k] > 0.5) hot++;
+    postMs += performance.now() - c;
+  }
+  out.inferMsPerWindow = per;
+  const inf1 = infMs / nWin, dec1 = decMs / (nWin * L), post1 = postMs / nWin;
+  out.inferMsPerWindowMean = Math.round(inf1);
+  out.decodeMsPerFrame = +dec1.toFixed(1);
+  // seconds of processing per 1 s of video = windows per second * (inference + post) + frames per second * decode
+  out.secPer1s = +(((fps / L) * (inf1 + post1) + fps * dec1) / 1000).toFixed(2);
+  out.secPer1sInferenceOnly = +(((fps / L) * inf1) / 1000).toFixed(2);
+} catch (e) { out.error = String(e && e.stack || e); }
+window.__result = out; log(JSON.stringify(out, null, 1));
+</script>
