@@ -72,8 +72,9 @@ export function buildSci(match, detail, cam, o = {}) {
       const frames = (d.t || []).map((t, k) => ({ t, lm: d.lm?.[k] || null })).filter(f => fin(f.t)).sort((a, b) => a.t - b.t);
       if (frames.length < 8) continue;
       const bpx = bodyPxOf(frames);
-      if (fin(bpx)) (bodyPxAll[code] ||= []).push(bpx);
+      // 太小的不細看，也不記身高像素（否則之後會被當成「細看過」）
       if (fin(bpx) && bpx < (o.minBodyPx ?? MIN_BODY_PX)) { tooSmall.push({ rally: r.id, code, bodyPx: bpx }); continue; }
+      if (fin(bpx)) (bodyPxAll[code] ||= []).push(bpx);
       const series = poseSeries(frames, cam);
       const nz = seriesNoise(series);
       const ok = series.filter(s => s.ok);

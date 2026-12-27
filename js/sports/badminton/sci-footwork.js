@@ -29,8 +29,9 @@ export const FOOT_DEFAULTS = {
   baseY: 3.35,          // 半場幾何中心離網的距離（單打、雙打都一樣：x = 0, |y| = 3.35）
   frontCourt: 3.0,      // 前場＝離網 ≤ 3 m
   onsetJitter: 0.015,   // 門檻穿越的時刻抖動（秒，和一格的誤差平方和）
-  onsetBias: 0.03,      // 起動門檻造成、不會平均掉的偏差（秒；合成：0.02–0.06）
+  onsetBias: 0.08,      // 起動偵測不會平均掉的偏差（秒）：隨機化的合成資料裡偏早 20–75 ms、換一種動作曲線又會偏晚，方向不固定，只能涵蓋（第 2 輪審查）
   posFloor: 0.05,       // 近端位置雜訊的下限（m，規格 B.1 的 σp ≈ 0.05–0.10）
+  peakSmoothSec: 0.12,  // 跨步峰值的移動平均窗寬（秒）
 };
 /** 擊球時刻的 1 個標準差（秒，SCIENCE_SPEC A.3 的表）。 */
 export const HIT_SD = { frame: 0.04, key: 0.15, audio: 0.015, pose: 0.08 };
@@ -173,9 +174,11 @@ export function detectLunges(series, cam, ownHits, o = {}) {
   const hipStand = quantile(hip.filter(fin), 0.9);
   if (!fin(hipStand)) return [];
   const leg = hipStand;
-  // 步幅與髖高先做 3 格的移動平均（雜訊的最大值會偏大）
+  // 步幅與髖高先做約 0.12 秒的移動平均（25 fps＝3 格、60 fps＝7 格）：雜訊的最大值會偏大，幀率高時峰值附近的格數多、偏得更多，所以窗寬用時間不用格數（第 2 輪審查：固定 3 格時 60 fps、相機 1.6 m 只涵蓋 79 %）
   const raw = series.map(s => (s.ok ? Math.hypot(s.L.x - s.R.x, s.L.y - s.R.y) : NaN));
-  const avg3 = (a, k) => { const w = [a[k - 1], a[k], a[k + 1]].filter(fin); return w.length ? w.reduce((m, v) => m + v, 0) / w.length : NaN; };
+  const dts = series.slice(1).map((s, i) => s.t - series[i].t).filter(d => d > 0).sort((x, y) => x - y);
+  const hw = dts.length ? Math.max(1, Math.round(P.peakSmoothSec / 2 / dts[dts.length >> 1])) : 1;
+  const avg3 = (a, k) => { const w = a.slice(Math.max(0, k - hw), k + hw + 1).filter(fin); return w.length ? w.reduce((m, v) => m + v, 0) / w.length : NaN; };
   const strideS = raw.map((_, k) => avg3(raw, k)), hipS = hip.map((_, k) => avg3(hip, k));
   const out = [];
   for (const h of ownHits) {
@@ -243,8 +246,8 @@ export function startDelaySummary(match, code, o = {}) {
   const e = est(value, err, {
     level, hiddenReason: why,
     inputs: { n: { value: d.length, label: '次數', digits: 0 }, sig: { value: sig, label: '單次的 1 個標準差（秒）', digits: 3 } },
-    formula: '中位數（近端球員開始移動的時刻 − 對方擊球的時刻）；± ≈ 1.25 × 單次的 σ ÷ √N，單次 σ = √(擊球時刻² + 起動偵測²)，再和門檻的偏差 0.03 秒平方和',
-    note: `開始移動＝髖中點地面速度連續 3 格超過靜止雜訊的 4 倍，往回推到越過 2 倍的那一格。可為負（預判）。門檻會讓時刻偏晚約 0.02–0.06 秒（沒有從數字裡扣掉）。這是步法啟動的描述量，不是反應時間。${good.length < all.length ? `擊球時刻只用姿勢或邊播邊按、或雜訊太大的 ${all.length - good.length} 次沒有算。` : ''}`,
+    formula: '中位數（近端球員開始移動的時刻 − 對方擊球的時刻）；± ≈ 1.25 × 單次的 σ ÷ √N，單次 σ = √(擊球時刻² + 起動偵測²)，再和起動偵測的系統偏差 0.08 秒平方和',
+    note: `開始移動＝髖中點地面速度連續 3 格超過靜止雜訊的 4 倍，往回推到越過 2 倍的那一格。可為負（預判）。起動偵測會偏早或偏晚，最多約 0.08 秒，方向依動作與雜訊而定（沒有從數字裡扣掉，算在 ± 裡）。這是步法啟動的描述量，不是反應時間。${good.length < all.length ? `擊球時刻只用姿勢或邊播邊按、或雜訊太大的 ${all.length - good.length} 次沒有算。` : ''}`,
     refs: ['Uzu et al. 2009（分腿墊步與反應，網球，不是羽球）'],
   });
   return { n: d.length, all: all.length, iqr: iqr(d), value: gated(GATES, 'startDelay', e) };
@@ -264,7 +267,7 @@ export function firstStepSummary(match, code, o = {}) {
   // 中位數的 ±：隨機的部分 ÷ √N，加上不會平均掉的部分（門檻讓起動偏一個方向 ONSET_BIAS 秒 × 終點速度、比例尺誤差）
   const vE = median(ev.map(e => e.vEnd).filter(fin)) ?? 2;
   const err = Math.hypot((ev.length > 1 ? MEDIAN_K : 1) * median(sdRand) / Math.sqrt(ev.length), vE * FOOT_DEFAULTS.onsetBias, v * sk);
-  const mk = (val, er, unit) => gated(GATES, 'firstStep', est(val, er, { level: 'estimate', formula: unit === 'm' ? '中位數（啟動後 0.5 秒內的地面位移）' : '第一步位移 ÷ 0.5 秒', note: `單次的 ± ＝ √(2 × 位置雜訊²（至少 ${FOOT_DEFAULTS.posFloor} m）＋（終點速度 × 起動時刻的不確定）²)；中位數的 ± ＝ √((1.25 × 單次 ÷ √N)² ＋（終點速度 × ${FOOT_DEFAULTS.onsetBias} 秒）² ＋（中位數 × 比例尺誤差）²)：起動門檻造成的偏差不會因為次數多而變小。只算近端。`, inputs: { n: { value: ev.length, label: '次數', digits: 0 } } }));
+  const mk = (val, er, unit) => gated(GATES, 'firstStep', est(val, er, { level: 'estimate', formula: unit === 'm' ? '中位數（啟動後 0.5 秒內的地面位移）' : '第一步位移 ÷ 0.5 秒', note: `單次的 ± ＝ √(2 × 位置雜訊²（至少 ${FOOT_DEFAULTS.posFloor} m）＋（終點速度 × 起動時刻的不確定）²)；中位數的 ± ＝ √((1.25 × 單次 ÷ √N)² ＋（終點速度 × ${FOOT_DEFAULTS.onsetBias} 秒）² ＋（中位數 × 比例尺誤差）²)：起動偵測的偏差（偏早或偏晚）不會因為次數多而變小，所以這個 ± 常超過數值的 30 %，那時寫「估不準」。只算近端。`, inputs: { n: { value: ev.length, label: '次數', digits: 0 } } }));
   return { n: ev.length, value: mk(v, err, 'm'), speed: mk(v / 0.5, err / 0.5, 'm/s') };
 }
 
@@ -298,9 +301,10 @@ export function lungeSummary(match, code, o = {}) {
   const mid = (k, sk, key, unit, f = 1) => {
     if (!ev.length) return noSci(key, pending ? `自動找到 ${pending} 次跨步，確認後才計入` : '沒有跨步');
     const v = median(ev.map(e => e[k] * f)), sd = median(ev.map(e => (fin(e[sk]) ? e[sk] * f : NaN)).filter(fin));
-    return gated(GATES, key, est(v, fin(sd) ? MEDIAN_K * sd / Math.sqrt(ev.length) : NaN, { level: 'estimate', formula: `中位數（${unit}）`, note: '步幅＝兩腳各自投影到地面的距離；髖下降＝站立髖高（這一回合的第 90 百分位）− 最低時的髖高。端線視角下不給關節角度（往網前跨步時腿沿著視線方向彎曲，2D 投影失真）。', refs: ['Kuntze et al. 2010'] }));
+    // 步幅、髖降的誤差主要是深度與峰值的平滑，跨步之間不會平均掉：中位數的 ± 用單次 ± 的中位數，不除以 √N
+    return gated(GATES, key, est(v, fin(sd) ? sd : NaN, { level: 'estimate', formula: `中位數（${unit}）；± ＝ 單次 ± 的中位數（不會平均掉）`, note: '步幅＝兩腳各自投影到地面的距離；髖下降＝站立髖高（這一回合的第 90 百分位）− 最低時的髖高。端線視角下不給關節角度（往網前跨步時腿沿著視線方向彎曲，2D 投影失真）。', refs: ['Kuntze et al. 2010'] }));
   };
-  const pct = ev.length ? (() => { const v = median(ev.map(e => e.hipDrop / e.hipStand * 100)); const sd = median(ev.map(e => (fin(e.sdHipDrop) ? e.sdHipDrop / e.hipStand * 100 : NaN)).filter(fin)); return gated(GATES, 'lungeDepth', est(v, fin(sd) ? MEDIAN_K * sd / Math.sqrt(ev.length) : NaN, { level: 'estimate', formula: '中位數（髖下降 ÷ 站立髖高 × 100）' })); })() : noSci('lungeDepth', pending ? '確認後才計入' : '沒有跨步');
+  const pct = ev.length ? (() => { const v = median(ev.map(e => e.hipDrop / e.hipStand * 100)); const sd = median(ev.map(e => (fin(e.sdHipDrop) ? e.sdHipDrop / e.hipStand * 100 : NaN)).filter(fin)); return gated(GATES, 'lungeDepth', est(v, fin(sd) ? sd : NaN, { level: 'estimate', formula: '中位數（髖下降 ÷ 站立髖高 × 100）；± ＝ 單次 ± 的中位數' })); })() : noSci('lungeDepth', pending ? '確認後才計入' : '沒有跨步');
   return {
     n: ev.length, pending, count: cnt(ev.length, cntErr, '跨步的次數（兩腳距離 ≥ 0.6 × 腿長、髖高降 ≥ 12 %）'),
     front: cnt(front.length, front.length ? cntErr * front.length / Math.max(1, ev.length) : cntErr ? Math.max(1, cntErr / 2) : 0, '前場（離網 ≤ 3 m）的跨步次數'),

@@ -32,10 +32,10 @@ export function pmStr(v, e, d) {
 export const FACT_TEMPLATES = [
   { id: 'shots', metrics: ['shots', 'duration'], text: (v) => `本回合 ${v.n} 拍、${fmtNum(v.sec, 1)} 秒${v.most ? '，是這一局拍數最多的回合' : ''}。` },
   { id: 'interval', metrics: ['interval'], text: (v) => `擊球間隔中位數 ${v.med}秒；最短 ${v.min}秒（第 ${v.k} 拍）。` },
-  { id: 'dist', metrics: ['distRally', 'jumpCount'], text: (v) => `${v.name} 移動 ${pmStr(v.d, v.e, 1)} m（估計）${v.j != null ? `；起跳 ${v.j} 次` : ''}。` },
+  { id: 'dist', metrics: ['distRally', 'jumpCount'], text: (v) => `${v.name} 移動 ${pmStr(v.d, v.e, 1)} m（估計）${v.j != null && v.j > 0 ? `；已確認起跳 ${v.j} 次` : ''}。` },
   { id: 'base', metrics: ['baseDist'], text: (v) => `對方擊球時，${v.name} 離場地中心的距離中位數 ${pmStr(v.d, v.e, 1)} m（估計）。` },
-  { id: 'jumps', metrics: ['jumpCount'], text: (v) => `${v.name} 起跳 ${v.n} 次，其中起跳殺球 ${v.k} 次。` },
-  { id: 'lunges', metrics: ['lungeCount'], text: (v) => `${v.name} 跨步 ${v.n} 次（前場 ${v.f} 次）。` },
+  { id: 'jumps', metrics: ['jumpCount'], text: (v) => `${v.name} 已確認起跳 ${v.n} 次，其中起跳殺球 ${v.k} 次。` },
+  { id: 'lunges', metrics: ['lungeCount'], text: (v) => `${v.name} 已確認跨步 ${v.n} 次（前場 ${v.f} 次）。` },
 ];
 const T = Object.fromEntries(FACT_TEMPLATES.map((t, i) => [t.id, { ...t, order: i }]));
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);

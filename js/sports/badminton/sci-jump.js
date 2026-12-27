@@ -34,6 +34,8 @@ export const JUMP_DEFAULTS = {
 };
 /** 中位數的 ±：≈ 1.25 × 單次的 ± ÷ √N（常態時中位數的標準誤是平均數的 √(π/2) ≈ 1.25 倍）。 */
 export const MEDIAN_K = 1.25;
+/** 端點誤差的雜訊項倍數：σ_端 ≥ EDGE_NOISE_K × 腳的高度雜訊 ÷ 起跳速度（擬合只用到端點附近幾格，1 倍太樂觀；第 2 輪審查）。 */
+export const EDGE_NOISE_K = 2;
 const fin = (v) => typeof v === 'number' && Number.isFinite(v);
 const FOOT = { L: [27, 29, 31], R: [28, 30, 32] };
 const NOMINAL = { 27: ANKLE_Z, 28: ANKLE_Z, 29: 0.05, 30: 0.05, 31: 0.03, 32: 0.03 };
@@ -231,7 +233,7 @@ export function detectFlights(series, cam, o = {}) {
     const bent = fin(hipTo) && fin(hipLand) && hipTo - hipLand > Math.max(P.bentMin, 2 * Math.SQRT2 * sigHip);
     // 每一端的時刻誤差：表的值（≤ 30 fps 一格、≥ 50 fps 半格），雜訊大時改用「腳的高度雜訊 ÷ 起跳速度」（高幀率、4 px 雜訊時表的半格太樂觀）
     const v0 = G * Math.max(0.05, tf) / 2;
-    const sdEnd = Math.max(flightSdEnd(1 / dt), sigH / v0);
+    const sdEnd = Math.max(flightSdEnd(1 / dt), EDGE_NOISE_K * sigH / v0);
     out.push({ i, j, tTo, tLand, tf, sdEnd, peakFoot, hipTo, hipLand, hipRise, sdHip, bent, thr });
   }
   return mergeFlights(out);
@@ -270,7 +272,7 @@ export function hipRiseEst(e) {
  * 幀率 ≤ 30 時，滯空法估不準（低於約 17 cm、25 fps）的跳躍高度一律不顯示（次數照算），不拿幾何法替代：那個 ± 沒有實拍檢查過。
  */
 export function jumpHeightOf(e, fps) {
-  const flight = flightHeightEst(e.tf, fps, fin(e.sdTf) ? e.sdTf / Math.SQRT2 : null);
+  const flight = flightHeightEst(e.tf, fps, fin(e.sdEnd) ? e.sdEnd : fin(e.sdTf) ? e.sdTf / Math.SQRT2 : null);
   const hip = hipRiseEst(e);
   const shown = [flight, hip].filter(x => x.show);
   const inconsistent0 = shown.length === 2 && Math.abs(flight.value - hip.value) > 2 * Math.hypot(flight.err, hip.err);

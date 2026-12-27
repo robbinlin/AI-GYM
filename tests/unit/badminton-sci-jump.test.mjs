@@ -139,24 +139,25 @@ const checkHipCover = (M) => {
     assert.ok(n >= 22 && cov / n >= 0.9, `相機 ${ch} m：± 涵蓋 ${cov}/${n}`);
   }
 };
-const check60 = (M) => {
-  // 60 fps、4 px：表的半格太樂觀，端點誤差改用「腳的高度雜訊 ÷ 起跳速度」，±2σ 涵蓋 ≥ 90 %
-  for (const ch of [1.6, 3]) {
+const check60 = (M, seeds = 40) => {
+  // 50／60 fps、3／4 px、相機 1.6／3／5 m：表的半格太樂觀，端點誤差至少「2 × 腳的高度雜訊 ÷ 起跳速度」（第 2 輪審查：1 倍時 60–88 %）
+  for (const fps of [50, 60]) for (const ch of [1.6, 3, 5]) for (const px of [3, 4]) {
     let n = 0, cov = 0;
-    for (let seed = 1; seed <= 60; seed++) {
-      const h = 0.18 + 0.3 * ((seed * 37) % 100) / 100;
-      const sim = simulatePose({ seed: 900 + seed, fps: 60, camHeight: ch, px: 4, duration: 2.6, jumps: [{ t: 1.0, h }] });
+    for (let seed = 1; seed <= seeds; seed++) {
+      const h = 0.18 + 0.4 * ((seed * 13) % 37) / 37;
+      const sim = simulatePose({ seed: 17000 + seed * 3 + fps, fps, camHeight: ch, px, duration: 3, jumps: [{ t: 1.2, h }] });
       const J = M.detectJumps(poseSeries(sim.frames, sim.cam), sim.cam);
-      if (!J.length) continue;
+      const e0 = J.find(x => Math.abs(x.tTo - sim.truth.jumps[0].tTo) < 0.2);
+      if (!e0) continue;
       n++;
-      const e = M.flightHeightEst(J[0].tf, 60, J[0].sdEnd);
+      const e = M.jumpHeightOf(e0, fps).flight;
       if (Math.abs(e.value - h) <= 2 * e.err) cov++;
     }
-    console.log(`  60 fps、4 px、相機 ${ch} m：滯空法 ±2σ 涵蓋 ${cov}/${n}`);
-    assert.ok(n >= 50 && cov / n >= 0.9, `相機 ${ch} m：涵蓋 ${cov}/${n}`);
+    console.log(`  ${fps} fps、${px} px、相機 ${ch} m：滯空法 ±2σ 涵蓋 ${cov}/${n}`);
+    assert.ok(n >= 0.8 * seeds && cov / n >= 0.9, `${fps} fps、${px} px、相機 ${ch} m：涵蓋 ${cov}/${n}`);
   }
 };
-test('滯空法的 ±（60 fps、4 px、相機 1.6／3 m）：±2σ 涵蓋 ≥ 90 %', () => check60(JUMP));
+test('滯空法的 ±（50／60 fps、3／4 px、相機 1.6／3／5 m）：±2σ 涵蓋 ≥ 90 %', () => check60(JUMP));
 
 test('髖部上升（幾何法）：相機 1.6／3／5 m，±2σ 涵蓋真值 ≥ 90 %', () => checkHipCover(JUMP));
 
@@ -197,6 +198,26 @@ const checkMerge = (M) => {
   assert.equal(r.length, 2); assert.equal(r[0].tf, 0.58);
 };
 test('重疊的起跳區間併成一跳（實拍看過同一跳被找到兩次）', () => checkMerge(JUMP));
+const handSci = (jumps) => {
+  const m = simDetail({ seed: 1, fps: 60, camHeight: 3, px: 1, duration: 8 }).match;
+  return { ...m, sci: { version: 1, fps: 60, bodyPx: { Us_A: 220 }, jumps, lunges: [], starts: [], splits: [], meta: { coverage: { Us_A: [m.rallies[0].id] } } } };
+};
+const jmp = (tTo, h, o = {}) => ({ rally: 'R001', player: 'Us_A', tTo, tLand: +(tTo + tfOf(h)).toFixed(4), tf: +tfOf(h).toFixed(4), sdTf: 0.012, src: 'auto', ok: true, fps: 60, ...o });
+const checkStats = (M) => {
+  // 兩法不一致的那一跳（滯空 40 cm、髖部 100 cm）不進中位數、最高與功率；一致的 30 cm 那一跳照算
+  const m = handSci([jmp(1, 0.3, { hipRise: 0.3, sdHip: 0.02 }), jmp(4, 0.4, { hipRise: 1.0, sdHip: 0.01 })]);
+  const s = M.jumpSummary(m, 'Us_A', { bodyMassKg: 70 });
+  assert.equal(s.count.value, 2);
+  close(s.max.value, 0.3, 0.005, '最高不取不一致的那一跳');
+  close(s.power.inputs.h.value, 30, 0.5, '功率用一致的那一跳');
+  // 什麼都沒找到：不寫 0
+  const z = M.jumpSummary(handSci([]), 'Us_A', {});
+  assert.equal(z.count.show, false); assert.match(z.count.reason, /不寫 0/);
+  // 起跳殺球的「待確認」只算殺球的那幾跳
+  const p = M.jumpSummary(handSci([jmp(1, 0.3, { ok: null, smash: true }), jmp(4, 0.3, { ok: null }), jmp(6, 0.3, { ok: true })]), 'Us_A', {});
+  assert.equal(p.smash.show, false); assert.match(p.smash.reason, /自動找到 1 次/);
+};
+test('跳躍統計：兩法不一致的那一跳不進最高與功率；沒找到不寫 0；起跳殺球的待確認只算殺球', () => checkStats(JUMP));
 const checkPick = (M) => {
   // 兩法一致：取 ± 小的；不一致（差 > 2 個合成標準差）：兩個都列、標不一致
   const e = { tf: tfOf(0.3), hipRise: 0.3, sdHip: 0.005 };
@@ -260,14 +281,18 @@ const checkSummary = (M) => {
 test('跳躍統計：細看事件 → 次數（未確認＝估計 ±1、全確認＝量測）、否決不算、前後一格修正、沒有細看與遠端球員的原因', () => checkSummary(JUMP));
 
 test('sci-jump.js：故意改壞一行，檢查都會抓到', async () => {
-  const checks = [['合併', checkMerge], ['60 fps', check60], ['表', checkTable], ['30 %', check30], ['功率', checkPower], ['偵測', checkDetect25], ['跑動', checkMoving], ['墊步', checkSplitNotJump], ['屈膝', checkBent], ['兩法', checkPick], ['統計', checkSummary]];
+  const checks = [['統計 2', checkStats], ['合併', checkMerge], ['60 fps', (M) => check60(M, 15)], ['表', checkTable], ['30 %', check30], ['功率', checkPower], ['偵測', checkDetect25], ['跑動', checkMoving], ['墊步', checkSplitNotJump], ['屈膝', checkBent], ['兩法', checkPick], ['統計', checkSummary]];
   await runMutants('sci-jump.js', [
     ['g／8 寫成 g／4', [['G * x * x / 8', 'G * x * x / 4']]],
     ['σ_tf 少了 √2', [['const sdTf = Math.SQRT2 * Math.max(flightSdEnd(fps),', 'const sdTf = Math.max(flightSdEnd(fps),']]],
     ['中位數的 ± 沒有除以 √N', [['* median(shownH.map(x => x.main.err)) / Math.sqrt(shownH.length) : NaN;', '* median(shownH.map(x => x.main.err)) : NaN;']]],
     ['不一致也讓幾何法當主數字', [['const hipOk = hip.show && !inconsistent0 && !e.nudged && fps > 30 && hip.err < flight.err;', 'const hipOk = hip.show && hip.err < flight.err;']]],
-    ['雜訊大時端點誤差不放大', [['const sdEnd = Math.max(flightSdEnd(1 / dt), sigH / v0);', 'const sdEnd = flightSdEnd(1 / dt);']]],
+    ['雜訊大時端點誤差不放大', [['const sdEnd = Math.max(flightSdEnd(1 / dt), EDGE_NOISE_K * sigH / v0);', 'const sdEnd = flightSdEnd(1 / dt);']]],
     ['重疊的起跳不合併', [['    if (L && f.tTo < L.tLand) { if (f.tf > L.tf) merged[merged.length - 1] = f; }', '    if (false) { }']]],
+    ['不一致的也進統計', [['const shownH = heights.filter(x => x.main.show && !x.inconsistent);', 'const shownH = heights.filter(x => x.main.show);']]],
+    ['沒找到寫 0', [['    if (list.length === 0 && pending === 0) {', '    if (false) {']]],
+    ['殺球的待確認用全部', [["all.filter(e => e.smash).length - smashes.length),", "pending),"]]],
+    ['端點雜訊項 1 倍', [['export const EDGE_NOISE_K = 2;', 'export const EDGE_NOISE_K = 1;']]],
     ['≤ 30 fps 用半格', [['const frames = fps <= 30 ? 1 :', 'const frames = fps <= 30 ? 0.5 :']]],
     ['Sayers 少了 355 W', [['{ extra: [JUMP_SCI.sayersSeeW] }', '{ extra: [] }']]],
     ['高度沒有換成公分', [['const hCm = hEst.value * 100, sdCm = hEst.err * 100;', 'const hCm = hEst.value, sdCm = hEst.err;']]],

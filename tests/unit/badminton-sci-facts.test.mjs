@@ -127,10 +127,10 @@ const checkMixed = (M) => {
   const fs = M.rallyFacts(v, v.rallies[0].id, { max: 10 });
   const j = fs.find(f => f.id === 'jumps'), l = fs.find(f => f.id === 'lunges');
   assert.ok(j, JSON.stringify(fs.map(f => f.text)));
-  const [, n, k] = j.text.match(/起跳 (\d+) 次，其中起跳殺球 (\d+) 次/).map(Number);
+  const [, n, k] = j.text.match(/已確認起跳 (\d+) 次，其中起跳殺球 (\d+) 次/).map(Number);
   assert.equal(n, 1); assert.ok(k <= n, j.text);
   assert.ok(!j.text.includes(M.AUTO_SUFFIX), '只算確認過的：不加「自動，未確認」');
-  if (l) { const [, ln, lf] = l.text.match(/跨步 (\d+) 次（前場 (\d+) 次）/).map(Number); assert.equal(ln, 1); assert.ok(lf <= ln, l.text); assert.ok(!l.text.includes(M.AUTO_SUFFIX), l.text); }
+  if (l) { const [, ln, lf] = l.text.match(/已確認跨步 (\d+) 次（前場 (\d+) 次）/).map(Number); assert.equal(ln, 1); assert.ok(lf <= ln, l.text); assert.ok(!l.text.includes(M.AUTO_SUFFIX), l.text); }
   // 沒有確認：不說起跳、跨步
   const none = applySci(D.match, buildSci(D.match, D.detail, D.cam)); none.track.load.sigmaK.near = 0.45;
   const f0 = M.rallyFacts(validateMatch(none).match, 'R001', { max: 10 });

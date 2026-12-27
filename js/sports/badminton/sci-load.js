@@ -27,6 +27,7 @@ const OPTS = { zones: BM_LOAD.zones, hsr: { speed: BM_LOAD.hsr } };
 const NOTE_HI = '用細看的原始幀率腳點（每秒 25–60 筆）。';
 const NOTE_LO = '用自動分析的位置（約每 0.24 秒一筆、追蹤器平滑過；沒有細看），± 比較大。';
 const NOTE_FAR = '這段時間在離鏡頭遠的半場：位置誤差大、距離會偏高，信心低，不列入加總。';
+const MEDK = 1.25;
 const missingInfo = (match) => (match.track?.load ? [] : ['自動分析的校正資訊（重新自動分析後顯示）']);
 
 /** 一位球員在一個回合的樣本（比賽座標 { t, x, y }），依「那一刻在近端還是遠端」拆成兩條（不在的時刻放缺值，讓距離在那裡斷開）。 */
@@ -54,7 +55,7 @@ function distOf(r, low, src, match, key = 'distRally') {
   const e = est(r.distance.value, r.distance.err, {
     level: 'estimate', missing: missingInfo(match),
     inputs: { sigmaK: { value: r.sigmaK, label: '比例尺相對誤差', digits: 3 }, noise: { value: r.noise ?? 0, label: '位置雜訊（m）', digits: 2 } },
-    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項² + 平滑項² + 取樣項² + 靜止門檻項²)',
+    formula: 'Σ 平滑後位移（速度 ≥ 0.3 m/s）；± = √(比例尺項² + 雜訊項² + 平滑項² + 取樣項² + 靜止門檻項² + 低通抄捷徑項²)',
     note: `${src === 'hi' ? NOTE_HI : NOTE_LO}${low ? NOTE_FAR : ''}短回合（< 4 秒）的 ± 常超過 30 %，那時寫「估不準」。`, refs: REFS_DIST,
     noValueReason: '這個回合沒有位置',
   });
@@ -73,9 +74,17 @@ function withDeadband(r, samples) {
   if (!r || !fin(r.distance.err)) return r;
   const lo = externalLoad(samples, { ...OPTS, deadband: DEADBAND_LOW }).distance;
   const db = Math.abs(lo - r.distance.value);
-  const bias = Math.hypot(r.distance.bias || 0, db);
-  return { ...r, distance: { ...r.distance, deadband: db, bias, err: Math.hypot(r.distance.err, db) } };
+  // 低通的「抄捷徑」：取樣密（track.hi 每秒 25 筆以上）、雜訊小時，0.4 秒低通切掉的轉彎比 load-core 的平滑項估的多。窗寬減半（0.2 秒）再算一次，差當成 1 個標準差
+  const half = externalLoad(samples, { ...OPTS, smoothSec: SMOOTH_HALF }).distance;
+  const sh = Math.abs(half - r.distance.value);
+  const d = r.distance;
+  // 一個方向的偏差（每回合都偏短）：比例尺、平滑、靜止門檻、低通抄捷徑。加總與中位數時這幾項線性相加、不除以 √N
+  const systematic = (d.scale || 0) + Math.hypot(d.smooth || 0, sh) + db;
+  const random = Math.hypot(d.bias || 0, d.sampling || 0);
+  return { ...r, distance: { ...d, deadband: db, smoothHalf: sh, systematic, random, err: Math.hypot(d.err, db, sh) } };
 }
+/** 低通抄捷徑項用的半寬窗（秒）。 */
+export const SMOOTH_HALF = 0.2;
 /** 每回合距離（這一回合到 upTo 為止）。 */
 export function distRally(match, code, rallyId, o = {}) {
   const S = rallySamples(match, code, rallyId, o);
@@ -90,9 +99,15 @@ export function distRally(match, code, rallyId, o = {}) {
 
 /** 加總：比例尺項線性相加、其餘平方和。items：loadWithError 的結果。 */
 export function sumNear(items) {
-  let v = 0, sc = 0, r2 = 0;
-  for (const it of items) { v += it.distance.value; sc += it.distance.scale; r2 += it.distance.bias ** 2 + (it.distance.smooth || 0) ** 2 + (it.distance.sampling || 0) ** 2; }
-  return { value: v, err: Math.hypot(sc, Math.sqrt(r2)), n: items.length };
+  // 系統項（比例尺、平滑、靜止門檻、低通抄捷徑：每回合都偏同一個方向）線性相加；雜訊項與取樣項彼此獨立，平方和
+  let v = 0, sys = 0, r2 = 0;
+  for (const it of items) {
+    const d = it.distance;
+    v += d.value;
+    sys += fin(d.systematic) ? d.systematic : (d.scale || 0) + (d.smooth || 0);
+    r2 += fin(d.random) ? d.random ** 2 : (d.bias || 0) ** 2 + (d.sampling || 0) ** 2;
+  }
+  return { value: v, err: sys + Math.sqrt(r2), n: items.length };
 }
 
 /** 每局、整場的距離（只加近端時段），以及每回合距離的中位數。 */
@@ -104,10 +119,13 @@ export function distGames(match, code, o = {}) {
     const items = list.map(x => x.d.raw).filter(r => r && fin(r.distance.err));
     if (!items.length) return gated(GATES, key, est(null, null, { level: 'estimate', missing: missingInfo(match), noValueReason: '沒有近端時段' }));
     const s = sumNear(items);
-    return gated(GATES, key, est(s.value, s.err, { level: 'estimate', missing: missingInfo(match), formula: `Σ 每回合近端時段的距離（${what}）；比例尺項線性相加、其餘平方和`, note: `近端時段（${items.length} 個回合）；遠端的時段信心低、不加總。`, refs: REFS_DIST }));
+    return gated(GATES, key, est(s.value, s.err, { level: 'estimate', missing: missingInfo(match), formula: `Σ 每回合近端時段的距離（${what}）；系統項（比例尺、平滑、靜止門檻、低通抄捷徑）線性相加，雜訊與取樣項平方和`, note: `近端時段（${items.length} 個回合）；遠端的時段信心低、不加總。`, refs: REFS_DIST }));
   };
-  const nearVals = per.filter(x => x.d.near.show).map(x => x.d.near);
-  const med = nearVals.length ? gated(GATES, 'distRally', est(median(nearVals.map(e => e.value)), 1.25 * median(nearVals.map(e => e.err)) / Math.sqrt(nearVals.length), { level: 'estimate', formula: '中位數（估得準的回合的近端距離）；± ≈ 1.25 × 單回合的 ± ÷ √N', note: `估得準的 ${nearVals.length} 個回合（共 ${per.length} 個）。` })) : gated(GATES, 'distRally', est(null, null, { level: 'estimate', missing: missingInfo(match), noValueReason: '每個回合都估不準或在遠端' }));
+  const shownR = per.filter(x => x.d.near.show && x.d.raw);
+  const nearVals = shownR.map(x => x.d.near);
+  // 中位數的 ±：隨機的部分 ÷ √N（1.25 倍），系統的部分（每回合都偏同一個方向）不除以 √N
+  const medErr = nearVals.length ? (nearVals.length > 1 ? MEDK : 1) * median(shownR.map(x => x.d.raw.distance.random ?? 0)) / Math.sqrt(nearVals.length) + median(shownR.map(x => x.d.raw.distance.systematic ?? x.d.near.err)) : NaN;
+  const med = nearVals.length ? gated(GATES, 'distRally', est(median(nearVals.map(e => e.value)), medErr, { level: 'estimate', formula: '中位數（估得準的回合的近端距離）；± ＝ 1.25 × 隨機項的中位數 ÷ √N ＋ 系統項（比例尺、平滑、靜止門檻）的中位數', note: `估得準的 ${nearVals.length} 個回合（共 ${per.length} 個）。每回合都偏短一點（低通與靜止門檻），這一部分不會因為回合多而變小。` })) : gated(GATES, 'distRally', est(null, null, { level: 'estimate', missing: missingInfo(match), noValueReason: '每個回合都估不準或在遠端' }));
   return {
     perRally: per.map(x => ({ id: x.w.id, game: x.w.r.game ?? 1, ...x.d })),
     games: games.map(g => ({ game: g, n: per.filter(x => (x.w.r.game ?? 1) === g).length, dist: mk(per.filter(x => (x.w.r.game ?? 1) === g), 'distGame', `第 ${g} 局`) })),

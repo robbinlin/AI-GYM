@@ -128,6 +128,9 @@ const checkJumpCount = (M) => {
   mm.sci = { version: 1, fps: 25, bodyPx: { Us_A: 200 }, jumps: [{ rally: 'R001', player: 'Us_A', tTo: 2.0, tLand: 2.4, tf: 0.4, sdTf: 0.057, src: 'auto', ok: null }, { rally: 'R001', player: 'Us_A', tTo: 3.4, tLand: 3.8, tf: 0.4, sdTf: 0.057, src: 'auto', ok: true }], lunges: [], starts: [], splits: [], meta: { coverage: { Us_A: ['R001'] } } };
   const v = validateMatch(mm).match;
   assert.equal(M.rallyTrail(v, 'R001').jumps.Us_A, 1);
+  assert.equal(M.rallyTrail(v, 'R001').pending.Us_A, 1);
+  const rj = JSON.parse(JSON.stringify(v)); rj.sci.jumps[0].ok = false;
+  assert.equal(M.rallyTrail(validateMatch(rj).match, 'R001').pending.Us_A, 0, '否決的不是待確認');
 };
 test('回合面板的起跳次數：只算確認過的', () => checkJumpCount(TR));
 
@@ -139,6 +142,7 @@ test('sci-trail.js：故意改壞一行，檢查都會抓到', async () => {
     ['最後一拍也畫線', [['    if (b.t > upTo + 1e-9) break;', '    if (b.t > upTo + 99) break;']]],
     ['自動未確認不淡', [['faded: unconf(a) || unconf(b), end: \'hit\'', 'faded: false, end: \'hit\'']]],
     ['結束後計時不停', [['const sec = t < t0 ? 0 : fin(dur) && fin(r.tEnd) && t >= r.tEnd ? dur : t - t0;', 'const sec = t < t0 ? 0 : t - t0;']]],
-      ['起跳次數算沒確認的', [['match.sci.jumps.filter(e => inR(e) && confirmedOrAll(e)).length;', 'match.sci.jumps.filter(e => inR(e) && e.ok !== false).length;']]],
+      ['待確認也算否決的', [['out.pending[code] = match.sci.jumps.filter(e => inR(e) && e.ok == null).length;', 'out.pending[code] = match.sci.jumps.filter(e => inR(e) && e.ok !== true).length;']]],
+    ['起跳次數算沒確認的', [['match.sci.jumps.filter(e => inR(e) && confirmedOrAll(e)).length;', 'match.sci.jumps.filter(e => inR(e) && e.ok !== false).length;']]],
   ], [['起跳次數', checkJumpCount], ['軌跡', checkTrail], ['斷開', checkGaps], ['計時', checkClock], ['間隔', checkIntervals], ['連線', checkLinks]]);
 });

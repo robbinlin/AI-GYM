@@ -56,6 +56,9 @@ const checkBad = () => {
   const b4 = JSON.parse(JSON.stringify(m)); b4.rallies[0].shots[0].tSrc = 'guess';
   const v4 = validateMatch(b4);
   assert.ok(v4.ok); assert.equal(v4.match.rallies[0].shots[0].tSrc, undefined); assert.ok(v4.warnings.some(w => /tSrc/.test(w)));
+  // 事件的幀率上限、滯空要等於落地 − 起跳
+  const b5 = JSON.parse(JSON.stringify(m)); b5.sci.jumps[0].fps = 100000; b5.sci.jumps.push({ ...b5.sci.jumps[0], fps: 25, tf: b5.sci.jumps[0].tf + 0.2 });
+  assert.equal(validateMatch(b5).match.sci.jumps.length, m.sci.jumps.length - 1, '幀率不合理、滯空對不上的都丟掉');
   // 體重：只收 20–250 kg
   assert.deepEqual(checkSci({ version: 1, fps: 25, input: { bodyMassKg: { Us_A: 70, Opp_1: 5 } } }, 'MS').input, { bodyMassKg: { Us_A: 70 } });
 };
@@ -185,16 +188,45 @@ test('閘門表：新的鍵照 D.1 的初始值（隱藏的四項一定是 hidde
   for (const k of ['jumpCount', 'flightTime', 'jumpHeight', 'hipRise', 'jumpPower', 'startDelay', 'firstStep', 'lungeCount', 'lungeDepth', 'distRally', 'distGame', 'distMatch', 'baseDist', 'backToBase', 'interval']) assert.equal(GATES[k], 'estimate', k);
   for (const k of ['intervalFrame', 'jumpCountConfirmed', 'lungeCountConfirmed', 'rpeLoad']) assert.equal(GATES[k], 'measure', k);
 });
-test('事件 CSV：Status 欄（Auto／Confirmed／Rejected）；只有確認過的列有高度', async () => {
-  const { eventsCsv } = await import('../../js/sports/badminton/export.js');
-  let { m } = withSci();
-  m = EV.setEventOk(m, 'jumps', 0, true); m = EV.setEventOk(m, 'lunges', 0, false);
+const checkCsv = ({ eventsCsv }) => {
+  const D = simDetail({ seed: 3, fps: 25, camHeight: 1.6, px: 1, duration: 10, jumps: [{ t: 1.5, h: 0.32 }, { t: 4.0, h: 0.3 }, { t: 6.5, h: 0.34 }], lunges: [{ t: 2.8, stride: 1.2, drop: 0.25, dir: [0, 1] }, { t: 5.3, stride: 1.15, drop: 0.25, dir: [0, 1] }, { t: 8.3, stride: 1.2, drop: 0.25, dir: [0, 1] }] });
+  let m = EV.applySci(D.match, EV.buildSci(D.match, D.detail, D.cam));
+  assert.ok(m.sci.jumps.length >= 2 && m.sci.lunges.length >= 3, `${m.sci.jumps.length} 跳、${m.sci.lunges.length} 跨步`);
+  m = EV.setEventOk(m, 'jumps', 0, true); m = EV.setEventOk(m, 'lunges', 0, false); m = EV.setEventOk(m, 'lunges', 1, true);
   const rows = eventsCsv(m).replace('\uFEFF', '').split('\r\n').filter(Boolean).map(l => l.split(','));
   const H = rows[0], st = H.indexOf('Status'), hf = H.indexOf('Height_cm');
   const jumps = rows.slice(1).filter(r => r[0] === 'jump'), lunges = rows.slice(1).filter(r => r[0] === 'lunge');
   assert.equal(jumps[0][st], 'Confirmed'); assert.ok(jumps[0][hf] !== '');
   assert.ok(lunges.some(r => r[st] === 'Rejected'));
-  assert.ok(jumps.slice(1).every(r => r[st] === 'Auto' && r[hf] === ''), '沒確認的列不給高度');
+  const others = jumps.filter(r => r[st] !== 'Confirmed');
+  assert.ok(others.length >= 1 && others.every(r => r[st] === 'Auto' && r[hf] === ''), '沒確認的列不給高度');
+  const sw = H.indexOf('Stride_m');
+  assert.ok(lunges.some(r => r[st] === 'Confirmed' && r[sw] !== ''), '確認過的跨步有步幅');
+  assert.ok(lunges.filter(r => r[st] !== 'Confirmed').every(r => r[sw] === ''), '沒確認或否決的跨步不給步幅');
+};
+test('事件 CSV：Status 欄（Auto／Confirmed／Rejected）；只有確認過的列有高度與步幅（3 跳、3 跨步）', async () => checkCsv(await import('../../js/sports/badminton/export.js')));
+
+const checkSciRules = (MD) => {
+  const D = simDetail({ seed: 3, fps: 25, camHeight: 1.6, px: 1, duration: 6, jumps: [{ t: 1.5, h: 0.32 }, { t: 4.0, h: 0.3 }] });
+  const m = EV.applySci(D.match, EV.buildSci(D.match, D.detail, D.cam));
+  const n = m.sci.jumps.length; assert.ok(n >= 2);
+  const fpsBad = JSON.parse(JSON.stringify(m)); fpsBad.sci.jumps[0].fps = 100000;
+  assert.equal(MD.validateMatch(fpsBad).match.sci.jumps.length, n - 1, '事件的幀率 > 240 丟掉');
+  const tfBad = JSON.parse(JSON.stringify(m)); tfBad.sci.jumps[0].tf += 0.2;
+  assert.equal(MD.validateMatch(tfBad).match.sci.jumps.length, n - 1, '滯空 ≠ 落地 − 起跳 丟掉');
+  assert.equal(MD.validateMatch(m).match.sci.jumps.length, n, '好的都留著');
+};
+test('match.sci 的事件規則：幀率 1–240、滯空要等於落地 − 起跳（差 < 0.02 秒）', () => checkSciRules({ validateMatch }));
+
+test('model.js、export.js（附加的部分）：故意改壞一行，檢查都會抓到', async () => {
+  await runMutants('model.js', [
+    ['事件幀率不檢查', [['&& (e.fps == null || (isNum(e.fps) && e.fps >= 1 && e.fps <= 240))', '']]],
+    ['滯空不檢查', [["&& (kind !== 'jumps' || Math.abs(e.tf - (e.tLand - e.tTo)) < 0.02)", '']]],
+  ], [['規則', checkSciRules]]);
+  await runMutants('export.js', [
+    ['沒確認的也給高度', [['const H = jumpHeightOf(e, e.fps || sci.fps), ok = e.ok === true && H.main.show;', 'const H = jumpHeightOf(e, e.fps || sci.fps), ok = H.main.show;']]],
+    ['沒確認的也給步幅', [["for (const e of sci.lunges) { const ok = e.ok === true;", "for (const e of sci.lunges) { const ok = e.ok !== false;"]]],
+  ], [['CSV', checkCsv]]);
 });
 
 test('sci-events.js：故意改壞一行，檢查都會抓到', async () => {

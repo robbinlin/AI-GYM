@@ -60,20 +60,24 @@ test('啟動延遲（記錄，不設門檻）：相機 1.6 m、60 fps 的結果'
 });
 
 const checkGate = (M) => {
-  const starts = []; let t = 1; for (let k = 0; k < 12; k++) { starts.push({ tHit: t, delay: 0.25, accel: 4, dir: [Math.cos(k), Math.sin(k)] }); t += 2.2; }
-  const run = (tSrc, n = 12) => { const D = simDetail({ seed: 4, fps: 25, camHeight: 3, px: 1, duration: 1 + 2.2 * n + 1, starts: starts.slice(0, n), tSrc }); return M.startDelaySummary(applySci(D.match, buildSci(D.match, D.detail, D.cam)), 'Us_A'); };
+  const mkStarts = (delay) => { const a = []; let t = 1; for (let k = 0; k < 12; k++) { a.push({ tHit: t, delay, accel: 4, dir: [Math.cos(k), Math.sin(k)] }); t += 2.2; } return a; };
+  const starts = mkStarts(0.35);
+  const run = (tSrc, n = 12, st = starts) => { const D = simDetail({ seed: 4, fps: 25, camHeight: 3, px: 1, duration: 1 + 2.2 * n + 1, starts: st.slice(0, n), tSrc }); return M.startDelaySummary(applySci(D.match, buildSci(D.match, D.detail, D.cam)), 'Us_A'); };
   const f = run('frame');
   assert.equal(f.value.show, true, f.value.reason); assert.equal(f.value.level, 'estimate');
-  close(f.value.value, 0.25, 0.04, '中位數');
-  // ± ＝ 1.25 × √(擊球² + 起動²) ÷ √N（人工逐格、25 fps）
-  // ± ＝ √((1.25 × √(擊球² + 起動²) ÷ √N)² ＋ 門檻偏差 0.03²)（人工逐格、25 fps）
-  close(f.value.err, Math.hypot(1.25 * Math.hypot(0.04, Math.hypot(1 / 25, 0.015)) / Math.sqrt(f.n), 0.03), 1e-9, '±');
+  close(f.value.value, 0.35, 0.08, '中位數');
+  // ± ＝ √((1.25 × √(擊球² + 起動²) ÷ √N)² ＋ 起動偵測的系統偏差 0.08²)（人工逐格、25 fps）
+  close(f.value.err, Math.hypot(1.25 * Math.hypot(0.04, Math.hypot(1 / 25, 0.015)) / Math.sqrt(f.n), 0.08), 1e-9, '±');
+  assert.match(f.value.note, /偏早或偏晚，最多約 0.08 秒/);
+  // 延遲 0.25 秒：± 約 0.08 秒超過 30 %，寫估不準
+  const short = run('frame', 12, mkStarts(0.25));
+  assert.equal(short.value.show, false); assert.match(short.value.reason, /超過 30 %/);
   const p = run('pose');
   assert.equal(p.value.show, false); assert.equal(p.value.level, 'hidden'); assert.match(p.value.reason, /只用姿勢/);
   const k = run('key');
   assert.equal(k.value.show, false);
   const a = run('audio');
-  assert.equal(a.value.show, true); close(a.value.err, Math.hypot(1.25 * Math.hypot(0.015, Math.hypot(1 / 25, 0.015)) / Math.sqrt(a.n), 0.03), 1e-9);
+  assert.equal(a.value.show, true); close(a.value.err, Math.hypot(1.25 * Math.hypot(0.015, Math.hypot(1 / 25, 0.015)) / Math.sqrt(a.n), 0.08), 1e-9);
   // 細看的幀率低於 25 fps：隱藏
   const D20 = simDetail({ seed: 4, fps: 20, camHeight: 3, px: 1, duration: 1 + 2.2 * 12 + 1, starts, tSrc: 'frame' });
   const s20 = M.startDelaySummary(applySci(D20.match, buildSci(D20.match, D20.detail, D20.cam)), 'Us_A');
@@ -93,34 +97,58 @@ const checkFirstStep = (M) => {
     console.log(`  第一步位移 ${px} px：偏差 ${(bias * 100).toFixed(1)} %、|誤差| 中位數 ${(abs * 100).toFixed(1)} %`);
   }
 };
-function coverRuns(M, { fps = 25, camHeight = 3, px = 2, seeds = 40, nStarts = 10 } = {}) {
-  let fs = 0, fn = 0, ds = 0, dn = 0;
-  for (let seed = 1; seed <= seeds; seed++) {
-    const starts = []; let t = 1;
-    for (let k = 0; k < nStarts; k++) { starts.push({ tHit: t, delay: 0.15 + 0.3 * ((seed * 7 + k * 3) % 10) / 10, accel: 3 + ((seed + k) % 3), dir: [Math.cos(k * 1.7 + seed), Math.sin(k * 1.7 + seed)] }); t += 2.2; }
-    const D = simDetail({ seed, fps, camHeight, px, duration: t + 0.5, starts });
+/**
+ * 隨機化的情境（第 2 輪審查）：每場 11–14 次對方擊球，延遲 0.10–0.50 秒、加速度 2.5–6 m/s²、方向任意、擊球間隔 gap[0]–gap[1] 秒。
+ * 涵蓋率算「有數值、有 ± 的每一場」（不管有沒有顯示：± 超過 30 % 時寫估不準，但 ± 本身也要對）。
+ */
+function coverRuns(M, { fps = 25, camHeight = 3, px = 2, runs = 40, gap = [2.0, 2.6], nStarts = null, seed0 = 1 } = {}) {
+  let fs = 0, fn = 0, fShow = 0, ds = 0, dn = 0, dShow = 0;
+  for (let run = seed0; run < seed0 + runs; run++) {
+    const R = makeRng(run * 7919 + fps * 31 + Math.round(camHeight * 10) * 1009 + px);
+    const N = nStarts ?? 11 + R.int(0, 3);
+    const starts = []; let t = 1.2;
+    for (let k = 0; k < N; k++) { const a = R.uniform(0, 6.283); starts.push({ tHit: +t.toFixed(3), delay: R.uniform(0.1, 0.5), accel: R.uniform(2.5, 6), dir: [Math.cos(a), Math.sin(a)] }); t += R.uniform(gap[0], gap[1]); }
+    const D = simDetail({ seed: 41000 + run, fps, camHeight, px, duration: t + 0.5, starts, tSrc: 'frame' });
     const m = applySci(D.match, buildSci(D.match, D.detail, D.cam));
     const med = (a) => { const b = a.slice().sort((x, y) => x - y), k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
     const F = M.firstStepSummary(m, 'Us_A'), S = M.startDelaySummary(m, 'Us_A');
-    if (F.value.value != null && Number.isFinite(F.value.err)) { fn++; if (Math.abs(F.value.value - med(D.truth.starts.map(x => x.d05))) <= 2 * F.value.err) fs++; }
-    if (S.value.value != null && Number.isFinite(S.value.err)) { dn++; if (Math.abs(S.value.value - med(D.truth.starts.map(x => x.delay))) <= 2 * S.value.err) ds++; }
+    if (Number.isFinite(F.value.value) && Number.isFinite(F.value.err)) { fn++; if (F.value.show) fShow++; if (Math.abs(F.value.value - med(D.truth.starts.map(x => x.d05))) <= 2 * F.value.err) fs++; }
+    if (Number.isFinite(S.value.value) && Number.isFinite(S.value.err) && S.n >= 10) { dn++; if (S.value.show) dShow++; if (Math.abs(S.value.value - med(D.truth.starts.map(x => x.delay))) <= 2 * S.value.err) ds++; }
   }
-  return { first: fs / fn, fn, delay: ds / dn, dn };
+  return { first: fs / fn, fn, fShow, delay: ds / dn, dn, dShow };
 }
-const checkCover = (M) => {
-  const c = coverRuns(M, { px: 2 });
-  console.log(`  第一步位移：±2σ 涵蓋 ${(c.first * 100).toFixed(0)} %（${c.fn} 場）；啟動延遲 ${(c.delay * 100).toFixed(0)} %（${c.dn} 場）`);
-  assert.ok(c.fn >= 30 && c.first >= 0.9, `第一步位移的涵蓋 ${c.first}`);
-  assert.ok(c.dn >= 30 && c.delay >= 0.9, `啟動延遲的涵蓋 ${c.delay}`);
-  // 次數少（每場 2 次）時，單次的隨機誤差（主要是起動時刻）主導 ±
-  const c2 = coverRuns(M, { px: 2, nStarts: 2, seeds: 60 });
-  console.log(`  第一步位移（每場 2 次）：±2σ 涵蓋 ${(c2.first * 100).toFixed(0)} %（${c2.fn} 場）`);
-  assert.ok(c2.fn >= 45 && c2.first >= 0.9, `第一步位移（2 次）的涵蓋 ${c2.first}`);
+const COVER_CFGS = [
+  { fps: 25, camHeight: 3, px: 1 }, { fps: 25, camHeight: 1.6, px: 2 }, { fps: 60, camHeight: 3, px: 2 },
+  { fps: 25, camHeight: 3, px: 2, gap: [3.0, 4.0] },   // 擊球之間停比較久：靜止雜訊低、起動偏早最多
+];
+const checkFirstStepFormula = (M) => {
+  // 第一步的 ±：照說明裡的公式逐項算一次（隨機項 ÷ √N、起動偏差 0.08 秒 × 終點速度、比例尺）
+  const starts = []; let t = 1; for (let k = 0; k < 12; k++) { starts.push({ tHit: t, delay: 0.3, accel: 4, dir: [Math.cos(k), Math.sin(k)] }); t += 2.2; }
+  const D = simDetail({ seed: 8, fps: 25, camHeight: 3, px: 2, duration: t + 1, starts, tSrc: 'frame' });
+  const m = applySci(D.match, buildSci(D.match, D.detail, D.cam));
+  const F = M.firstStepSummary(m, 'Us_A');
+  const ev = m.sci.starts.filter(e => e.player === 'Us_A' && Number.isFinite(e.d05) && !e.noisy);
+  const q = (a) => { const b = a.slice().sort((x, y) => x - y), k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
+  const sp = Math.max(m.sci.meta.sigmaP.Us_A, 0.05);
+  const rnd = q(ev.map(e => Math.hypot(Math.SQRT2 * sp, e.vEnd * e.sdOnset)));
+  const want = Math.hypot(1.25 * rnd / Math.sqrt(ev.length), q(ev.map(e => e.vEnd)) * 0.08, F.value.value * m.track.load.sigmaK.near);
+  close(F.value.err, want, 1e-9, '第一步的 ±');
+  close(F.speed.err, want / 0.5, 1e-9);
 };
-test('第一步位移與啟動延遲的 ±（中位數，25 fps、相機 3 m、2 px、40 場 × 10 次）：真值在 ±2σ 內 ≥ 90 %', () => checkCover(FW));
+test('第一步位移的 ±：逐項照公式（隨機項、起動偏差 0.08 秒、比例尺）', () => checkFirstStepFormula(FW));
+
+const checkCover = (M, runs = 200) => {
+  for (const cfg of COVER_CFGS) {
+    const c = coverRuns(M, { ...cfg, runs });
+    console.log(`  ${cfg.fps} fps、相機 ${cfg.camHeight} m、${cfg.px} px${cfg.gap ? '、間隔 3–4 秒' : ''}：啟動延遲 ±2σ 涵蓋 ${(c.delay * 100).toFixed(0)} %（${c.dn} 場、顯示 ${c.dShow}）；第一步位移 ${(c.first * 100).toFixed(0)} %（${c.fn} 場、顯示 ${c.fShow}）`);
+    assert.ok(c.dn >= 0.5 * runs && c.delay >= 0.9, `啟動延遲的涵蓋 ${c.delay}（${JSON.stringify(cfg)}）`);
+    assert.ok(c.fn >= 0.5 * runs && c.first >= 0.9, `第一步位移的涵蓋 ${c.first}（${JSON.stringify(cfg)}）`);
+  }
+};
+test('啟動延遲與第一步位移的 ±（隨機化：節奏、方向、延遲、加速度；4 種設定 × 200 場）：真值在 ±2σ 內 ≥ 90 %', () => checkCover(FW));
 
 const checkLungeSummary = (M) => {
-  const D = simDetail({ seed: 6, fps: 25, camHeight: 1.6, px: 1, duration: 8, lunges: [{ t: 2, stride: 1.2, drop: 0.25, dir: [0, 1] }, { t: 5, stride: 1.1, drop: 0.25, dir: [0.3, 1] }] });
+  const D = simDetail({ seed: 6, fps: 25, camHeight: 1.6, px: 1, duration: 12, lunges: [{ t: 2, stride: 1.2, drop: 0.25, dir: [0, 1] }, { t: 5, stride: 1.1, drop: 0.25, dir: [0.3, 1] }], starts: [{ tHit: 7.5, delay: 0.25, accel: 4, dir: [1, 0] }, { tHit: 9.8, delay: 0.3, accel: 4, dir: [-1, 0.2] }] });
   let m = applySci(D.match, buildSci(D.match, D.detail, D.cam));
   assert.ok(m.sci.lunges.length >= 2);
   let L = M.lungeSummary(m, 'Us_A');
@@ -134,6 +162,13 @@ const checkLungeSummary = (M) => {
   const hm = JSON.parse(JSON.stringify(m));
   hm.sci.lunges = [2.5, 4.0].map((nd, k) => ({ rally: 'R001', player: 'Us_A', t: 2 + 3 * k, stride: 1.1, hipDrop: 0.2, hipStand: 0.94, netDist: nd, sdStride: 0.08, sdHipDrop: 0.03, side: 'R', shotNo: null, src: 'auto', ok: true }));
   assert.equal(M.lungeSummary(hm, 'Us_A').front.value, 1);
+  // 細看過、什麼都沒找到：不寫 0
+  const empty = JSON.parse(JSON.stringify(m)); empty.sci.lunges = [];
+  assert.equal(M.lungeSummary(empty, 'Us_A').count.show, false); assert.match(M.lungeSummary(empty, 'Us_A').count.reason, /不寫 0/);
+  // 第一步的比例尺項：σk 變大，± 跟著變大
+  const ks = JSON.parse(JSON.stringify(m)); ks.track.load.sigmaK.near = 0.3;
+  const f0 = M.firstStepSummary(m, 'Us_A').value, f1 = M.firstStepSummary(ks, 'Us_A').value;
+  if (Number.isFinite(f0.err)) assert.ok(f1.err > f0.err + 0.01, `比例尺項：${f0.err} → ${f1.err}`);
   // 遠端球員（沒有細看）：不給、不寫 0
   const far = M.lungeSummary(m, 'Opp_1');
   assert.equal(far.count.show, false); assert.match(far.count.reason, /遠端/);
@@ -209,6 +244,25 @@ const checkLunges = (M) => {
 };
 test('跨步（25 fps、2 px、頭部高度機位；混入跑動）：計數召回與精確 ≥ 90 %，步幅誤差 ≤ 0.15 m（第 90 百分位）', () => checkLunges(FW));
 
+const checkStrideCover = (M, seeds = 30) => {
+  // 單次步幅的 ±：25／60 fps、相機 1.6／3 m、2／3 px，±2σ 涵蓋 ≥ 90 %（峰值的平滑用時間，不用格數）
+  for (const [fps, ch, px] of [[25, 1.6, 2], [60, 1.6, 2], [60, 1.6, 3], [60, 3, 2]]) {
+    let n = 0, cov = 0;
+    for (let seed = 1; seed <= seeds; seed++) {
+      const R = makeRng(seed * 131 + fps);
+      const lunges = [], hits = []; let t = 1;
+      for (let k = 0; k < 4; k++) { lunges.push({ t, stride: R.uniform(0.75, 1.45), drop: R.uniform(0.15, 0.35), dir: [R.uniform(-0.5, 0.5), 1] }); hits.push({ t, no: k + 1 }); t += 2.5; }
+      const sim = simulatePose({ seed: 5100 + seed, fps, camHeight: ch, px, duration: t + 0.5, lunges });
+      const ser = poseSeries(sim.frames, sim.cam), nz = seriesNoise(ser);
+      const L = M.detectLunges(ser, sim.cam, hits, { sigmaP: nz.sigmaP, sigmaPx: nz.sigmaPx, mPerPx: metersPerPxVertical(sim.cam, 0, -3.3, 0.9) });
+      for (const tr of sim.truth.lunges) { const m = L.find(e => Math.abs(e.t - tr.t) < 0.4); if (!m) continue; n++; if (Math.abs(m.stride - tr.stride) <= 2 * m.sdStride) cov++; }
+    }
+    console.log(`  ${fps} fps、相機 ${ch} m、${px} px：步幅 ±2σ 涵蓋 ${cov}/${n}`);
+    assert.ok(n >= 3 * seeds && cov / n >= 0.9, `${fps} fps、相機 ${ch} m、${px} px：步幅涵蓋 ${cov}/${n}`);
+  }
+};
+test('單次步幅的 ±（25／60 fps、相機 1.6／3 m、2／3 px、隨機步幅與方向）：±2σ 涵蓋 ≥ 90 %', () => checkStrideCover(FW));
+
 // ---------- 位置類：手寫的比賽 ----------
 /** 單打一回合：對方擊球時我方在 P0（＋雜訊），自己擊球時在別處；track 每 0.04 秒一筆（模擬 track.hi）。 */
 function posMatch({ P0 = { x: 0.4, y: -3.0 }, noise = 0.1, seed = 1, hz = 25, hi = true } = {}) {
@@ -273,6 +327,7 @@ const checkBack = (M) => {
   const never = mk(Array(21).fill(1.5));
   const bn = M.backToBaseSummary(never, 'Us_A');
   assert.equal(bn.ratio.value, 0); assert.doesNotMatch(bn.ratio.reason || '', /Infinity/, '比例 0 時不寫 ±Infinity %');
+  assert.equal(bn.ratio.show, false); assert.match(bn.ratio.reason, /超過 ±0.15/, '次數太少：比例的 ± 超過 0.15 不顯示');
   assert.equal(bn.notBack, 1); assert.equal(bn.time.show, false); assert.match(bn.time.reason, /未回位/);
 };
 test('回位：比例與 ±（二項加半個＋邊界誤判）、回位時間、1.0 m 門檻附近的遲滯、未回位另計', () => checkBack(FW));
@@ -304,7 +359,7 @@ test('擊球時刻的來源：tSrc；沒有時自動＝只用姿勢、人工＝�
 });
 
 test('sci-footwork.js：故意改壞一行，檢查都會抓到', async () => {
-  const checks = [['啟動', checkStarts], ['雜訊', checkStartNoisy], ['閘門', checkGate], ['第一步', checkFirstStep], ['加速度', checkAccel], ['墊步', checkSplits], ['跨步', checkLunges], ['離中心', checkBase], ['回位', checkBack], ['遠端', checkFar], ['內插', checkPosAt], ['涵蓋', checkCover], ['跨步統計', checkLungeSummary]];
+  const checks = [['啟動', checkStarts], ['雜訊', checkStartNoisy], ['閘門', checkGate], ['第一步', checkFirstStep], ['加速度', checkAccel], ['墊步', checkSplits], ['跨步', checkLunges], ['離中心', checkBase], ['回位', checkBack], ['遠端', checkFar], ['內插', checkPosAt], ['涵蓋', (M) => checkCover(M, 40)], ['跨步統計', checkLungeSummary], ['第一步公式', checkFirstStepFormula], ['步幅涵蓋', (M) => checkStrideCover(M, 12)]];
   await runMutants('sci-footwork.js', [
     ['4 倍寫成 2 倍', [['  onK: 4, backK: 2,', '  onK: 2, backK: 2,']]],
     ['不往回推', [['    const tOnset = t2 - Math.min(P.rampMax, back);', '    const tOnset = t4 ?? t2;']]],
@@ -316,6 +371,10 @@ test('sci-footwork.js：故意改壞一行，檢查都會抓到', async () => {
     ['跨步沒確認也計入', [['const ev = evAll.filter(confirmedOrAll);', 'const ev = evAll;']]],
     ['遠端也給跨步', [["if (!examined(match, code)) return { n: 0, far: true,", "if (false) return { n: 0, far: true,"]]],
     ['第一步沒有起動時刻項', [['const sdRand = ev.map(e => Math.hypot(Math.SQRT2 * sp, fin(e.vEnd) && fin(e.sdOnset) ? e.vEnd * e.sdOnset : 0.1));', 'const sdRand = ev.map(e => Math.SQRT2 * sp);']]],
+    ['跨步沒找到寫 0', [["} else if (evAll.length === 0 && n === 0) {", "} else if (false) {"]]],
+    ['步幅峰值固定 3 格', [['const hw = dts.length ? Math.max(1, Math.round(P.peakSmoothSec / 2 / dts[dts.length >> 1])) : 1;', 'const hw = 1;']]],
+    ['起動偏差改回 0.03', [['  onsetBias: 0.08,', '  onsetBias: 0.03,']]],
+    ['第一步沒有比例尺項', [['vE * FOOT_DEFAULTS.onsetBias, v * sk);', 'vE * FOOT_DEFAULTS.onsetBias);']]],
     ['比例改回相對誤差', [['if (!miss.length && ratio.level !== \'hidden\') {', 'if (false) {']]],
     ['N ≥ 10 的條件拿掉', [['else if (d.length < 10) {', 'else if (d.length < 1) {']]],
     ['只用姿勢也顯示', [["const good = withSrc.filter(x => (x.src === 'audio' || x.src === 'frame') && !x.e.noisy);", 'const good = withSrc.filter(x => !x.e.noisy);']]],

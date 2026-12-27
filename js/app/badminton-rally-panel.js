@@ -42,7 +42,7 @@ export function panelData(match, t, o = {}) {
   let c = cache.get(match); if (!c) { c = new Map(); cache.set(match, c); }
   if (c.size > 400) c.clear();
   if (!c.has(key)) {
-    const full = rallyTrail(match, r.id, Math.floor(t * 2) / 2 + 0.499);
+    const full = rallyTrail(match, r.id, Math.floor(t * 2) / 2);   // 這 0.5 秒的開頭（不畫還沒發生的移動）
     c.set(key, { dist: full.dist, facts: fin(r.tEnd) && t >= r.tEnd ? rallyFacts(match, r.id) : null });   // 回合結束後才陳述
   }
   const cached = c.get(key);
