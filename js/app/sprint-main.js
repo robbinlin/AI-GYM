@@ -10,7 +10,7 @@ import { fmtNum } from '../sports/shared/estimate.js';
 import { analyzeSprintV2, modeOf } from '../sports/sprint/session-v2.js';
 import { demoSprint, synthSprint, STATURE_M } from '../sports/sprint/synth.js';
 import { anyOpen } from '../sports/sprint/gates.js';
-import { NOTES, sprintCsvV2, summaryTextV2, historyRecordV2, notShownText, errDigits, estText } from '../sports/sprint/export.js';
+import { actionsWhy, NOTES, sprintCsvV2, summaryTextV2, historyRecordV2, notShownText, errDigits, estText } from '../sports/sprint/export.js';
 import { limits, heightNote, renderHead, renderEmpty, renderJumps, renderTiles, renderCharts, renderSteps, showWhy, renderStart, renderSplits, renderAsym, renderFigure, renderSanity, renderQuality, renderEdit } from './sprint-result.js';
 import { MAX_REAL_SEC, maxSideOf, firstFrameCanvas, scaleMarkers, posePass, demoWorld } from './sprint-pose.js';
 import { createCalibView, settingsForm, readSettings, settingsProblem, openModes, givesNumbers } from './sprint-calib-ui.js';
@@ -151,7 +151,7 @@ export function createSport(ctx) {
         h('ol', { class: 'sprint-list' },
           li('正側面、固定：', '手機放腳架，鏡頭垂直於跑道、對準要分析那一段的中點，橫拍。'),
           li('距離與高度：', `離跑道 6–10 公尺，鏡頭約 1 公尺高；不要用超廣角（0.5×）。${openModes(st.tier).includes('flyzone') ? '飛行區計時要更遠：5 公尺區 5.5 公尺、10 公尺區 9.5 公尺、20 公尺區 17.5 公尺。' : ''}`),
-          li('標記：', '放 2 個以上量過距離的標記，建議 3 個。最準的是貼在跑者腳踩的線上；也可以用橫跨跑道的線，或分道線上的角錐（要填鏡頭距離）。'),
+          li('標記：', numbers ? '放 2 個以上量過距離的標記，建議 3 個。最準的是貼在跑者腳踩的線上；也可以用橫跨跑道的線，或分道線上的角錐（要填鏡頭距離）。' : '可以不放：在標記的畫面按「跳過，只看回放」。放 2 個以上，地面線會比較準；用標記算的距離與速度，這一版還不顯示。'),
           li('幀率：', numbers ? '用慢動作模式（120 或 240 fps）；30／60 fps 也能分析，但沒有單步的觸地時間。' : '用慢動作模式（120 或 240 fps）；30／60 fps 也能用，但著地的那一格比較粗。'),
           li('光線：', '戶外白天最好；光線不足時腳會糊掉，著地時刻不準。'),
           li('只有一個人在跑', '；教練站在鏡頭後面。'))),
@@ -222,13 +222,14 @@ export function createSport(ctx) {
     if (st.opts.tier !== 'full' && !bare) els.notices.append(note('sprint-tier-note', '測試版', `${notShownText(r.pose.source)}要等誤差範圍驗證過才會顯示。`, 'info'));
     if (r.base?.edited) els.notices.append(note('sprint-edited', '已手動修改', bare ? '著地的時刻已經換成你改的。' : '所有數字與誤差都已重算。'));
     els.btnCsv.disabled = !r.ok; for (const b of [els.btnSave, els.btnCompare, els.btnCopy]) b.disabled = !r.ok || bare;
-    const hasCard = cards.sync(r, { demo: st.meta.demo, at: st.meta.at, name: `sprint-${stamp()}` }); els.cardWhy.hidden = hasCard; els.cardWhy.textContent = bare ? '還沒有任何數字可以顯示，所以不能存到紀錄、對照、做總結卡或複製摘要。CSV 只有設定、每一步是哪一隻腳與備註。' : '這次沒有可以顯示的數字，不能做總結卡。';
+    const hasCard = cards.sync(r, { demo: st.meta.demo, at: st.meta.at, name: `sprint-${stamp()}` }); els.cardWhy.textContent = actionsWhy(r, { bare, card: hasCard }); els.cardWhy.hidden = !els.cardWhy.textContent;
     if (!r.ok) {
       els.notices.append(note('sprint-refused', '沒辦法分析', r.refused.text, 'bad'));
       if (r.refused.suggest === 'pass') els.notices.append(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn primary', id: 'sprint-use-pass', onclick: () => { const { frames, meta, opts } = st; const url = meta.videoUrl; meta.videoUrl = null; load(frames, { ...meta, videoUrl: url }, { ...opts, mode: 'pass' }); } }, '改用途中跑')));
       for (const e of CARDS()) { e.hidden = true; if (e !== els.playerCard && e !== els.hiddenBox) e.textContent = ''; }      // 清掉上一支影片的數字，不只是藏起來
       figure?.destroy(); figure = null; charts = null; stops = [];
       renderQuality(els.quality, r, st.meta, limitsOf(st.opts.tier));
+      els.jumps.textContent = els.bands.textContent = ''; els.jumps.hidden = true;      // 跳轉鈕與時間軸在回放卡裡，回放卡不清空：上一支影片的著地時刻要自己清
       if (st.meta.videoUrl) { els.playerCard.hidden = false; setupPlayer(r); } else cleanupPlayer();
       return;
     }
@@ -240,7 +241,7 @@ export function createSport(ctx) {
     // 每個數字都隱藏的卡：清空、不留空盒子
     const off = (...es) => { for (const e of es) { e.hidden = true; e.textContent = ''; } };
     if (bare) { off(els.charts, els.asym, els.fv); charts = null; } else charts = renderCharts(els.charts, r);
-    renderSteps(els.table, r, { firstFoot: st.opts.foot }); renderSplits(els.splits, r); if (!bare) renderAsym(els.asym, r, st.opts.foot);
+    renderSteps(els.table, r, { firstFoot: st.opts.foot, bare }); renderSplits(els.splits, r); if (!bare) renderAsym(els.asym, r, st.opts.foot);
     if (bare && !r.sanity.length) off(els.sanity); else renderSanity(els.sanity, r); renderQuality(els.quality, r, st.meta, limitsOf(st.opts.tier)); renderEdit(els.edit, r, st.sel);
     if (first && !bare) renderFv(els.fv, { tier: st.opts.tier, source: r.pose.source, heightM: st.meta.demo ? null : settings().heightM, massKg: st.meta.demo ? null : settings().massKg });
     stops = freezeStops(r, st.frames);
@@ -279,7 +280,7 @@ export function createSport(ctx) {
       },
     });
     // 不給觸地時間或步長時，說明也不提它們
-    els.playerKey.textContent = `綠色刻度＝每一次的著地點與序號；時間軸上塗色的區段＝${r.ok && r.steps.some(s => s.tOff != null) ? '腳在地上' : '著地的時刻（寬度沒有意義）'}。${r.ok && r.steps.some(s => s.m.length.show) ? '刻度之間的數字是步長（公尺，估計 ± 誤差）。' : ''}`;
+    els.playerKey.textContent = !r.ok ? '' : `綠色刻度＝每一次的著地點與序號；時間軸上塗色的區段＝${r.steps.some(s => s.tOff != null) ? '腳在地上' : '著地的時刻（寬度沒有意義）'}。${r.steps.some(s => s.m.length.show) ? '刻度之間的數字是步長（公尺，估計 ± 誤差）。' : ''}`;
     els.playerSub.textContent = st.meta.videoUrl ? `${W}×${H}` : '沒有影片，只有骨架';
     freeze = attachFreeze(player, stops, { width: W, height: H, enabled: els.freezeOn.checked });
     els.freezeOn.disabled = !freeze; els.freezeNote.textContent = freeze ? NOTES.C6 : '這次沒有可以標的角度，不會停格。';

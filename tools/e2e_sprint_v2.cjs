@@ -83,10 +83,11 @@ async function run(W, H) {
   const home = async (tier) => { await page.goto(`${URL0}?sport=sprint`); await page.waitForSelector('#sprint-settings', { timeout: 20000 }); if (tier) await R((t) => window.__motionlab.state.sprint.setTier(t), tier); };
   const demo = async (mode) => { await page.selectOption('#sprint-settings [name="mode"]', mode); await page.click('#btn-demo'); await page.waitForFunction((m) => window.__motionlab.state.sprint.v2?.mode === m, mode === 'fly' ? 'pass' : mode); await R(() => window.__motionlab.state.sprint.figure?.ready); await page.waitForTimeout(250); };
   const txt = (s) => R((s) => document.querySelector(s)?.textContent ?? '', s);
-  // 合成資料 → 結果頁。o：synthSprint 的參數；m：loadFrames 的 meta（markers: null｜[索引…]｜省略＝全部；scaleM＝把距離乘上去）
+  // 合成資料 → 結果頁。o：synthSprint 的參數；m：loadFrames 的 meta（cutAfter＝只留前幾次著地；markers: null｜[索引…]｜省略＝全部；scaleM＝把距離乘上去）
   const load = (o, m) => R(async ([o, m]) => {
     const S = await import(new URL('js/sports/sprint/synth.js', location.href).href), d = S.synthSprint(o);
     let mk = m.markers === null ? null : m.markers ? m.markers.map(i => d.markers[i]) : d.markers; if (mk && m.scaleM) mk = mk.map(p => ({ ...p, m: p.m * m.scaleM }));
+    if (m.cutAfter) { const C = d.truth.contacts, k = m.cutAfter; d.frames = d.frames.filter(f => f.t < (C[k - 1].tOff + C[k].tTouch) / 2); }       // 只留前 k 次著地
     const r = window.__motionlab.state.sprint.loadFrames(m.timeK ? d.frames.map(f => ({ ...f, t: f.t * m.timeK })) : d.frames, { width: d.width, height: d.height, heightM: S.STATURE_M, ...m, markers: mk }); await new Promise(z => setTimeout(z, 200)); return r;
   }, [o, m]);
   const FLY = { mode: 'fly', fps: 240, steps: 8, seed: 22, vFly: 9, xFly0: -2.6, camDist: 12, camX: 5, contact0: 0.108, contact1: 0.105, flight0: 0.12, flight1: 0.12, markers: [0, 10], width: 1920, height: 1080 };
@@ -97,7 +98,9 @@ async function run(W, H) {
 
   // ---------- 首頁 ----------
   check(`${T} 上線分級的首頁：只有途中跑、沒有「身高換算」的選項`, await R(() => [...document.querySelectorAll('[name="mode"] option')].map(o => o.textContent).join() === '途中跑' && !document.querySelector('[name="scale"]')));
-  await layout('首頁（上線分級）');
+  const rh = await R(() => Object.fromEntries([['beta', '#sprint-beta'], ['guide', '#sprint-guide'], ['limits', '#sprint-limits'], ['hist', '#sprint-history']].map(([k, s]) => [k, document.querySelector(s).textContent])));
+  check(`${T} 上線分級的首頁：說明不顯示任何數字；指引、限制、紀錄卡都不承諾數字`, /不顯示任何數字/.test(rh.beta) && !/所有數字|暫時不顯示/.test(rh.beta) && /30／60 fps 也能用/.test(rh.guide) && !/單步的觸地時間/.test(rh.guide) && /可以不放/.test(rh.guide) && !/比例尺|步長|估計/.test(rh.limits) && /要等有數字可以顯示/.test(rh.hist), JSON.stringify(rh));
+  await layout('首頁（上線分級）'); await shot('home_release');
   await R(() => window.__motionlab.state.sprint.setTier('full'));
   const h1 = await R(() => ({ m: [...document.querySelectorAll('[name="mode"] option')].map(o => o.textContent), h: !!document.querySelector('[name="scale"] option[value="height"]'), wide: !!document.querySelector('[name="wide"]'), mass: !!document.querySelector('[name="mass"]'), pre: document.querySelectorAll('[name="preset"] option').length }));
   check(`${T} 測試入口的首頁：三種模式、身高換算、身高與體重、超廣角、跑道畫線`, h1.m.join() === '起跑與加速,飛行區計時,途中跑' && h1.h && h1.wide && h1.mass && h1.pre >= 2, JSON.stringify(h1));
@@ -249,14 +252,24 @@ async function run(W, H) {
   });
   check(`${T} 上線分級：畫面、CSV、停格都沒有隱藏的數字（含著地時刻、標記之間的時間）`, Object.values(rel).every(v => v === 0), JSON.stringify(rel));
   const bare = async (name) => {
-    const b = await R(() => { const vis = (s) => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0 && !e.closest('details:not([open])'); }; return { empty: vis('#sprint-empty'), box: document.querySelector('#sprint-hidden').open, cards: ['#sprint-tiles', '#sprint-steps', '#sprint-splits', '#sprint-charts', '#sprint-asym', '#sprint-fv', '#sprint-freeze', '[data-badge="conf"]'].filter(vis), dis: ['save', 'compare', 'card', 'copy'].map(i => document.querySelector('#sprint-' + i).disabled), why: document.querySelector('#sprint-card-why').textContent, jumps: [...document.querySelectorAll('#sprint-jumps button')].map(b => b.textContent), n: window.__motionlab.state.sprint.v2.steps.length }; });
-    check(`${T} ${name}：一張說明卡、沒有全是「—」的卡、存檔／對照／總結卡／摘要停用並說明原因、每次著地一個跳轉鈕`, b.empty && !b.box && !b.cards.length && b.dis.every(Boolean) && /還沒有任何數字/.test(b.why) && b.jumps.length === b.n && b.jumps.every((t, i) => t === `第 ${i + 1} 次著地`), JSON.stringify(b));
+    const b = await R(() => { const vis = (s) => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0 && !e.closest('details:not([open])'); }; return { empty: vis('#sprint-empty'), box: document.querySelector('#sprint-hidden').open, cards: ['#sprint-tiles', '#sprint-steps', '#sprint-splits', '#sprint-charts', '#sprint-asym', '#sprint-fv', '#sprint-freeze', '[data-badge="conf"]'].filter(vis), dis: ['save', 'compare', 'card', 'copy'].map(i => document.querySelector('#sprint-' + i).disabled), why: document.querySelector('#sprint-card-why').textContent, jumps: [...document.querySelectorAll('#sprint-jumps button')].map(b => b.textContent), c1: !!document.querySelector('#sprint-c1'), head: document.querySelector('#sprint-empty h2')?.textContent ?? '', todo: document.querySelectorAll('#sprint-empty li').length, n: window.__motionlab.state.sprint.v2.steps.length }; });
+    check(`${T} ${name}：一張說明卡、沒有全是「—」的卡、存檔／對照／總結卡／摘要停用並說明原因、每次著地一個跳轉鈕`, b.empty && /不顯示任何數字/.test(b.head) && b.todo >= 2 && !b.box && !b.cards.length && b.dis.every(Boolean) && /還沒有任何數字/.test(b.why) && b.jumps.length === b.n && b.jumps.every((t, i) => t === `第 ${i + 1} 次著地`), JSON.stringify(b));
     const l = await R(LEAK); check(`${T} ${name}：整頁的文字沒有 v1 算的指標（比對 ${l.n} 個數字）`, l.n > 20 && !l.hit.length, JSON.stringify(l));
     const tw = await R(TWICE); check(`${T} ${name}：沒有同一句話出現兩次`, !tw.length, JSON.stringify(tw)); await layout(name);
   };
   await bare('上線分級'); await shot('release');
+  check(`${T} 上線分級的標頭：沒有 C1（「這些數字」）、沒有信心徽章`, await R((c1) => !document.querySelector('#sprint-c1, [data-badge="conf"]') && !document.querySelector('#view-sprint-result').textContent.includes(c1), NOTE.C1));
   await page.click('#sprint-jumps button:nth-child(3)'); check(`${T} 上線分級：著地跳轉（≤ 1 格）`, await R(() => { const s = window.__motionlab.state.sprint; return Math.abs(s.player.time - s.v2.steps[2].tTouch) <= 1 / 240 + 1e-6; }));
   await page.click('#sprint-hidden > summary'); await layout('上線分級（展開還不顯示的項目）'); await shot('release_open');
+  // 分析成功之後換一支被拒絕的影片（只有一次著地）：上一支的跳轉鈕與時間軸要清掉，拒絕的說明不提步長、步頻，按鈕的說明和狀態一致
+  for (const [tier, name] of [[undefined, '上線分級'], ['full', '測試入口']]) {
+    await load(PASS, { mode: 'pass', tier }); const before = await R(() => document.querySelectorAll('#sprint-jumps button, .sprint-band').length);
+    await load(PASS, { mode: 'pass', tier, cutAfter: 1 });
+    const rf = await R(() => { const j = document.querySelector('#sprint-jumps'), t = document.querySelector('#sprint-refused')?.textContent ?? ''; return { id: window.__motionlab.state.sprint.v2.refused?.id, left: document.querySelectorAll('#view-sprint-result [data-goto], .sprint-band').length, hidden: j.hidden, t, dis: ['save', 'compare', 'card', 'copy', 'csv'].map(i => document.querySelector('#sprint-' + i).disabled), why: document.querySelector('#sprint-card-why').textContent }; });
+    check(`${T} ${name}、被拒絕的影片：上一支的著地跳轉鈕清掉了`, before > 0 && rf.id === 'few_contacts' && rf.left === 0 && rf.hidden, JSON.stringify({ before, rf }));
+    check(`${T} ${name}、被拒絕的影片：五個按鈕都停用、說明一致${tier ? '' : '、不提步長與步頻'}`, rf.dis.every(Boolean) && /都不能用/.test(rf.why) && !/CSV/.test(rf.why) && (tier || (/次著地/.test(rf.t) && !/步長|步頻/.test(rf.t))), JSON.stringify(rf));
+    await layout(`${name}、被拒絕的影片`); if (!tier) await shot('refused');
+  }
   await load(PASS, { mode: 'pass', timeK: 4 }); await bare('上線分級、影片速度選錯 4 倍');
   check(`${T} 影片速度選錯：說一次、不寫數字`, await R(() => { const t = [...document.querySelectorAll('[data-sanity], [data-problem]')].map(e => e.textContent).filter(x => /影片速度/.test(x)); return t.length === 1 && !/\d/.test(t[0]); })); await shot('release_wrongspeed');
   await load(PASS, { mode: 'pass', tier: 'full', timeK: 4 }); check(`${T} 測試入口、影片速度選錯：也沒有 v1 的步頻、只說一次`, await R(() => { const s = window.__motionlab.state.sprint, f = s.v2.base.summary.freqMean.toFixed(1), v = document.querySelector('#view-sprint-result'); return ![...v.querySelectorAll('[data-problem], [data-sanity]')].some(e => e.textContent.includes(f)) && [...v.querySelectorAll('[data-problem], [data-sanity]')].filter(e => /影片速度/.test(e.textContent)).length === 1; })); await layout('測試入口、影片速度選錯');
@@ -291,13 +304,17 @@ async function video() {
   try { execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=1', '-pix_fmt', 'yuv420p', file]); } catch { try { execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=1', '-c:v', 'libvpx', file.replace('mp4', 'webm')]); } catch { log('SKIP  選檔流程（沒有 ffmpeg）'); return; } }
   const browser = await chromium.launch({ args: ARGS }), { page, errors } = await open(browser, 400, 860);
   await page.goto(`${URL0}?sport=sprint`); await page.waitForSelector('#sprint-settings'); await page.waitForFunction(() => window.__motionlab.state.poseReady != null);
+  // 先看過一支有結果的（示範），再選一支會被拒絕的影片：回放卡這時候看得到，不可以還留著上一支的跳轉鈕
+  await page.click('#btn-demo'); await page.waitForFunction(() => document.querySelectorAll('#sprint-jumps button').length > 0); await page.click('#btn-home'); await page.waitForSelector('#sprint-settings');
   await page.selectOption('[name="model"]', 'lite');
   const go = async (f) => { await page.setInputFiles('#file-input', f); await page.waitForSelector('.ppick-canvas, #home-error:not([hidden])', { timeout: 60000 }); return !!(await page.$('.ppick-canvas')); };
   if (!(await go(file)) ) { const w = file.replace('mp4', 'webm'); if (!fs.existsSync(w)) execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', file, '-c:v', 'libvpx', w]); await go(w); }
   await page.waitForTimeout(150); const b = await page.locator('.ppick-canvas').boundingBox();
   await page.mouse.click(b.x + b.width * 0.2, b.y + b.height * 0.8); await page.mouse.click(b.x + b.width * 0.8, b.y + b.height * 0.8); await page.click('[data-ppick="done"]');
-  await page.waitForFunction(() => window.__motionlab.state.sprint.v2 || !document.querySelector('#home-error').hidden, null, { timeout: 180000 });
+  await page.waitForFunction(() => window.__motionlab.state.sprint.v2?.ok === false || !document.querySelector('#home-error').hidden, null, { timeout: 180000 });
   const r = await page.evaluate(() => ({ ref: window.__motionlab.state.sprint.v2?.refused, err: document.querySelector('#home-error').textContent, player: !!document.querySelector('#sprint-player video') }));
+  const left = await page.evaluate(() => { const j = document.querySelector('#sprint-jumps'); return { card: document.querySelector('#sprint-player-card').getClientRects().length > 0, jumps: j.children.length, hidden: j.hidden, bands: document.querySelectorAll('.sprint-band').length }; });
+  check('被拒絕的真影片：回放卡看得到，沒有上一支影片的著地跳轉鈕', left.card && !left.jumps && left.hidden && !left.bands, JSON.stringify(left)); await page.screenshot({ path: path.join(OUT, 'v2_refused_video_400.png'), fullPage: true });
   check('選檔 → 標記 → 逐格姿勢 → 影片裡沒有人 → 說明原因、可以看回放', !!r.ref?.text && r.player && !errors.length, JSON.stringify({ r, errors })); await browser.close();
 }
 

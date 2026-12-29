@@ -10,12 +10,12 @@
 //     trunkAtClear 和 6.3 的 trunk 同一個定義（偏離鉛直，往前為正）；v1 的 start.trunkAtClear 是離水平的仰角，這裡換算過。
 //
 // 誤差（5.2）：每一個 ± 都是對「事件時刻、著地點、比例尺」做一次 propagate；共用的量（形狀偏差 bTD、bTO、比例尺）在同一次呼叫裡只出現一次，
-// 所以步的時間裡 bTD 自己抵消，平均也不會把它們變小。
+// 所以步的時間裡 bTD 自己抵消，平均也不會把它們變小。兩隻腳著地方式不同時抵消不了，單步的時間、步頻、速度另外加一項 feet（uncert.feetGap，從這支影片步的時間的奇偶差量）。
 // 可能漏了一次著地、左右對調、把一次觸地拆成兩段的地方：誤差不是高斯的，± 涵蓋不了，所以那一步不給數字（gapsOf）。
 import { est, propagate } from '../shared/estimate.js';
 import { median } from '../../core/signal.js';
 import { hiddenEst, MIN_MEAN } from './gates.js';
-import { UNCERT_DEFAULTS, eventInputs, eventSeen, stepScatter } from './uncert.js';
+import { UNCERT_DEFAULTS, eventInputs, eventSeen, stepScatter, feetGap } from './uncert.js';
 
 export const STRIDE_KEYS = ['contact', 'flight', 'stepTime', 'freq', 'length', 'stepSpeed', 'tdDist', 'duty', 'fcRatio'];
 export const SUMMARY_KEYS = ['contact', 'flight', 'stepTime', 'freq', 'length', 'stepSpeed', 'meanSpeed', 'lastSpeed'];
@@ -55,7 +55,8 @@ function prepare(contacts, { fps, calib, dirSign = 1 }) {
   }) : null;
   const scale = (...ix) => ({ value: 1, sd: Math.max(...ix.map(i => calib.scaleRel(contacts[i].xPx))) });          // 比例尺的相對誤差；有一個 NaN 就是 NaN
   const landing = (i) => seenTd[i] && !gaps[i - 1]?.split;                               // 這次著地的時刻與位置能不能用
-  return { E, gaps, n, bad, badContact, landing, xs, scale };
+  const steps = contacts.map((_, i) => i).filter(i => i + 1 < n && !bad(i));            // 可用的步
+  return { E, gaps, n, bad, badContact, landing, xs, scale, steps, feet: { value: 0, sd: feetGap(contacts, steps, E) } };
 }
 /** propagate → est；輸入的 sd 有 NaN 時誤差也是 NaN（est 會說「算不出誤差範圍」）。 */
 function make(level, fn, inputs, o = {}) {
@@ -67,7 +68,7 @@ function make(level, fn, inputs, o = {}) {
 const F = {   // 每個指標的式子（5.2 第 1 條：獨立輸入是事件時刻）
   contact: (v) => (v.to + v.bTO) - (v.td + v.bTD),
   flight: (v) => (v.td1 + v.bTD) - (v.to + v.bTO),
-  stepTime: (v) => (v.td1 + v.bTD) - (v.td + v.bTD),
+  stepTime: (v) => (v.td1 + v.bTD) - (v.td + v.bTD) + (v.feet ?? 0),
   length: (v) => Math.abs(v.x1 - v.x) * v.scale,
 };
 const FORMULA = {
@@ -86,7 +87,7 @@ export function strideMetrics(contacts, { fps, calib, bodyX, bodySd, dirSign = 1
     const next = () => ({ td1: E.td[i + 1] });
     put('contact', whyContact, F.contact, () => ev);
     put('flight', whyStep || whyContact, F.flight, () => ({ to: ev.to, ...next(), bTD: ev.bTD, bTO: ev.bTO }));
-    const st = () => ({ td: ev.td, ...next(), bTD: ev.bTD });
+    const st = () => ({ td: ev.td, ...next(), bTD: ev.bTD, feet: P.feet });
     put('stepTime', whyStep, F.stepTime, st);
     put('freq', whyStep, (v) => 1 / F.stepTime(v), st);
     const noLen = xs ? null : '沒有可用的比例尺', ln = () => ({ x: xs[i], x1: xs[i + 1], scale: P.scale(i, i + 1) });
@@ -111,7 +112,7 @@ export function strideMetrics(contacts, { fps, calib, bodyX, bodySd, dirSign = 1
 export function strideSummary(contacts, { fps, calib, dirSign = 1, mode, levelFor = () => 'estimate' } = {}) {
   const P = prepare(contacts, { fps, calib, dirSign }), { E, xs, n } = P, out = {};
   const lv = (k) => levelFor(k === 'meanSpeed' || k === 'lastSpeed' ? 'stepSpeed' : k, { scope: k === 'lastSpeed' ? 'step' : 'mean' });
-  const steps = contacts.map((_, i) => i).filter(i => i + 1 < n && !P.bad(i)), feet = contacts.map((_, i) => i).filter(i => !P.badContact(i));
+  const steps = P.steps, feet = contacts.map((_, i) => i).filter(i => !P.badContact(i));
   const both = steps.filter(i => feet.includes(i));
   // 整串事件做一次 propagate：輸入的名稱帶序號，共用的 bTD、bTO、scale 只有一個
   const pick = (ix, ...kinds) => {
@@ -144,7 +145,7 @@ export function strideSummary(contacts, { fps, calib, dirSign = 1, mode, levelFo
   avg('meanSpeed', ends, 2, (v) => Math.abs(v.xb - v.xa) * v.scale / ((v.tb + v.bTD) - (v.ta + v.bTD)),
     () => ({ xa: xs[e0], xb: xs[e1], ta: wide(E.td[e0]), tb: wide(E.td[e1]), bTD: E.bTD, scale: P.scale(...contacts.map((_, i) => i)) }), '第一次到最後一次著地的距離 ÷ 時間');
   const l = n - 2, lastOk = l >= 0 && !P.bad(l) ? [l] : [];
-  avg('lastSpeed', lastOk, 1, (v) => { const a = at(v, l); return F.length(a) / F.stepTime(a); }, () => ({ ...pick(lastOk, ['td', 0], ['td', 1], ['x', 0], ['x', 1]), bTD: E.bTD, scale: P.scale(l, l + 1) }), '最後一步的步長 ÷ 時間');
+  avg('lastSpeed', lastOk, 1, (v) => { const a = { ...at(v, l), feet: v.feet }; return F.length(a) / F.stepTime(a); }, () => ({ ...pick(lastOk, ['td', 0], ['td', 1], ['x', 0], ['x', 1]), bTD: E.bTD, feet: P.feet, scale: P.scale(l, l + 1) }), '最後一步的步長 ÷ 時間');
   return out;
 }
 

@@ -40,7 +40,7 @@ test('sprint 上線分級：掃描真的抓得到——把 v1 原本的說明放
 });
 test('sprint 上線分級：沒有任何一個 est 有數字；磚、總結卡、定格、紀錄、CSV 都是空的，著地時刻也不寫', () => {
   for (const mode of ['pass', 'start', 'flyzone']) {
-    const d = synthSprint({ mode: mode === 'start' ? 'start' : 'fly', steps: 7, markers: mode === 'flyzone' ? [0, 4] : undefined }), r = analyzeSprintV2(d.frames, { mode, markers: d.markers, width: d.width }); if (!r.ok) continue;
+    const d = synthSprint(mode === 'flyzone' ? { mode: 'fly', fps: 240, steps: 8, seed: 22, vFly: 9, xFly0: -2.6, camDist: 12, camX: 5, contact0: 0.108, contact1: 0.105, flight0: 0.12, flight1: 0.12, markers: [0, 10], width: 1920, height: 1080 } : { mode: mode === 'start' ? 'start' : 'fly', steps: 7 }), r = analyzeSprintV2(d.frames, { mode, markers: d.markers, width: d.width }); assert.ok(r.ok, `${mode}：${r.refused?.text}`);
     for (const [p, e] of ests(r)) assert.ok(!e.show && e.value === null, `${mode} ${p}`); assert.equal(hasNumbers(r), false);
     assert.equal(cardSpec(r), null); assert.deepEqual(freezeStops(r, d.frames), []); assert.deepEqual([historyRecordV2(r).metrics, historyRecordV2(r).steps], [{}, {}]);
     const L = sprintCsvV2(r).replace(/^\uFEFF/, '').trim().split('\r\n'), rows = L.filter(x => x[0] !== '#').map(x => x.split(',')), head = rows[0], ok = new Set(['列', '種類', '步', '時間信心', '腳', '備註', '合理性記號']);
@@ -57,8 +57,10 @@ test('sprint 閘門：在真實影片的證據登記之前，mediapipe 的每一
     assert.ok(k in GATES.mediapipe, k); assert.match(c.needs, /^[A-Z]$/, k); assert.ok(c.worst >= 90, `${k}：最差的一格 ${c.worst}`);
     assert.equal(levelFor(step[k] ?? k, okCtx(step[k] ?? k, { tier: undefined, scope: step[k] ? 'mean' : 'step' })), 'hidden', k);
   }
+  // 已知的限制要寫在候選旁邊（第二輪審查第 1、2 項）
+  for (const k of ['stepTimeMean', 'freqMean']) assert.match(CANDIDATES[k].limit, /一路在變/, k); for (const k of ['stepTime', 'freq', 'stepSpeed']) assert.match(CANDIDATES[k].limit, /抵消/, k);
   // 量過、不合格的不可以在候選表裡
-  for (const k of ['contact', 'flight', 'duty', 'fcRatio', 'contactMean', 'flightMean', 'tdDist', 'asymTime', 'angKnee', 'angHip', 'angThigh', 'angShank', 'angAnkle', 'heightScale', 'fvSplits', 'fvVideo']) assert.ok(!(k in CANDIDATES), k);
+  for (const k of ['toTime', 'contact', 'flight', 'duty', 'fcRatio', 'contactMean', 'flightMean', 'tdDist', 'asymTime', 'angKnee', 'angHip', 'angThigh', 'angShank', 'angAnkle', 'heightScale', 'fvSplits', 'fvVideo']) assert.ok(!(k in CANDIDATES), k);
 });
 test('sprint 上線分級的文字：首頁標題、限制、標記畫面、設定都不承諾不給的數字', () => {
   const home = [manifest.home.title.map(x => (typeof x === 'string' ? x : x.em)).join(''), manifest.home.lead].join(); assert.ok(!/步頻|步長|速度|誤差/.test(home), home);

@@ -64,7 +64,7 @@ export function estText(e, m = {}) {
 }
 /** 把 C12 從 est 的 note 拿掉：C12 由各區塊自己寫一次，不在每個數字裡重複。 */
 export const withoutC12 = (e) => (e?.note?.includes(C12) ? { ...e, note: e.note.split('；').filter(x => x !== C12).join('；') } : e);
-const IN = { td: ['著地時刻', '秒'], to: ['離地時刻', '秒'], x: ['著地位置', 'm'], bTD: ['著地判定的偏差', '秒'], bTO: ['離地判定的偏差', '秒'], scale: ['比例尺（相對值）', ''], body: ['質心位置', 'm'], ta: ['第一次著地', '秒'], tb: ['最後一次著地', '秒'], xa: ['第一次著地位置', 'm'], xb: ['最後一次著地位置', 'm'], first: ['第一個動作', '秒'], off: ['前腳離地', '秒'], mean: ['兩腳的平均', ''], half: ['兩腳差的一半', ''], t: ['時刻', '秒'], v: ['質心速度', 'm/s'], elev: ['軀幹離水平的角度', '°'], a: ['起點的位置', 'm'], b: ['著地點的位置', 'm'] };
+const IN = { td: ['著地時刻', '秒'], to: ['離地時刻', '秒'], x: ['著地位置', 'm'], bTD: ['著地判定的偏差', '秒'], bTO: ['離地判定的偏差', '秒'], feet: ['兩腳著地方式不同', '秒'], scale: ['比例尺（相對值）', ''], body: ['質心位置', 'm'], ta: ['第一次著地', '秒'], tb: ['最後一次著地', '秒'], xa: ['第一次著地位置', 'm'], xb: ['最後一次著地位置', 'm'], first: ['第一個動作', '秒'], off: ['前腳離地', '秒'], mean: ['兩腳的平均', ''], half: ['兩腳差的一半', ''], t: ['時刻', '秒'], v: ['質心速度', 'm/s'], elev: ['軀幹離水平的角度', '°'], a: ['起點的位置', 'm'], b: ['著地點的位置', 'm'] };
 const sdDigits = (sd) => { let d = 2; while (fin(sd) && sd > 0 && d < 5 && Math.abs(Number(sd.toFixed(d)) - sd) > 0.2 * sd) d++; return d; };
 const NEXT = { 1: '下一次', 2: '再下一次' };
 /**
@@ -138,6 +138,12 @@ export function stepNotes(r, i) {
   const s = r.steps[i];
   return [...new Set([...s.flags, ...(r.base?.steps?.[i]?.notes || [])].filter(n => !NOTE_NEEDS[n] || s.m[NOTE_NEEDS[n]].show).map(n => NOTE_TEXT[n]).filter(Boolean))];
 }
+/** 下面的按鈕為什麼不能按（結果頁的說明）；都能按 → ''。bare：這個分級一個數字都不顯示；card：有沒有東西可以做總結卡。 */
+export function actionsWhy(r, { bare, card }) {
+  if (!r.ok) return '這支影片沒有分析結果，所以上面的按鈕都不能用。';
+  if (bare) return '還沒有任何數字可以顯示，所以不能存到紀錄、對照、做總結卡或複製摘要。CSV 只有設定、每一步是哪一隻腳與備註。';
+  return card ? '' : '這次沒有可以顯示的數字，不能做總結卡。';
+}
 export const confName = (c) => CONF[c] || '—';
 
 // ---------- CSV ----------
@@ -157,7 +163,8 @@ export const CSV_V2_EXTRA = ['腳', ...Object.keys(V1_COLS).flatMap(trio), ...Ob
 /** 檔頭的註解列（9.5）。 */
 export function csvHeader(r, o = {}) {
   const p = r.calib.parts || {}, pc = (x) => (fin(x) ? `${(x * 100).toFixed(1)} %` : '—');
-  return [NOTES.C1, hasNumbers(r) ? null : '這次沒有可以顯示的數字：數字的格子都是空的', o.demo ? NOTES.C11 : null, NOTES.C12, `模式：${MODES[r.mode].name}`, `有效幀率：${fin(r.quality.fpsEff) ? r.quality.fpsEff.toFixed(0) : '—'} fps`, `姿勢來源：${r.pose.source}${r.pose.model ? `（${r.pose.model}）` : ''}`,
+  const any = hasNumbers(r);                          // 沒有數字時不寫 C1（「這些數字是…」）與 C12
+  return [any ? NOTES.C1 : '這次沒有可以顯示的數字：數字的格子都是空的', o.demo ? NOTES.C11 : null, any ? NOTES.C12 : null, `模式：${MODES[r.mode].name}`, `有效幀率：${fin(r.quality.fpsEff) ? r.quality.fpsEff.toFixed(0) : '—'} fps`, `姿勢來源：${r.pose.source}${r.pose.model ? `（${r.pose.model}）` : ''}`,
     `比例尺：${r.quality.lengthOk ? SCALE_NAME[r.calib.kind] : '沒有採用'}；整體 ±${pc(r.quality.scaleRel)}；標記 ${pc(p.marker)}；平面 ${pc(p.plane)}；透視 ${pc(p.persp)}；身高 ${pc(p.height)}`,
     `算法版本：${r.quality.algo}`, '誤差是 1 個標準差；空格＝沒有顯示的數字；「通過 N m」的列：著地_秒＝從第一個動作起算，步的時間_秒＝和前一個標記之間'].filter(Boolean).map(t => `# ${t.replace(/[\r\n]+/g, ' ')}`);
 }

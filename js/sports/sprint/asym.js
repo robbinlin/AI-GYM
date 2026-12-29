@@ -13,7 +13,8 @@ import { UNCERT_DEFAULTS } from './uncert.js';
 export const ASYM_KEYS = ['contact', 'flight', 'stepTime', 'length'];
 export const SE_FACTOR = 2;                 // 差異 ≤ 2 倍標準誤 → 分不出差異
 const fin = Number.isFinite;
-const SHARED = ['bTD', 'bTO', 'scale'];
+// feet（uncert.feetGap）＝步的時間的奇偶差本身，就是這裡要量的東西，不是每步獨立的誤差。所以時間的兩腳差分不出是跑者還是兩腳著地的方式不同（不是候選，見 gates.js）
+const SHARED = ['bTD', 'bTO', 'scale', 'feet'];
 
 /** 解對稱正定的 n×n 正規方程的反矩陣（這裡 n ＝ 3）。 */
 function inv3(M) {

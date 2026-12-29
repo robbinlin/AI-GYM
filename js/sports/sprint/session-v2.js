@@ -4,7 +4,7 @@
 // 三條規則：
 //   1. 模組回傳的是還沒遮蔽的 est；這裡是唯一遮蔽的地方（gateEst）。不顯示的數字在回傳的物件裡就沒有，不只是畫面不畫。
 //   2. v1 的偵測細節（internal、det）與 calib.v1Ground 只在這個函式裡用，不回傳。
-//   3. 文字也算：v1 的說明裡有它自己算的步頻，也會提到這一版不給的數字，一律經過 texts.js 才放進結果（base 裡的那一份也是）。
+//   3. 文字也算：v1 的說明裡有它自己算的步頻，也會提到這一版不給的數字，一律經過 texts.js 才放進結果（base 裡的步頻那一則也是）。拒絕的原因也算；base.refused 是 v1 的原文，介面與輸出都不讀。
 import { median } from '../../core/signal.js';
 import { analyzeSprint } from './session.js';
 import { gateInfo, gateEst, hiddenEst, fpsBand, MIN_PER_FOOT } from './gates.js';
@@ -18,7 +18,7 @@ import { asymmetry } from './asym.js';
 import { comSeries, comSpeed } from './com.js';
 import { crossings, splits as splitTimes, flyZone } from './zones.js';
 import { sanityCheck } from './sanity.js';
-import { problemText, problemTexts } from './texts.js';
+import { problemText, problemTexts, refusalText } from './texts.js';
 import { est } from '../shared/estimate.js';
 
 export const ALGO = 'sprint-2';
@@ -75,7 +75,7 @@ export function analyzeSprintV2(frames, opts = {}) {
   const pose = { ...src.meta, sigmaKpPx: null };
   const publicQuality = (q) => (q ? { ...q, problems: problemTexts(q.problems, full) } : {});
   const publicCalib = ({ v1Ground, ...c }) => ({ ...c, warnings: problemTexts(c.warnings, full), noLength: c.noLength && (problemText(c.noLength, full) ?? c.noLength) });
-  const refusedResult = (refused, calib, base) => ({ v: 2, ok: false, refused, mode, base, pose, calib: publicCalib(calib), steps: [], asym: null, com: null, splits: [], fly: null, start: null, sanity: [], summary: null, quality: { algo: ALGO, ...publicQuality(base?.quality) } });
+  const refusedResult = (refused, calib, base) => ({ v: 2, ok: false, refused: refusalText(refused, full), mode, base, pose, calib: publicCalib(calib), steps: [], asym: null, com: null, splits: [], fly: null, start: null, sanity: [], summary: null, quality: { algo: ALGO, ...publicQuality(base?.quality) } });
 
   let calib = calibrate(null);
   let v1 = null;
@@ -139,11 +139,11 @@ export function analyzeSprintV2(frames, opts = {}) {
       angles[point] = Object.fromEntries(ANGLE_KEYS.map(k => [k, c.noOff && point !== 'td' ? hiddenEst(NO_OFF_TEXT) : gate(ANGLE_GATE[k], a[k], { point })]));
     }
     // 著地、離地時刻本身也是估計值：± 含整支影片共用的形狀偏差。tTouch 只給回放跳轉用，介面與 CSV 的數字一律用 td、to
-    const when = (value, sd, formula) => gate('tdTime', est(value, sd, { formula }));
+    const when = (key, value, sd, formula) => gate(key, est(value, sd, { formula }));
     const noOff = c.noOff ? NO_OFF_TEXT : contactGate.level === 'hidden' ? contactGate.reason : null;
     return {
       index: i + 1, contactIndex: c.index ?? null, foot: foot(i), added: !!c.added, tTouch: c.tTouch, tOff: noOff ? null : c.tOff,
-      td: when(c.tTouch, sTd, '影片裡腳碰到地面的時刻'), to: noOff ? hiddenEst(noOff) : when(c.tOff, sTo, '影片裡腳離開地面的時刻'), m, angles, flags: [...c.notes],
+      td: when('tdTime', c.tTouch, sTd, '影片裡腳碰到地面的時刻'), to: noOff ? hiddenEst(noOff) : when('toTime', c.tOff, sTo, '影片裡腳離開地面的時刻'), m, angles, flags: [...c.notes],
     };
   });
 

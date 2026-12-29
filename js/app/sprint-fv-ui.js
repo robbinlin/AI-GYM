@@ -1,7 +1,7 @@
 // 短跑的「由分段時間計算力—速度」卡（docs/sprint/SPEC_V2.md 第 7 節、9.1 第 10 項）。只用使用者輸入的分段時間，和影片的結果分開；影片的數字不會帶進來。
 import { h } from './shared/dom.js';
 import { gateInfo, gateEst } from '../sports/sprint/gates.js';
-import { fvFromSplits } from '../sports/sprint/fv.js';
+import { fvFromSplits, FV_DEFAULTS } from '../sports/sprint/fv.js';
 import { NOTES } from '../sports/sprint/export.js';
 import { estNode } from './sprint-result.js';
 
@@ -19,6 +19,9 @@ export function fvCompute(inp, ctx) {
   const g = gateInfo('fvSplits', ctx);
   if (g.level === 'hidden') return { hidden: g.reason };
   const n = (v) => (v === '' || v == null ? NaN : Number(v)), pos = (v) => (n(v) > 0 ? n(v) : null);
+  // 填了但超出範圍：說範圍，不說「請填」
+  const out = (v, [a, b]) => Number.isFinite(n(v)) && (n(v) < a || n(v) > b);
+  if (inp.clock === 'gate' && out(inp.setbackM, FV_DEFAULTS.setbackM)) return { reason: `起跑位置到第一道光柵的距離要在 ${FV_DEFAULTS.setbackM.join('–')} 公尺之間` };
   const need = [pos(inp.massKg) ? '' : '體重', pos(inp.heightCm) ? '' : '身高', inp.clock === 'gate' && !(n(inp.setbackM) >= 0) ? '起跑位置到第一道光柵的距離' : '', inp.clock === 'reaction' && !pos(inp.reactionSec) ? '反應時間' : ''].filter(Boolean);
   if (need.length) return { reason: `填${need.join('、')}後顯示` };
   if (inp.clock === '') return { reason: '先選這些時間是怎麼開始算的' };

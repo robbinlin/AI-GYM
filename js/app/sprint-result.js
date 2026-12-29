@@ -15,7 +15,7 @@ const fin = Number.isFinite;
 export const limits = ({ numbers, start } = {}) => [
   `鏡頭不能動：不能跟拍、不能平移。${numbers ? '偵測到鏡頭移動就不給步長與速度。' : '鏡頭一動，著地就容易判斷錯。'}`,
   '看得到的範圍很短：只能分析畫面裡的幾步，也不是 30 m／60 m 的成績。',
-  '標記最好放在跑者跑的那條線上：跑者每偏 0.5 公尺，距離就差約「0.5 ÷ 鏡頭距離」（鏡頭 8 公尺時約 6%）。',
+  !numbers ? '這一版沒有距離與速度：標記可以不放，放了只用來找地面線。' : '標記最好放在跑者跑的那條線上：跑者每偏 0.5 公尺，距離就差約「0.5 ÷ 鏡頭距離」（鏡頭 8 公尺時約 6%）。',
   numbers ? '觸地時間需要高幀率：有效幀率 100 fps 以下不給單步的觸地與騰空時間。' : '腳著地的時間很短：請用慢動作（120 或 240 fps）拍，一般 30 fps 看不清楚是哪一格著地。',
   '左右腳不分：側面看時常把左右腳對調，所以只稱「奇數步的腳」「偶數步的腳」。',
   start ? '不是電子計時：起點是影片裡的第一個動作，不是鳴槍；時間不能和電子計時成績直接比較。' : '不是電子計時：影片裡的時間不能和電子計時的成績直接比較。',
@@ -159,7 +159,7 @@ export function renderCharts(host, r) {
 }
 
 // ---------- 6. 逐步表（< 1280 px 時每一步一張卡，同一份表格用樣式排） ----------
-export function renderSteps(host, r, { firstFoot = null } = {}) {
+export function renderSteps(host, r, { firstFoot = null, bare = false } = {}) {
   host.textContent = '';
   const HEADS = { contact: '觸地（秒）', flight: '騰空（秒）', length: '步長（m）', freq: '步頻（步／秒）', stepSpeed: '速度（m/s）', tdDist: '著地距離（m）', duty: '支撐比例', fcRatio: '騰空÷觸地' };
   const td = (label, cls, ...k) => put(h('td', { role: 'cell', class: cls || null, 'data-label': label }), k);
@@ -173,7 +173,7 @@ export function renderSteps(host, r, { firstFoot = null } = {}) {
     const notes = stepNotes(r, i);
     if (flagged) notes.push('合理性檢查有標出這一步');
     const conf = stepConf(r, i);
-    return put(h('tr', { role: 'row', 'data-step': String(s.index), class: conf ? 'sprint-c-' + conf : null }),
+    return put(h('tr', { role: 'row', 'data-step': String(s.index), class: conf && !bare ? 'sprint-c-' + conf : null }),
       h('th', { scope: 'row', role: 'rowheader' }, `${last ? '最後一次著地' : `第 ${s.index} 步`}`, h('small', {}, footName(s.foot, firstFoot))),
       td('著地（秒）', '', s.td.show ? estNode(s.td, { name: '著地時刻', digits: 3 }) : null, h('button', { type: 'button', class: 'btn small ghost', 'data-goto': String(s.tTouch), 'aria-label': `回放跳到第 ${s.index} 次著地` }, s.td.show ? '看這一格' : `第 ${s.index} 次著地`)),
       STEP_KEYS.map(k => td(HEADS[k], '', last && ['flight', 'length', 'freq', 'stepSpeed'].includes(k) && !s.m[k].show ? h('span', { class: 'sprint-none' }, '沒有下一步') : estNode(s.m[k], { ...METRICS[k], unit: '' }, whyHidden(s.m[k], METRICS[k].gate, r)))),
@@ -191,7 +191,7 @@ export function renderSteps(host, r, { firstFoot = null } = {}) {
       h('tbody', { role: 'rowgroup' }, r.steps.slice(0, n).map((s, i) => row(s, i, false))),
       h('tfoot', { role: 'rowgroup' }, r.steps.slice(n).map((s, i) => row(s, n + i, true))))),
     h('p', { class: 'fine sprint-why', id: 'sprint-why', role: 'status', hidden: true }),
-    fine('sprint-length-note', `底色表示時間的信心（深＝低）。步長是腳尖到腳尖；著地距離是著地那一刻腳尖在質心前方多遠（用腳尖）。${NOTES.C12}。`),
+    fine('sprint-length-note', `${bare ? '' : '底色表示時間的信心（深＝低）。步長是腳尖到腳尖；著地距離是著地那一刻腳尖在質心前方多遠（用腳尖）。'}${NOTES.C12}。`),
     any(s => s.m.fcRatio.level !== 'hidden') ? fine('sprint-c13', '騰空÷觸地：', NOTES.C13) : null,
     any(s => s.m.tdDist.show) ? h('p', { class: 'fine sprint-c14' }, NOTES.C14) : null,
     any(s => Object.values(s.angles).some(a => Object.values(a).some(e => e.level !== 'hidden'))) ? fine('sprint-c6', '觸地中點是時間的一半，不是質心在腳正上方的時刻。', NOTES.C6) : null, c3(r));
@@ -306,9 +306,9 @@ export function renderQuality(host, r, meta, lim) {
   add('比例尺', `${SCALE_NAME[c.kind] || '沒有'}${c.kind !== 'none' && !q.lengthOk ? '：不採用' : ''}`);
   if (fin(q.scaleRel)) add('比例尺的誤差（合計）', pc(q.scaleRel));
   for (const [k, n] of [['marker', '　標記（點選與皮尺）'], ['plane', '　平面（跑者不在標記那條線上）'], ['persp', '　透視（鏡頭左右偏）'], ['height', '　身高換算']]) if (fin(c.parts?.[k])) add(n, pc(c.parts[k]));
-  if (c.D && fin(c.D.value)) add('鏡頭距離', `${c.D.value.toFixed(1)}${fin(c.D.sd) ? ` ± ${c.D.sd.toFixed(1)}` : ''} m`);
+  if (c.D && fin(c.D.value)) add('鏡頭距離', `${c.D.value.toFixed(1)}${fin(c.D.sd) ? ` ± ${c.D.sd.toFixed(1)}` : ''} m（${{ user: '你填的', lines: '由標記的兩端估計', fov: '估計：假設 1 倍鏡頭' }[c.D.source] ?? '估計'}）`);
   if (G?.ok && fin(G.impliedYawDeg)) add('標記隱含的鏡頭偏轉', `約 ${Math.abs(G.impliedYawDeg).toFixed(0)}°${G.needsConfirm ? '（你在標記時確認過）' : ''}`);
-  if (q.heightRatio) add('身高檢查', `用標記換算的腳踝到鼻子 ÷ 身高 ＝ ${q.heightRatio.toFixed(2)}`);
+  if (q.heightRatio) add('身高檢查', `用標記換算的腳踝到鼻子 ÷ 身高 ＝ ${q.heightRatio.toFixed(2)}（估計）`);
   if (fin(q.swaps)) add('左右腳標籤對調', `${q.swaps} 格（已依位置重新配對）`);
   // 比例尺的說明會同時出現在 v1 的 problems 與 calib.warnings：同一句只寫一次
   const seen = new Set(), list = [];

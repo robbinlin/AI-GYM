@@ -24,7 +24,7 @@ export const MIN_COM_SEC = 0.5;     // 速度曲線：至少 0.5 秒連續的有
 export const C12 = '只用合成資料驗證過';
 
 /** 差值類的指標（值可以接近 0）用絕對上限，不用「誤差 ÷ 數值」：秒、公尺、度、百分點。 */
-export const ABS_CAP = { tdTime: 0.06, tdDist: 0.08, angTrunk: 8, angShank: 8, angThigh: 8, angKnee: 8, angHip: 8, asymTime: 5, asymLength: 5 };
+export const ABS_CAP = { tdTime: 0.06, toTime: 0.06, tdDist: 0.08, angTrunk: 8, angShank: 8, angThigh: 8, angKnee: 8, angHip: 8, asymTime: 5, asymLength: 5 };
 
 /**
  * 第 6 節的等級（通過 11.4 的真實影片門檻之後）；只給測試入口 tier: 'full' 用。
@@ -49,7 +49,8 @@ export const GATES_VALIDATED = {
   splitStart: { fps: ['estimate', 'estimate', 'estimate', 'hidden'], needs: 'markers', modes: ['start'] },
   flyTime: { fps: ['estimate', 'estimate', 'estimate', 'estimate'], needs: 'markers', modes: ['flyzone'] },
   flySpeed: { fps: ['estimate', 'estimate', 'estimate', 'estimate'], needs: 'markers', modes: ['flyzone'] },
-  tdTime: { fps: ['estimate', 'estimate', 'estimate', 'estimate'] },                      // 影片裡的著地時刻（離地時刻另外還要給觸地時間）
+  tdTime: { fps: ['estimate', 'estimate', 'estimate', 'estimate'] },                      // 影片裡的著地時刻
+  toTime: { fps: ['estimate', 'estimate', 'estimate', 'estimate'] },                      // 離地時刻；另外還要給觸地時間（session-v2）
   angTrunk: { fps: ['estimate', 'estimate', 'estimate', 'hidden'], midOnly: [2] },
   angShank: { fps: ['estimate', 'estimate', 'hidden', 'hidden'] },
   angThigh: { fps: ['estimate', 'estimate', 'hidden', 'hidden'] },
@@ -87,6 +88,7 @@ export const GATES = {
     flyTime: 'hidden',
     flySpeed: 'hidden',
     tdTime: 'hidden',
+    toTime: 'hidden',
     angTrunk: 'hidden',
     angShank: 'hidden',
     angThigh: 'hidden',
@@ -108,26 +110,31 @@ export const GATES = {
 export const MEAN_KEY = { contact: 'contactMean', flight: 'flightMean', stepTime: 'stepTimeMean', freq: 'freqMean', length: 'lengthMean', stepSpeed: 'stepSpeedMean' };
 
 /**
- * 候選：± 的 2σ 涵蓋率在合成資料的每一格（三種模式 × 四種幀率，所有非理想形狀一起開；以及最極端的著地減速）都 ≥ 90 % 的項目，和它還要通過 11.4 的哪一項。
- * 只是紀錄：沒有任何程式用它決定等級，列在這裡不代表可以顯示。needs：11.4 的項目代號；worst：最差的一格的涵蓋率（%，TEST_REPORT.md 10.6，步數很少的格子不算）。
- * 沒有列的都不合格或沒辦法用這個方法檢查，理由也在 10.6。
+ * 候選：± 的 2σ 涵蓋率在合成資料的每一格（三種模式 × 四種幀率）都 ≥ 90 % 的項目，和它還要通過 11.4 的哪一項。每一格要在五種情況下各自合格：
+ * 所有非理想形狀一起開、最極端的著地減速、兩隻腳的著地形狀相反（全部與一半的強度）、每次著地的形狀各自隨機。
+ * 只是紀錄：沒有任何程式用它決定等級，列在這裡不代表可以顯示。needs：11.4 的項目代號；worst：五種情況裡最差的一格的涵蓋率（%，捨去小數，TEST_REPORT.md 10.6、10.8，步數很少的格子不算）；
+ * limit：已知不成立、而這支影片自己看不出來的情況（真實影片驗證時要另外看）。沒有列的都不合格或沒辦法用這個方法檢查，理由也在 10.6、10.8。
+ *   離地時刻（toTime）量過、不合格：所有形狀一起開時起跑 240 fps 87 %、120 fps 88 %（腳尖先抬起來，離地偏早約 16 毫秒）。
+ *   平均值（…Mean）在起跑模式很少顯示：240、120 fps 只有 7–8 % 的影片有（有一步可疑就不給），所以合格的證據主要來自途中跑與飛行區。
  */
+const DRIFT = '著地的形狀從第一次到最後一次一路在變時涵蓋率只有 93 %（起跑 240、120 fps 與飛行區 240 fps 只有 80–88 %）：每一步都差同樣的量，步與步之間看不出來。起跑時著地方式本來就會變，不能靠這個 ±';
+const EVEN = '真正的兩腳差剛好和兩腳著地方式的差抵消時，步的時間沒有奇偶差，± 就會太小';
 export const CANDIDATES = {
-  tdTime: { needs: 'A', worst: 91 },
-  stepTime: { needs: 'A', worst: 97 },
-  freq: { needs: 'A', worst: 96 },
-  stepTimeMean: { needs: 'A', worst: 97 },
-  freqMean: { needs: 'A', worst: 98 },
+  tdTime: { needs: 'A', worst: 90 },                       // 只有著地時刻
+  stepTime: { needs: 'A', worst: 99, limit: EVEN },
+  freq: { needs: 'A', worst: 99, limit: EVEN },
+  stepTimeMean: { needs: 'A', worst: 94, limit: DRIFT },
+  freqMean: { needs: 'A', worst: 94, limit: DRIFT },
   length: { needs: 'C', worst: 95 },
   lengthMean: { needs: 'C', worst: 96 },
-  stepSpeed: { needs: 'C', worst: 97 },
+  stepSpeed: { needs: 'C', worst: 98, limit: EVEN },
   stepSpeedMean: { needs: 'C', worst: 97 },
-  splitSeg: { needs: 'C', worst: 92 },
-  flyTime: { needs: 'F', worst: 92 },
-  flySpeed: { needs: 'F', worst: 92 },
+  splitSeg: { needs: 'C', worst: 91 },
+  flyTime: { needs: 'F', worst: 91 },
+  flySpeed: { needs: 'F', worst: 90 },
   splitStart: { needs: 'S', worst: 98 },
   startClear: { needs: 'S', worst: 96 },
-  comSpeed: { needs: 'M', worst: 94 },
+  comSpeed: { needs: 'M', worst: 91 },
   angTrunk: { needs: 'G', worst: 99 },
 };
 const RANK = { measure: 0, estimate: 1, hidden: 2 };

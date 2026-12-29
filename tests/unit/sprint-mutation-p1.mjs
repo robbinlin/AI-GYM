@@ -95,7 +95,7 @@ const h = Math.hypot;
 const hand = (n = 4) => Array.from({ length: n }, (_, i) => ({ index: i + 1, track: i % 2, tTouch: 0.2 * i, tOff: 0.2 * i + 0.1, xPx: 200 * i, iStart: 20 * i, iEnd: 20 * i + 10, notes: [], footSd: 1 }));
 const CAL = { toMeters: (x) => x / 100, scaleRel: () => 0.02, D: { value: 10, sd: 1 } };
 const OPT = { fps: 100, calib: CAL, bodyX: (t) => 10 * t - 0.3, bodySd: 0.03, dirSign: 1 };
-const S1 = h(0.005, 0.006), BTD = 0.013, BTO = h(0.004, 0.012), FT = 0.03, SM = h(S1, 0.7 * BTD);   // σ_q ⊕ 地面線、√(5² ＋ 12²) 毫秒、√(4² ＋ 12²) 毫秒、著地點 3 公分、平均步的時間裡每次著地（再加 0.7 倍 b_TD）
+const S1 = h(0.005, 0.006), BTD = 0.013, BTO = h(0.004, 0.012), FT = 0.03, SM = h(S1, 0.7 * BTD), FEET = S1 * Math.sqrt(20 / 16);   // σ_q ⊕ 地面線、√(5² ＋ 12²) 毫秒、√(4² ＋ 12²) 毫秒、著地點 3 公分、平均步的時間裡每次著地（再加 0.7 倍 b_TD）、兩腳的差（3 步一樣長：奇偶差 0，係數 ¼、−½、¼ → 每次著地 −¼、¾、−¾、¼）
 const none = (e, re) => assert.ok(e.value === null && re.test(e.reason), `應該沒有數字：${JSON.stringify([e.value, e.reason])}`);
 
 /** 人造的影格：軀幹、大腿、小腿的角度是時間的函式（度），髖在畫面 (cx, 300)，節段 100 像素；src：這隻腳是模型標的左 0／右 1，另一邊放亂的角度。 */
@@ -113,7 +113,7 @@ function poseFrames({ trunk = () => 10, thigh = () => 30, shank = () => 20, cx =
 }
 const ANG = { sigmaKpPx: 0, width: 1280, track: 0, dirSign: 1, fps: 100, sigmaT: 0, point: 'mid' };
 /** 兩腳差的輸入：y[i]，事件誤差 sd。 */
-const asymSteps = (ys, key = 'contact', sd = 0) => ys.map((y, i) => ({ foot: i % 2 ? 'B' : 'A', m: { [key]: est(y, 0.001, { inputs: { td: { value: i, sd }, bTD: { value: 0, sd: 0.02 } } }) } }));
+const asymSteps = (ys, key = 'contact', sd = 0) => ys.map((y, i) => ({ foot: i % 2 ? 'B' : 'A', m: { [key]: est(y, 0.001, { inputs: { td: { value: i, sd }, bTD: { value: 0, sd: 0.02 }, feet: { value: 0, sd: 0.02 } } }) } }));
 /** 合理性檢查的輸入：一切正常的 5 步，再改幾個數字。 */
 export function saneResult(over = {}, o = {}) {
   const e = (v) => est(v, Math.abs(v) * 0.02 + 1e-3, {}), base = { contact: 0.11, flight: 0.11, freq: 4.5, length: 2, stepSpeed: 9, tdDist: 0.3, stepTime: 0.22, duty: 0.25, fcRatio: 1 };
@@ -165,7 +165,7 @@ export const CHECKS = [
     const M = await copy.load('stride.js'), m = M.strideMetrics(hand(), OPT)[1];
     near(m.contact.value, 0.1); near(m.contact.err, h(S1, S1, BTD, BTO));
     near(m.flight.value, 0.1); near(m.flight.err, h(S1, S1, BTD, BTO));
-    near(m.stepTime.value, 0.2); near(m.stepTime.err, h(S1, S1)); near(m.freq.value, 5); near(m.freq.err, 25 * h(S1, S1), 1e-5);
+    near(m.stepTime.value, 0.2); near(m.stepTime.err, h(S1, S1, FEET)); near(m.freq.value, 5); near(m.freq.err, 25 * h(S1, S1, FEET), 1e-5);
     near(m.duty.value, 0.25); near(m.duty.err, h(S1 * (0.25 - 1) / 0.4, S1 / 0.4, S1 * 0.25 / 0.4, BTD / 0.4, BTO / 0.4), 1e-5);
     // 騰空÷觸地：離地時刻兩邊都有（1/0.1 ＋ 0.1/0.1² ＝ 20）
     near(m.fcRatio.value, 1); near(m.fcRatio.err, h(10 * S1, 20 * S1, 10 * S1, 20 * BTD, 20 * BTO), 1e-5);
@@ -173,7 +173,8 @@ export const CHECKS = [
   }],
   ['stride：長度、速度、著地距離的值與 ±', async (copy) => {
     const M = await copy.load('stride.js'), m = M.strideMetrics(hand(), OPT)[1], eL = h(FT, FT, 2 * 0.02);
-    near(m.length.value, 2); near(m.length.err, eL, 1e-5); near(m.stepSpeed.value, 10); near(m.stepSpeed.err, h(eL / 0.2, 10 * h(S1, S1) / 0.2), 1e-5);
+    near(m.length.value, 2); near(m.length.err, eL, 1e-5); near(m.stepSpeed.value, 10); near(m.stepSpeed.err, h(eL / 0.2, 10 * h(S1, S1, FEET) / 0.2), 1e-5);
+    near(M.strideSummary(hand(), OPT).lastSpeed.err, h(eL / 0.2, 10 * h(S1, S1, FEET) / 0.2), 1e-5);
     near(m.tdDist.value, 0.3); near(m.tdDist.err, h(FT, 0.03, 0.3 * 0.02, 10 * S1, 10 * BTD), 1e-5);
     const wide = M.strideMetrics(hand().map(c => ({ ...c, footSd: 5 })), OPT)[1]; near(wide.length.err, h(0.05, 0.05, 0.04), 1e-5);
     // 往左跑、公尺往右增加：腳在前一樣是正的
@@ -228,6 +229,16 @@ export const CHECKS = [
     const z = T([0, 0.2, 0.43, 0.63, 0.86]), sc = Math.sqrt(0.00072 / 4); near(U.stepScatter(z, [0, 1, 2, 3]), sc); near(M.strideSummary(z, OPT).stepTime.err, h(sc, sc) / 4, 1e-5); assert.equal(U.stepScatter(z, [0, 1]), 0);
     near(U.stepScatter(T([0, 0.2, 0.41, 0.63, 0.86]), [0, 1, 2, 3]), 0, 1e-9);                       // 等速變化的趨勢不算離散
   }],
+  ['uncert／stride：兩腳著地方式不同——步的時間的奇偶差算進單步的 ±（第二輪審查第 1 項）', async (copy) => {
+    const M = await copy.load('stride.js'), U = await copy.load('uncert.js'), T = (ts) => hand(ts.length).map((c, i) => ({ ...c, tTouch: ts[i], tOff: ts[i] + 0.1 })), gap = (ts, steps = ts.slice(1).map((_, i) => i)) => { const c = T(ts); return U.feetGap(c, steps, U.eventInputs(c, 100)); };
+    // 0.20、0.23、0.20、0.23：斜率與奇偶一起解 → g ＝ −0.015、沒有殘差；每次著地的係數 −⅛、½、−¾、½、−⅛（平方和 1.09375）
+    const own = S1 * Math.sqrt(1.09375), alt = [0, 0.2, 0.43, 0.63, 0.86]; near(gap(alt), h(0.015, own));
+    const m = M.strideMetrics(T(alt), OPT); for (const i of [0, 1, 2, 3]) near(m[i].stepTime.err, h(S1, S1, 0.015, own), 1e-5);
+    near(gap([0, 0.2, 0.41, 0.63, 0.86]), own);                                                    // 等速變化的趨勢不算兩腳差
+    near(gap([0, 0.2, 0.4, 0.6, 0.86]), h(0.0075, Math.sqrt(0.0009 / 3.2)));                       // 只有最後一步不同：g ＝ −0.0075，殘差 ±0.015 四個、自由度 1
+    // 分不出來（不到 3 步、全是同一隻腳起算的）：兩次著地各自獨立
+    near(gap([0, 0.2, 0.4]), Math.SQRT2 * BTD); near(gap([0, 0.2, 0.4, 0.6, 0.8, 1], [0, 2, 4]), Math.SQRT2 * BTD);
+  }],
   ['stride：起跑模式有步被拿掉就不給平均；其他模式照給', async (copy) => {
     const M = await copy.load('stride.js'), c = hand(7).filter((_, i) => i !== 3), s = M.strideSummary(c, { ...OPT, mode: 'start' }), p = M.strideSummary(c, { ...OPT, mode: 'pass' });
     for (const k of ['stepTime', 'freq', 'length', 'stepSpeed']) { none(s[k], /不給平均/); assert.ok(p[k].value > 0); }
@@ -236,7 +247,7 @@ export const CHECKS = [
   }],
   ['stride：手動新增、還沒有標離地的著地：觸地、騰空、支撐比例、騰空÷觸地都不給，步的時間照給、± 是手動的', async (copy) => {
     const M = await copy.load('stride.js'), c = hand(6); Object.assign(c[2], { added: true, noOff: true, track: -1 }); const m = M.strideMetrics(c, OPT);
-    for (const k of ['contact', 'flight', 'duty', 'fcRatio']) none(m[2][k], /還沒有標離地/); near(m[2].stepTime.value, 0.2); near(m[2].stepTime.err, h(h(0.01, BTD), S1), 1e-5); near(m[1].contact.value, 0.1);
+    for (const k of ['contact', 'flight', 'duty', 'fcRatio']) none(m[2][k], /還沒有標離地/); near(m[2].stepTime.value, 0.2); { const mE = h(0.01, BTD); near(m[2].stepTime.err, h(mE, S1, Math.sqrt((2 / 36 + 3 * 25 / 144) * S1 ** 2 + 25 / 144 * mE ** 2)), 1e-5); } near(m[1].contact.value, 0.1);
     assert.match(M.strideSummary(c, OPT).contact.note, /其餘 5 步/); delete c[2].noOff; near(M.strideMetrics(c, OPT)[2].contact.value, 0.1);
   }],
   ['uncert：離開起跑架的外推：τ＝平均位移 ÷ 速度、標準誤；看不到就是 null', async (copy) => {
@@ -342,6 +353,14 @@ export const MUTANTS = [
   m1('uncert.js', '挪過的時刻不算手動', ['c.added || c.manual?.[k] ?', 'c.added ?']),
   m1('uncert.js', '步的離散沒有去趨勢', ['(y[q] - ym - b * (x - xm)) ** 2', '(y[q] - ym) ** 2']),
   m1('uncert.js', '步的離散沒有除以 √2', ['Math.sqrt(sse / (n - 2) / 2)', 'Math.sqrt(sse / (n - 2))']),
+  m1('uncert.js', '兩腳的差只看標準誤', ['return hyp(g, Math.max(own, seen));', 'return Math.max(own, seen);']),
+  m1('uncert.js', '兩腳的差沒有標準誤', ['return hyp(g, Math.max(own, seen));', 'return Math.abs(g);']),
+  m1('uncert.js', '兩腳的差不看殘差', ['hyp(g, Math.max(own, seen))', 'hyp(g, own)']),
+  m1('uncert.js', '兩腳的差沒有去趨勢', ['sgn[q] - sm - k * (i - im)', 'sgn[q] - sm']),
+  m1('uncert.js', '分不出兩腳時當成一樣', ['const none = Math.SQRT2 * E.bTD.sd,', 'const none = 0,']),
+  m1('stride.js', '單步的時間不看兩腳的差', ['bTD: ev.bTD, feet: P.feet });', 'bTD: ev.bTD });']),
+  m1('stride.js', '最後一步的速度不看兩腳的差', ['bTD: E.bTD, feet: P.feet, scale', 'bTD: E.bTD, scale'], ['{ ...at(v, l), feet: v.feet }', 'at(v, l)']),
+  m1('asym.js', '兩腳的差又算成每步獨立的誤差', ["'scale', 'feet'];", "'scale'];"]),
   m1('uncert.js', '離開起跑架的 τ 寫反', ['tau: dm / v, se', 'tau: v / dm, se']),
   m1('uncert.js', '離開起跑架的標準誤少了距離那一項', ['1 / m + (dm / v) ** 2 / sxx', '1 / m']),
   m1('uncert.js', '腳尖的離散沒有除以 √格數', ['s.sd / Math.sqrt(s.n)', 's.sd']),
@@ -392,7 +411,7 @@ export const MUTANTS = [
   m1('asym.js', '兩腳差沒有去趨勢', ['X = v.map(x => [1, x.i - im, x.a]);', 'X = v.map((x, j) => [1, j % 2 ? 1e-3 : j === 0 ? -1e-3 : 0, x.a]);']),
   m1('asym.js', 'start 模式照樣給兩腳差', ["if (mode === 'start') return null;", '']),
   m1('asym.js', '分母只用一隻腳', ['100 * 2 * x.half / x.mean', '100 * 2 * x.half / (x.mean + x.half)']),
-  m1('asym.js', '共用的形狀偏差算成每步獨立', ["const SHARED = ['bTD', 'bTO', 'scale'];", 'const SHARED = [];']),
+  m1('asym.js', '共用的形狀偏差算成每步獨立', ["const SHARED = ['bTD', 'bTO', 'scale', 'feet'];", 'const SHARED = [];']),
   m1('asym.js', '兩腳的深度差沒有算', ["k !== 'length' ? []", 'true ? []']),
   m1('asym.js', '結論只看 1 倍標準誤', ['SE_FACTOR = 2;', 'SE_FACTOR = 1;']),
   m1('asym.js', '步間離散沒有算', ['vv * (s2 + own)', 'vv * own']),

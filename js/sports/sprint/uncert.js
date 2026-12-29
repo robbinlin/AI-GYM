@@ -5,6 +5,7 @@
 //   eventEdge(contact, det, fps) → { td, to }，每項 { tau, se, ground }（秒）或 null：腳走完門檻高度要多久、外推的直線有多準、地面線的高度誤差換成時間
 //   startEdges(start, det, { fps, H }) → { rear, front }，每項 { tau, se }（秒）或 null：起跑時兩隻腳離開起跑架那一刻的外推有多準（v1 用腳尖離開靜止位置的位移外推）
 //   stepScatter(contacts, steps) → 步的時間去掉隨步序的趨勢之後的離散 ÷ √2（秒）＝每個事件看得到的各自的誤差；不到 3 步 → 0
+//   feetGap(contacts, steps, E) → 單步的時間裡「兩隻腳著地方式不同」那一份的標準差（秒），從這支影片步的時間的奇偶差量（理由見函式）
 //   footSigma(contact, det) → 觸地期間腳尖水平位置的離散 ÷ √格數，單位是像素（換成公尺與 0.01 m 的下限由 strideMetrics 用 calib 做）；沒有資料 → null
 //   keypointSigma(contacts, det) → σ_kp，像素：所有觸地期間支撐腳的水平與垂直殘差；沒有資料 → null
 // contacts：session-v2 傳的是 v1 修正過的觸地 { index, track, tTouch, tOff, xPx, xM, iStart, iEnd, notes }；手動加的觸地 track、iStart、iEnd 是 −1。
@@ -128,6 +129,27 @@ export function stepScatter(contacts, steps) {
   let sxx = 0, sxy = 0; steps.forEach((x, q) => { sxx += (x - xm) ** 2; sxy += (x - xm) * (y[q] - ym); });
   const b = sxy / sxx, sse = steps.reduce((s, x, q) => s + (y[q] - ym - b * (x - xm)) ** 2, 0);
   return Math.sqrt(sse / (n - 2) / 2);
+}
+
+/**
+ * 兩隻腳著地的方式不同時，兩邊的外推各差各的：b_TD 在步的時間裡不會抵消，而是一步多、下一步少同樣的量。這個量從影片看得到——步的時間的奇偶差。
+ * 用最小平方解「截距＋斜率 × 步序 ± g」（和 asym.js 相同），回傳 √(g² ＋ g 的標準誤²)；標準誤取「各事件自己的誤差傳過來的」與「殘差算出來的」較大的。
+ * g 裡也有跑者真的兩腳不一樣的部分，影片分不開，所以整個都算進誤差。
+ * 解不出來（可用的步不到 3 步，或全是同一隻腳起算的）：沒有證據說兩次著地一樣，當成各自獨立，√2 × b_TD。
+ * 看不到的情況：真正的兩腳差剛好和著地方式的差抵消，步的時間就沒有奇偶差。
+ */
+export function feetGap(contacts, steps, E) {
+  const none = Math.SQRT2 * E.bTD.sd, n = steps.length; if (n < 3) return none;
+  const im = steps.reduce((a, b) => a + b, 0) / n, sgn = steps.map(i => (i % 2 ? -1 : 1)), y = steps.map(i => contacts[i + 1].tTouch - contacts[i].tTouch);
+  // g 的係數：把 ±1 對「截距、步序」去掉投影之後的部分 r，g ＝ Σ r·y ÷ Σ r²
+  const sm = sgn.reduce((a, b) => a + b, 0) / n, sxx = steps.reduce((s, i) => s + (i - im) ** 2, 0), k = steps.reduce((s, i, q) => s + (i - im) * sgn[q], 0) / sxx;
+  const r = steps.map((i, q) => sgn[q] - sm - k * (i - im)), rr = r.reduce((s, x) => s + x * x, 0); if (!(rr > 1e-9)) return none;
+  const g = r.reduce((s, x, q) => s + x * y[q], 0) / rr;
+  const w = contacts.map(() => 0); steps.forEach((i, q) => { w[i + 1] += r[q] / rr; w[i] -= r[q] / rr; });      // 相鄰兩步共用一次著地
+  const own = Math.sqrt(w.reduce((s, x, i) => s + (x ? (x * E.td[i].sd) ** 2 : 0), 0));
+  const ym = y.reduce((a, b) => a + b, 0) / n, z = y.map((v, q) => v - ym - g * (sgn[q] - sm)), b = steps.reduce((s, i, q) => s + (i - im) * z[q], 0) / sxx;
+  const sse = steps.reduce((s, i, q) => s + (z[q] - b * (i - im)) ** 2, 0), seen = n > 3 ? Math.sqrt(sse / (n - 3) / rr) : 0;
+  return hyp(g, Math.max(own, seen));
 }
 
 /** 穩健的離散（1.4826 × 中位數絕對偏差）與資料點數。 */

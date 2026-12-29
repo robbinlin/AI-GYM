@@ -8,7 +8,7 @@ const L = { 量: 'measure', 估: 'estimate', 均: 'mean', 隱: 'hidden' };
 export const SPEC6 = {
   contact: '量估均隱', flight: '量估均隱', stepTime: '量量估均', freq: '量量估均', duty: '估估隱隱', fcRatio: '估估隱隱', asymTime: '估估隱隱', asymLength: '估估估估',
   startClear: '估估隱隱', length: '估估估估', stepSpeed: '估估估均', tdDist: '估估隱隱', comSpeed: '估估估隱', splitSeg: '估估估估', splitStart: '估估估隱',
-  flyTime: '估估估估', flySpeed: '估估估估', tdTime: '估估估估', angTrunk: '估估估隱', angShank: '估估隱隱', angThigh: '估估隱隱', angKnee: '估估隱隱', angHip: '估估隱隱', angAnkle: '隱隱隱隱',
+  flyTime: '估估估估', flySpeed: '估估估估', tdTime: '估估估估', toTime: '估估估估', angTrunk: '估估估隱', angShank: '估估隱隱', angThigh: '估估隱隱', angKnee: '估估隱隱', angHip: '估估隱隱', angAnkle: '隱隱隱隱',
   heightScale: '估估估估', fvSplits: '估估估估', fvVideo: '隱隱隱隱',
 };
 /** 上線分級看得到的（gates.js 的 GATES）：還沒有任何真實影片的證據，所以一項都沒有（SPEC_V2 5.3）。 */
@@ -135,7 +135,7 @@ export const CHECKS = [
   ['gateEst：絕對上限、30 % 上限、不顯示就沒有數字', async (copy) => {
     const G = await copy.load('gates.js');
     const g = (key, v, s, o) => G.gateEst(key, okCtx(key, o), est(v, s, { inputs: { v } }));
-    for (const [key, cap] of [['tdTime', 0.06], ['tdDist', 0.08], ['angShank', 8], ['angKnee', 8], ['asymTime', 5]]) {
+    for (const [key, cap] of [['tdTime', 0.06], ['toTime', 0.06], ['tdDist', 0.08], ['angShank', 8], ['angKnee', 8], ['asymTime', 5]]) {
       for (const v of [0, cap / 4]) { const e = g(key, v, cap); assert.ok(e.show && e.value === v && e.err === cap && !e.reason, `${key} ${v} ± ${cap}`); }
       const e = g(key, 1, cap * 1.01); assert.ok(!e.show && e.reason && e.value === null && e.err === null && !Object.keys(e.inputs).length);
     }
@@ -160,6 +160,9 @@ export const CHECKS = [
     noNumbers(r);
     // 打開一項：只有那一項有數字
     const one = await runFake(copy, o, { mode: 'flyzone' }, openGate(copy, 'splitSeg')); for (const [p, e] of ests(one)) assert.equal(e.show, /^\.splits\.\d+\.segment$/.test(p), p); noNumbers(one);
+    // 著地與離地的時刻各有自己的鍵：只打開著地（和觸地時間）時，離地還是沒有數字（第二輪審查第 3 項）
+    const td = await runFake(copy, o, { mode: 'flyzone' }, openGate(copy, 'tdTime', 'contact')); assert.ok(td.steps.every(s => s.td.show && s.m.contact.show && !s.to.show && s.to.value === null));
+    const to = await runFake(copy, o, { mode: 'flyzone' }, openGate(copy, 'toTime', 'contact')); assert.ok(to.steps.every(s => !s.td.show && s.to.show));
     assert.ok(r.steps.every(s => s.tOff === null) && r.com.v === null && r.com.xM === null && r.com.vErr === null);
     assert.ok(r.asym.contact.verdict === null && r.fly.accelerating === null && r.sanity[0].text === 'null');
   }],
@@ -254,6 +257,7 @@ export const MUTANTS = [
   one(GT, '隱藏的數字留在結果裡', ["if (g.level === 'hidden') return hiddenEst(g.reason);", "if (g.level === 'hidden') return est(e.value, e.err, { level: 'hidden', hiddenReason: g.reason });"]),
   one(S, '逐步的數字沒有遮蔽', ['[k, gate(k, e, here)]', '[k, e]']),
   one(S, '角度沒有遮蔽', ['gate(ANGLE_GATE[k], a[k], { point })', 'a[k]']),
+  one(S, '離地時刻用著地時刻的閘門', ["when('toTime', c.tOff", "when('tdTime', c.tOff"]),
   one(S, '離地時刻照樣留著', ['tOff: noOff ? null : c.tOff', 'tOff: c.tOff']),
   one(S, '手動新增的著地用佔位的離地時刻算觸地時間', ['noOff: !a?.offSet', 'noOff: false']),
   one(S, '手動定的時刻當成程式找到的', ['manual: { td: true, to: true }, noOff', 'noOff'], ['return s ? { manual: { td: !!s.dTouch, to: !!s.dOff } } : {};', 'return {};']),
