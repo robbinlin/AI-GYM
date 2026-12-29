@@ -221,7 +221,7 @@ export const CHECKS = [
   }],
   ['stride：起跑欄位', async (copy) => {
     const M = await copy.load('stride.js'), st = { tFirstMove: 1, tRearOff: 1.2, tFrontOff: 1.4, firstStepM: 1, lineToFirstM: 0.6, trunkAtClear: 40, frontToeX: 0 };
-    const r = M.startMetrics(st, { fps: 100, calib: CAL, bodyV: (t) => ({ value: 3 + 5 * (t - 1.4), sd: 0.1 }) }), on = h(0.005, 0.03), off = h(0.005, 0.004, 0.012);
+    const r = M.startMetrics(st, { fps: 100, calib: CAL, bodyV: (t) => ({ value: 3 + 5 * (t - 1.4), sd: 0.1 }) }), on = h(0.005, 0.043), off = h(0.005, 0.004, 0.012);
     assert.deepEqual(Object.keys(r).sort(), [...M.START_KEYS].sort());
     near(r.clearanceSec.value, 0.4); near(r.clearanceSec.err, h(on, off)); near(r.tFirstMove.err, on); near(r.tRearOff.value, 1.2); near(r.tFrontOff.err, off);
     near(r.vAtClear.value, 3); near(r.vAtClear.err, h(0.1, 5 * off), 1e-5); near(r.trunkAtClear.value, 50); near(r.trunkAtClear.err, 3);
@@ -290,6 +290,10 @@ export const CHECKS = [
     assert.deepEqual(ids(saneResult({}, { mode: 'flyzone', vCom: 9.4 })), []); assert.deepEqual(ids(saneResult({}, { mode: 'flyzone', vCom: 9.5 })), ['flyGap@null']);
     // 只有平均的幀率：平均也檢查；有單步時不重複
     const only = saneResult(Object.fromEntries([1, 2, 3, 4, 5].map(i => [i, { contact: null }])), { summary: { contact: 0.4 } }); assert.deepEqual(ids(only), ['contact@null']); assert.deepEqual(ids(saneResult({}, { summary: { contact: 0.4 } })), []);
+    // 步頻全部隱藏：看著地的間隔（0.22 秒正常；4 倍 → 0.88 秒 ＝ 1.1 步／秒），文字裡沒有數字
+    const none = Object.fromEntries([1, 2, 3, 4, 5].map(k => [k, { freq: null }])), slow4 = (k) => { const r = saneResult(none, { noCom: true }); r.summary.freq = est(null, null, { level: 'hidden' }); r.steps.forEach(s => { s.tTouch *= k; for (const m of ['stepSpeed']) s.m[m] = est(null, null, { level: 'hidden' }); }); return r; };
+    assert.deepEqual(ids(slow4(1)), []); assert.deepEqual(ids(slow4(4)), ['freq@null']); assert.ok(!/\d/.test(sanityCheck(slow4(4))[0].text));
+    { const r = saneResult({}, { noCom: true }); r.steps.forEach(s => { s.tTouch *= 4; s.m.stepSpeed = est(null, null, { level: 'hidden' }); }); assert.deepEqual(ids(r), [], '步頻有數字時不重複檢查'); }
     const t = sanityCheck(saneResult({ 2: { contact: 0.45 }, 3: { flight: -0.03 } })).map(x => x.text);
     assert.equal(t[0], '第 2 步的觸地時間是 0.450 秒，超出一般短跑會出現的範圍。多半是影片速度選錯，或兩步被併成一步，請檢查。'); assert.match(t[1], /第 3 步的騰空時間是 −0.030 秒/);
   }],
@@ -353,6 +357,8 @@ export const MUTANTS = [
   m1('sanity.js', '觸地時間的範圍寫成毫秒', ['contact: [0.07, 0.35]', 'contact: [70, 350]']),
   m1('sanity.js', '負的騰空每一步都放行', ["k === 'flight' && !(result.mode === 'start' && s.index <= 2) ?", 'false ?']),
   m1('sanity.js', '加速度沒有除以時間', ['dv / ((n2.tTouch - s.tTouch) / 2)', 'dv']),
+  m1('sanity.js', '著地間隔的倒數沒有取', ['out(1 / d, R.freq)', 'out(d, R.freq)']),
+  m1('sanity.js', '步頻隱藏時不看著地的間隔', ['if (d > 0 && out(1 / d, R.freq)) list', 'if (false) list']),
   m1('sanity.js', '身高比例寫反', ['out(v / heightM, R.lengthPerHeight)', 'out(heightM / v, R.lengthPerHeight)']),
   m1('sanity.js', '內部一致的界線放寬', ['meanSpeedGap: [0, 0.10]', 'meanSpeedGap: [0, 0.12]']),
   m1('sanity.js', '飛行區的界線放寬', ['flyGap: [0, 0.05]', 'flyGap: [0, 0.10]']),

@@ -8,7 +8,6 @@ import { UNCERT_DEFAULTS } from './uncert.js';
 
 export const ZONE_DEFAULTS = {     // 全部「暫定」
   crossFrames: 0.3,                // 一次通過的時刻誤差 ＝ 0.3 ÷ fps（6.2 的式子；兩格之間線性內插，所以比 0.5 格小）
-  firstMoveSd: 0.043,              // 秒；第一個動作的時刻：慢慢起動時偏晚 0.02–0.06 秒（TEST_REPORT 第 6 節；均勻分布的均方根 0.042）⊕ 其餘情況的 0.01
   accelMin: 0.3,                   // m/s；區尾 − 區頭超過這個值、而且超過兩者合併的 ± 才說「還在加速」（第 2 節）
 };
 const fin = Number.isFinite;
@@ -73,7 +72,7 @@ export function splits(cross, { tStart, fps, calib } = {}) {
       // 平面誤差讓「看起來通過」的位置往外或往內移：移動量 ＝ σ_plane × 標記離鏡頭正對處的距離，用離標記範圍中點的距離代替
       const plane = planeRel(calib), far = Math.abs(c.m - (cross[0].m + cross[cross.length - 1].m) / 2);
       const inputs = {
-        t: { value: c.t, sd: P.crossFrames / fps, label: `通過 ${c.m} m`, unit: '秒' }, t0: { value: tStart, sd: P.firstMoveSd, label: '第一個動作', unit: '秒' },
+        t: { value: c.t, sd: P.crossFrames / fps, label: `通過 ${c.m} m`, unit: '秒' }, t0: { value: tStart, sd: UNCERT_DEFAULTS.onsetSec, label: '第一個動作', unit: '秒' },
         x: { ...err(c.sdX), label: '標記與質心的位置誤差', unit: 'm' }, plane: { ...err(plane), label: '跑者不在標記平面上（相對誤差）' },
       };
       const r = propagate((o) => o.t - o.t0 + o.x / c.v + o.plane * far / c.v, inputs);

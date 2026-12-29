@@ -16,7 +16,7 @@ export const heightFor = (K, err = 0) => BODY_SUM / (K * (1 + err));
  * 回傳 synthSprint 的結果，markers 換成帶放法的；另有 image(X, Y, Z)（含滾轉的投影）、D（鏡頭到標記平面，依 calib.js 的定義）。
  */
 export function synthCalib(o = {}) {
-  const marks = o.marks ?? [0, 2.5, 5], dir = o.dir ?? 1, s = synthSprint({ ...o, markers: marks });
+  const marks = o.marks ?? [0, 2.5, 5], dir = o.dir ?? 1, s = synthSprint({ ...o, rollDeg: 0, markers: marks });     // 滾轉由這裡轉（標記要在轉之後才點）；synth.js 也有同名的參數，不關掉會轉兩次
   const r = (o.rollDeg ?? 0) * Math.PI / 180, cs = Math.cos(r), sn = Math.sin(r), cx = s.width / 2, cy = s.height / 2;
   const turn = ([x, y]) => [cx + (x - cx) * cs - (y - cy) * sn, cy + (x - cx) * sn + (y - cy) * cs];
   const image = (X, Y, Z) => turn(s.project(X, Y, Z));

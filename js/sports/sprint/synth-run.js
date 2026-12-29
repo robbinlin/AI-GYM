@@ -30,7 +30,8 @@ const TRUTH = [
 export function synthRun(o = {}) {
   const dir = o.dir ?? 1;
   const base = { width: 1280, height: 720, camDist: 8, camX: 2.2 * dir, camY: 1.0, yawDeg: 0, runnerZ: 0, fps: 240, ...o };
-  const d = synthSprint({ ...base, noiseFrac: 0, swapFrac: 0, dropFrac: 0 });
+  // 這幾個形狀由這裡自己做；synth.js 有同名（意思或單位不同）的參數，不關掉會做兩次，反投影也會用到錯的時刻
+  const d = synthSprint({ ...base, noiseFrac: 0, swapFrac: 0, dropFrac: 0, kpCorr: 0, occlude: 0, jitterT: 0, blurLag: 0, zDrift: 0 });
   const { width: W, height: Hh } = d, f = (W / 2) / Math.tan(32.5 * D2R), psi = base.yawDeg * D2R;
   const zAt = (i) => Z[i] + base.runnerZ;
   const unproject = (px, py, z) => {

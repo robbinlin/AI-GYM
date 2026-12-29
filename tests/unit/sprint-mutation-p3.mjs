@@ -113,7 +113,7 @@ export const MUTANTS = [
   m(Z, '兩端的時刻誤差只算一個', ['t1: { value: a.t, sd: ZONE_DEFAULTS.crossFrames / fps', 't1: { value: a.t, sd: 0']),
   m(Z, '平面誤差沒有給時當成 0', ['calib.parts.plane : NaN', 'calib.parts.plane : 0']),
   m(Z, '點選誤差沒有算', ['err(UNCERT_DEFAULTS.clickPx * mPerPx)', 'err(0)']),
-  m(Z, '從起點算的時間沒有算起點的誤差', ['sd: P.firstMoveSd', 'sd: 0']),
+  m(Z, '從起點算的時間沒有算起點的誤差', ['sd: UNCERT_DEFAULTS.onsetSec', 'sd: 0']),
   m(Z, '從起點算的時間沒有平面項', ['+ o.plane * far / c.v', '']),
   m(Z, '飛行區速度少了皮尺', ["L: { value: z.L, sd: lengthSd", "L: { value: z.L, sd: 0"]),
   m(Z, '跑道預設的距離誤差用皮尺的', ["calib?.kind === 'preset' ? UNCERT_DEFAULTS.presetM", "calib?.kind === 'preset' ? UNCERT_DEFAULTS.tapeM"]),

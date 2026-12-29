@@ -125,3 +125,15 @@ test('不改傳進來的標記與影格；放法缺了遠端就當成 (a)', () =
   const c = buildCalib({ ...d.args, markers: d.markers.map(({ xFar, yFar, ...p }) => p) });
   assert.equal(c.v1Ground, null);
 });
+test('sprint 校正：沒有被拒絕的標記校正一定有數字的 parts.plane（分段與飛行區的 ± 靠它；沒有就不顯示）；身高換算沒有標記平面，是 null', () => {
+  const D8 = { value: 8, sd: 0.8 }; let n = 0;
+  for (const place of ['a', 'b', 'c', ['a', 'b', 'a']]) for (const marks of [[0, 5], [0, 2.5, 5]]) for (const D of [null, D8]) for (const preset of [null, 'any']) for (const dir of [1, -1]) {
+    if (Array.isArray(place) && marks.length !== 3) continue;
+    const [, r] = run({ place, marks, dir }, { D, preset }), tag = JSON.stringify([place, marks, D, preset, dir]);
+    if (!r.quality.lengthOk) continue;
+    n++;
+    assert.ok(Number.isFinite(r.calib.parts.plane) && r.calib.parts.plane > 0, tag); assert.ok(r.splits.filter(s => s.segment.show).length >= 1, tag);
+  }
+  assert.ok(n >= 45, `只檢查到 ${n} 組`);
+  const [, h] = run({}, { markers: null, heightM: heightFor(0.77) }); assert.ok(h.quality.lengthOk && h.calib.parts.plane === null && h.splits.length === 0);
+});

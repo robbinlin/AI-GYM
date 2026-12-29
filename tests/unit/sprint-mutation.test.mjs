@@ -12,7 +12,6 @@ const LISTS = { P0: p0, P1: p1, P2: p2, P3: p3 };
 const MIN_TOTAL = 45;
 
 for (const [who, { MUTANTS, CHECKS }] of Object.entries(LISTS)) {
-  if (!MUTANTS.length && !CHECKS.length) continue;         // 還沒交的包：空清單
   test(`sprint 改壞 ${who}：沒有改壞時 ${CHECKS.length} 項檢查全部通過`, async () => {
     const c = sprintCopy();
     try { assert.deepEqual(await runChecks(CHECKS, c), []); } finally { c.dispose(); }
@@ -26,8 +25,8 @@ for (const [who, { MUTANTS, CHECKS }] of Object.entries(LISTS)) {
     assert.deepEqual(alive, [], '改壞之後沒有任何檢查失敗');
   });
 }
-const waiting = Object.entries(LISTS).filter(([, l]) => !l.MUTANTS.length).map(([k]) => k);
-test(`sprint 改壞：四個包都有清單，合計至少 ${MIN_TOTAL} 處`, { todo: waiting.length ? `等 ${waiting.join('、')} 的清單` : false }, () => {
-  assert.deepEqual(waiting, []);
-  assert.ok(Object.values(LISTS).reduce((s, l) => s + l.MUTANTS.length, 0) >= MIN_TOTAL);
+test(`sprint 改壞：四個包都有清單與檢查；P1–P3 合計至少 ${MIN_TOTAL} 處（11.3）`, (t) => {
+  const n = Object.fromEntries(Object.entries(LISTS).map(([k, l]) => { assert.ok(l.MUTANTS.length && l.CHECKS.length, k); return [k, l.MUTANTS.length]; }));
+  t.diagnostic(Object.entries(n).map(([k, v]) => `${k} ${v}`).join('、'));
+  assert.ok(n.P1 + n.P2 + n.P3 >= MIN_TOTAL);
 });

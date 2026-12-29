@@ -21,9 +21,11 @@ test('sprint T-SAN：每一種訊息都照固定的句型、沒有評價字眼�
 test('sprint T-SAN：正常的合成短跑不會被標出來；影片速度選錯（慢動作當成一般速度）會', () => {
   const go = (o, a = {}, k = 1) => { const d = synthSprint(o); return analyzeSprintV2(d.frames.map(f => ({ ...f, t: f.t * k })), { mode: o.mode === 'start' ? 'start' : 'pass', markers: d.markers, width: d.width, tier: 'full', ...a }); };
   for (const o of [{ mode: 'start', fps: 240 }, { mode: 'fly', fps: 240, steps: 5 }, { mode: 'fly', fps: 60, steps: 5 }]) assert.deepEqual(go(o).sanity, [], JSON.stringify(o));
-  const slow = go({ mode: 'fly', fps: 240, steps: 5 }, {}, 4); assert.ok(slow.sanity.some(x => x.metric === 'contact' && /影片速度/.test(x.text))); assert.ok(slow.sanity.some(x => x.metric === 'freq')); const half = go({ mode: 'fly', fps: 240, steps: 5 }, {}, 2), hit = half.sanity.filter(x => x.metric === 'contact' && x.step); assert.ok(hit.length && hit.every(x => half.steps[x.step - 1].flags.includes('sanity_contact')));
+  const slow = go({ mode: 'fly', fps: 240, steps: 5 }, {}, 4);     // 差 4 倍：每一步都被當成可疑的步，沒有任何數字，只剩著地的間隔
+  assert.deepEqual(slow.sanity.map(x => [x.metric, x.step]), [['freq', null]]); assert.match(slow.sanity[0].text, /影片速度/); assert.ok(!/\d/.test(slow.sanity[0].text));
+  const half = go({ mode: 'fly', fps: 240, steps: 5 }, {}, 2), hit = half.sanity.filter(x => x.metric === 'contact' && x.step); assert.ok(hit.length && hit.every(x => half.steps[x.step - 1].flags.includes('sanity_contact')));
 });
 test('sprint T-SAN：上線分級——隱藏的觸地時間不檢查、不出現在文字裡', () => {
   const d = synthSprint({ mode: 'fly', fps: 240, steps: 5 }), r = analyzeSprintV2(d.frames.map(f => ({ ...f, t: f.t * 4 })), { mode: 'pass', markers: d.markers, width: d.width });
-  assert.ok(r.sanity.length > 0 && r.sanity.every(x => !['contact', 'flight', 'tdDist'].includes(x.metric)));
+  assert.ok(r.sanity.length > 0 && r.sanity.every(x => !['contact', 'flight', 'tdDist'].includes(x.metric) && !/\d/.test(x.text)));
 });

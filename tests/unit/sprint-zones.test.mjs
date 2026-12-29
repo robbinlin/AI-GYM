@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { comSeries, comSpeed } from '../../js/sports/sprint/com.js';
 import { crossings, splits, flyZone, ZONE_DEFAULTS } from '../../js/sports/sprint/zones.js';
+import { UNCERT_DEFAULTS } from '../../js/sports/sprint/uncert.js';
 import { gateEst } from '../../js/sports/sprint/gates.js';
 import { analyzeSprint } from '../../js/sports/sprint/session.js';
 import { synthRun, flyRun, startRun30, knownCalib, markerCalib } from '../../js/sports/sprint/synth-run.js';
@@ -47,7 +48,7 @@ test('分段的 ± 手算；第一個標記沒有前一段；沒有第一個動�
   assert.equal(s[0].segment.value, null); assert.ok(!s[0].segment.show && s[0].segment.reason);
   near(s[1].segment.value, 10 / 9, 1e-9); near(s[1].segment.err, flyZone(c, L.com, { fps: 240, calib: L.calib }).time.err, 1e-12);
   near(s[1].fromStart.value, 12 / 9 - 0.1, 1e-9);
-  near(s[1].fromStart.err, Math.sqrt(ZONE_DEFAULTS.firstMoveSd ** 2 + (0.3 / 240) ** 2 + (0.03 ** 2 + 0.02 ** 2) / 81 + (0.0125 * 5 / 9) ** 2), 1e-6);
+  near(s[1].fromStart.err, Math.sqrt(UNCERT_DEFAULTS.onsetSec ** 2 + (0.3 / 240) ** 2 + (0.03 ** 2 + 0.02 ** 2) / 81 + (0.0125 * 5 / 9) ** 2), 1e-6);
   for (const tStart of [null, undefined, NaN]) { const q = splits(c, { tStart, fps: 240, calib: L.calib }); assert.ok(q.every(x => x.fromStart.value === null && !x.fromStart.show && x.fromStart.reason)); }
   const early = splits(c, { tStart: 0.5, fps: 240, calib: L.calib }); assert.equal(early[0].fromStart.value, null, '第一個動作之前就過了標記');
   assert.deepEqual(splits([], {}), []);
@@ -131,7 +132,7 @@ test('閘門：飛行區與分段在幀率、比例尺、模式的邊界兩側�
 
 test('接進 session-v2：校正換成已知比例尺時，飛行區、分段、速度曲線都有數字而且接近真值', async () => {
   const c = sprintCopy({ 'calib.js': `import { buildGround } from './ground.js';\nexport const fitGroundLine = () => null;\nexport function buildCalib(o) { const G = buildGround(o.markers, o.width);
-    return { kind: 'markers', ok: true, toM: (x) => G.toMeters(x), toMeters: G.toMeters, groundY: G.groundY, span: G.span, scaleRel: () => 0.02, parts: { marker: 0.005, plane: 0.0125, persp: 0, height: null }, yawDeg: 0, D: null, warnings: [], noLength: null, v1Ground: null }; }` });
+    return { kind: 'markers', ok: true, toM: (x) => G.toMeters(x), toMeters: G.toMeters, groundY: G.groundY, span: G.span, scaleRel: () => 0.02, parts: { marker: 0.005, plane: 0.0125, persp: 0, height: null }, yawDeg: 0, D: null, warnings: [], noLength: null, marks: o.markers, width: o.width, v1Ground: null }; }` });
   try {
     const { analyzeSprintV2 } = await c.load('session-v2.js');
     const d = flyRun({ fps: 120 }), r = analyzeSprintV2(d.frames, { mode: 'flyzone', markers: d.markers, width: d.width, tier: 'full' });

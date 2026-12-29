@@ -5,6 +5,8 @@
 //   SANITY_RANGES：{ 指標: [下限, 上限] }，單位和 est 相同（秒、步／秒、公尺、m/s、m/s²、倍）。
 // 範圍是我們訂的（暫定），故意寬到不會擋掉正常的短跑；確認時參考 Mero et al. 1992、Weyand et al. 2000、Nagahara et al. 2014a、2014b、Slawinski et al. 2017。
 // 速度上限 12.5 m/s 高於已知的人類短跑峰值（數字的出處待核對，見規格 15.2）。
+import { median } from '../../core/signal.js';
+import { MIN_MEAN } from './gates.js';
 export const SANITY_RANGES = {
   contact: [0.07, 0.35], flight: [-0.05, 0.20], freq: [2.0, 6.5], length: [0.4, 2.9], lengthPerHeight: [0.3, 1.6],
   stepSpeed: [0, 12.5], accel: [-12, 12], tdDist: [-0.5, 0.8], meanSpeedGap: [0, 0.10], flyGap: [0, 0.05],
@@ -60,6 +62,12 @@ export function sanityCheck(result, { heightM } = {}) {
   });
   // 這個幀率只給平均的項目
   for (const k of ['contact', 'flight', 'freq', 'length', 'stepSpeed']) { const v = val(result?.summary?.[k]); if (!seen.has(k) && fin(v) && out(v, k === 'flight' && result.mode !== 'start' ? [0, R.flight[1]] : R[k])) flag(k, v, null, '平均'); }
+
+  // 步頻一個數字都沒有時（影片速度差 4 倍，每一步都被當成可疑的步；或這個分級不給步頻），改看著地時刻的間隔：抓得到最常見的設定錯誤，文字裡不寫隱藏的數字
+  if (!seen.has('freq') && !fin(val(result?.summary?.freq)) && steps.length > MIN_MEAN) {
+    const d = median(steps.slice(1).map((s, i) => s.tTouch - steps[i].tTouch));
+    if (d > 0 && out(1 / d, R.freq)) list.push({ id: 'sanity_freq', metric: 'freq', step: null, text: `著地的間隔超出一般短跑會出現的範圍。多半是${WHY.freq}，請檢查。` });
+  }
 
   const com = result?.com, gap = (a, b) => Math.abs(a - b) / b;
   const say = (metric, text) => list.push({ id: `sanity_${metric}`, metric, step: null, text: `${text}。多半是${WHY[metric]}，請檢查。` });

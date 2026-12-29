@@ -1,5 +1,5 @@
 // 短跑 v2 的資料契約（docs/sprint/SPEC_V2.md 第 10 節、12 節 P0）。全部是合成資料。
-// 「樁檔」的檢查只在該檔檔頭還有【樁檔】時跑；各包換成真的之後把那三個字拿掉，其他檢查（形狀、不外流、不顯示就沒有數字）永遠要通過。
+// 各包都已經換成真的模組：形狀、不外流、不顯示就沒有數字永遠要通過，也不可以再出現【樁檔】。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import { synthSprint, demoSprint, STATURE_M } from '../../js/sports/sprint/synth
 import { analyzeSprint } from '../../js/sports/sprint/session.js';
 import { analyzeSprintV2 } from '../../js/sports/sprint/session-v2.js';
 import { GATES } from '../../js/sports/sprint/gates.js';
+import { sprintCsvV2 } from '../../js/sports/sprint/export.js';
 import { SPRINT } from './sprint-mutation-util.mjs';
 import { ests, walk } from './sprint-mutation-p0.mjs';
 
@@ -70,21 +71,39 @@ function checkShape(r, mode) {
 test('sprint v2 契約：三種模式 × 四種幀率 × 兩種分級都是第 10 節的形狀；內部資料不外流；不顯示就沒有數字', () => {
   for (const mode of ['start', 'flyzone', 'pass']) for (const fps of [240, 120, 60, 30]) for (const tier of ['full', undefined]) {
     const r = run(mode, { fps }, { tier }), tag = `${mode} ${fps} ${tier}`;
-    if (!r.ok) { assert.ok(!isStub('modes.js'), `${tag} 被拒絕：${r.refused.text}`); continue; }     // P2 的模式需求可能拒絕這組標記
+    if (!r.ok) { assert.ok(mode === 'flyzone' && r.refused.id.startsWith('fly_'), `${tag} 被拒絕：${r.refused.text}`); continue; }     // 只有飛行區的模式需求可以拒絕這組標記
     checkShape(r, mode);
     walk(r, (k, v, p) => { assert.ok(!['internal', 'det', 'tracks', 'per', 'hraw', 'v1Ground', 'footSd', 'sdM'].includes(k), `${tag}：內部資料 ${p}`); if (!tier && k === 'tOff') assert.equal(v, null, `${tag}：${p}`); });
     for (const [p, e] of ests(r)) if (!e.show) assert.ok(e.value === null && e.err === null && !Object.keys(e.inputs).length, `${tag}：${p} 不顯示但留著數字`);
   }
 });
-test('sprint v2 契約：樁檔狀態下，還沒換成真的的指標全部是 hidden', () => {
-  const owner = [[/^\.(steps\.\d+\.m|summary|start)\./, 'stride.js'], [/\.angles\./, 'angles.js'], [/^\.asym\./, 'asym.js'], [/^\.(splits|fly)\./, 'zones.js']];
-  for (const mode of ['start', 'flyzone', 'pass']) for (const tier of ['full', undefined]) {
-    const r = run(mode, {}, { tier }); if (!r.ok) continue;
-    let n = 0;
-    for (const [p, e] of ests(r)) { const f = owner.find(([re]) => re.test(p))?.[1]; assert.ok(f, p); n++; if (isStub(f)) assert.equal(e.level, 'hidden', p); }
-    assert.ok(n > 100);
-    if (isStub('com.js')) assert.ok(r.com.v === null && r.com.source === 'hip');
+test('sprint v2 契約：沒有任何模組還是樁檔（e2e 的替身因此不會啟用）', () => {
+  assert.deepEqual(fs.readdirSync(SPRINT).filter(f => f.endsWith('.js') && isStub(f)), []);
+});
+test('sprint v2 契約：由右往左跑（標記沿跑的方向遞增或遞減）→ v2 的速度、著地距離、前傾都是往跑的方向為正，和由左往右相同；v1 反號的欄位不外流到輸出', () => {
+  const near = (a, b, tol, what) => assert.ok(a != null && b != null && Math.abs(a - b) <= tol, `${what}：${a} 對 ${b}`);
+  const go = (mode, dir, rev, tier = 'full') => {
+    const d = synthSprint({ mode: mode === 'pass' ? 'fly' : 'start', steps: 6, dir }), markers = rev ? d.markers.map(m => ({ ...m, m: 10 - m.m })) : d.markers;
+    const r = analyzeSprintV2(d.frames, { mode, markers, width: d.width, tier }); assert.ok(r.ok, `${mode} ${dir} ${rev}`); return r;
+  };
+  for (const mode of ['start', 'pass']) {
+    const L = go(mode, 1, false);
+    for (const [dir, rev] of [[-1, false], [-1, true], [1, true]]) {
+      const r = go(mode, dir, rev), tag = `${mode} ${dir} ${rev}`, top = (x) => Math.max(...x.com.v.filter(Number.isFinite));
+      assert.ok(Math.min(...r.com.v.filter(Number.isFinite)) > -0.3, tag); near(top(r), top(L), 0.3, `${tag} 質心速度`);
+      near(r.summary.meanSpeed.value, L.summary.meanSpeed.value, 0.1, `${tag} 平均速度`); near(r.summary.length.value, L.summary.length.value, 0.03, `${tag} 步長`);
+      for (const k of mode === 'start' ? ['trunk', 'shank'] : ['trunk']) near(r.steps[1].angles.td[k].value, L.steps[1].angles.td[k].value, 3, `${tag} ${k}`);
+      if (mode === 'start') {
+        near(r.start.vAtClear.value, L.start.vAtClear.value, 0.15, `${tag} 離地時的速度`); near(r.start.trunkAtClear.value, L.start.trunkAtClear.value, 3, `${tag} 離地時的前傾`);
+        near(r.steps[0].m.tdDist.value, L.steps[0].m.tdDist.value, 0.03, `${tag} 著地距離`);
+      }
+      // v1 的 hip.v、start.vAtClear、touchAheadOfHipM 方向可能是反的（v1 不改）：CSV 的速度欄只能是 v2 的值
+      const csv = sprintCsvV2(r).replace(/^\uFEFF/, '').trim().split('\r\n').filter(l => l[0] !== '#').map(l => l.split(',')), at = csv[0].indexOf('速度_公尺每秒');
+      const v = csv.slice(1).map(l => l[at]).filter(Boolean).map(Number); assert.ok(v.length > 2 && v.every(x => x > 0), `${tag} CSV ${v}`);
+    }
   }
+  const src = ['app/sprint-main.js', 'app/sprint-result.js', 'app/sprint-card.js', 'app/sprint-compare.js', 'app/sprint-freeze.js', 'app/sprint-history.js', 'sports/sprint/export.js'].map(f => fs.readFileSync(path.join(SPRINT, '../..', f), 'utf8')).join('\n');
+  assert.ok(!/base\??\.hip\b|base\??\.start|touchAheadOfHipM|base\??\.steps\??\.?\[[^\]]+\]\??\.(?!notes|conf)/.test(src), '介面與輸出不讀 v1 的這幾個欄位');
 });
 test('sprint v2 契約：放法 (a) 時 base 和 v1 的 analyzeSprint 相同（pass、flyzone 以 fly 呼叫）', () => {
   for (const [mode, m1, o] of [['start', 'start', {}], ['pass', 'fly', {}], ['flyzone', 'fly', {}], ['pass', 'fly', { yawDeg: 8 }]]) for (const tier of ['full', undefined]) {
