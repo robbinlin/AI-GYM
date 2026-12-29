@@ -1,27 +1,113 @@
-/* 短跑起跑的樣式。第一次切到這個運動時才載入。
+/* 短跑的樣式。第一次切到這個運動時才載入。
    每條規則都要以 [id^="view-sprint-"]、#sport-home[data-sport="sprint"]、#sprint- 或 .sprint- 開頭當範圍；顏色只用 css/app.css 的設計變數。
    檢查：node tools/check_sport_css.mjs */
-.sprint-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
-.sprint-head h1 { margin: 0; font-size: 22px; }
+.sprint-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.sprint-title-row h1 { margin: 0; font-size: 22px; }
+.sprint-sub { margin: 4px 0 6px; color: var(--muted); font-size: 13px; }
+.sprint-sub b { color: var(--text); font-size: 15px; }
+.sprint-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .sprint-badge { font-size: 12px; color: var(--cyan); border: 1px solid var(--cyan); border-radius: 99px; padding: 1px 9px; }
 .sprint-notices { display: grid; gap: 8px; }
+#sprint-player .pplayer-rate { white-space: nowrap; }
 .sprint-notices:empty { display: none; }
 .sprint-bands { position: relative; height: 30px; margin: 8px 6px 0; border-bottom: 1px solid var(--line); background: var(--panel-2); border-radius: 6px; }
 .sprint-band { position: absolute; top: 4px; height: 22px; min-width: 6px; appearance: none; border: 0; padding: 0; border-radius: 4px; background: var(--good); opacity: 0.7; cursor: pointer; }
 .sprint-band.on { opacity: 1; outline: 2px solid var(--cyan); }
 .sprint-cursor { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); opacity: 0.7; pointer-events: none; }
-.sprint-scroll { max-width: 100%; }
-.sprint-table td, .sprint-table th { white-space: nowrap; }
-.sprint-table .sprint-notes { white-space: normal; min-width: 160px; font-size: 12px; color: var(--muted); }
-.sprint-c-medium td { background: var(--panel-2); }
-.sprint-c-low td { background: var(--line); }
+/* 摘要磚：2 × 2，最後一格「分析到幾步」佔滿一列 */
+#sprint-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sprint-tile .v .est-pm { font-size: 15px; }
+.sprint-tile .v .est-unit { font: 400 12px var(--font-mono); }
+.sprint-tile .v .est-detail { font: 400 12px/1.6 var(--font-body); }
+.sprint-tile-wide { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.sprint-tile-wide .v { font-size: 18px; margin: 0; }
+/* 逐步表：< 1280 px 每一步一張卡（同一份表格），≥ 1280 px 是可以橫向捲動的表格 */
+.sprint-table td, .sprint-table th { vertical-align: top; }
+.sprint-table th small { display: block; color: var(--muted); font-weight: 400; }
+.sprint-table tbody tr, .sprint-table tfoot tr { cursor: default; }
+.sprint-table .est-detail, .sprint-split-table .est-detail { white-space: normal; text-align: left; }
+.sprint-table .est-detail { max-width: 220px; }
+.sprint-steps-bar { margin-bottom: 10px; }
+.sprint-split-table .est, .sprint-table .est { display: flex; }
+.sprint-table .est-detail:not([open]), .sprint-rows .est-detail:not([open]), .sprint-split-table .est-detail:not([open]) { flex-basis: auto; margin: 0; }
+.sprint-table .est-detail:not([open]) summary, .sprint-rows .est-detail:not([open]) summary, .sprint-split-table .est-detail:not([open]) summary { padding: 0 4px; }
+.sprint-table .est-detail p, .sprint-split-table .est-detail p { font-family: var(--font-body); }
+.sprint-table .sprint-notes { font-size: 12px; color: var(--muted); font-family: var(--font-body); text-align: left; }
+.sprint-c-medium td, .sprint-c-medium th { background: var(--panel-2); }
+.sprint-c-low td, .sprint-c-low th { background: var(--line); }
+.sprint-none { color: var(--muted); font: 400 12px var(--font-body); }
+.sprint-ang summary { cursor: pointer; color: var(--cyan); font: 400 12px var(--font-body); min-height: 32px; display: flex; align-items: center; }
+.sprint-ang-row { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: baseline; gap: 2px 8px; text-align: left; }
+.sprint-ang-row > span:first-child { font: 400 12px var(--font-body); color: var(--muted); }
+.sprint-ang-row .sprint-dash { min-height: 24px; justify-self: start; }
+.sprint-ang-row .sprint-why { grid-column: 1 / -1; }
+.sprint-why { white-space: normal; text-align: left; font-family: var(--font-body); color: var(--warn); }
+.sprint-split-table th[scope="row"] { white-space: nowrap; }
+.sprint-chart .sprint-pt { cursor: help; }
+@media (max-width: 1279px) {
+  .sprint-scroll { overflow: visible; margin: 0; }
+  .sprint-table, .sprint-table tbody, .sprint-table tfoot { display: grid; gap: 10px; }
+  .sprint-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .sprint-table tr { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px 12px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .sprint-table th[scope="row"] { grid-column: 1 / -1; position: static; background: transparent; text-align: left; border: 0; padding: 0; font: 600 15px var(--font-display); color: var(--text); display: flex; gap: 10px; align-items: baseline; }
+  .sprint-table td { grid-column: span 3; display: block; min-width: 0; text-align: left; white-space: normal; border: 0; padding: 0; background: transparent; }
+  .sprint-table td::before { content: attr(data-label); display: block; font: 400 12px var(--font-body); color: var(--muted); }
+  .sprint-table .sprint-ang { grid-column: span 2; }
+  .sprint-table .sprint-notes, .sprint-table .sprint-ang:has(details[open]) { grid-column: 1 / -1; }
+  .sprint-table .sprint-empty, .sprint-table .sprint-ang:has(details)::before { display: none; }
+  .sprint-table .est-detail { max-width: none; }
+  .sprint-c-medium { background: var(--panel-2); }
+  .sprint-c-low { background: var(--line); }
+}
+@media (min-width: 1280px) {
+  .sprint-table .sprint-notes { white-space: normal; min-width: 180px; }
+  .sprint-table td { text-align: left; min-width: 118px; }
+  .sprint-table th { text-align: left; }
+  .sprint-table .sprint-ang { min-width: 270px; }
+  .sprint-ang-row .est-detail summary { min-height: 0; }
+  .sprint-table .sprint-why { max-width: 200px; }
+}
 .sprint-dash { appearance: none; background: transparent; border: 0; color: var(--muted); min-width: 36px; min-height: 36px; cursor: help; font: inherit; text-decoration: underline dotted; }
 .sprint-edit-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .sprint-edit-row .btn { min-height: 44px; }
 .sprint-chart-title { font-size: 14px; margin: 12px 0 4px; color: var(--muted); }
 .sprint-list { margin: 0; padding-left: 1.3em; display: grid; gap: 4px; }
-.sprint-start-list, .sprint-split-list { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
-.sprint-dists { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-top: 12px; }
+.sprint-rows { list-style: none; margin: 0; padding: 0; display: grid; }
+.sprint-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 14px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.sprint-row-k { color: var(--muted); }
+.sprint-row-v { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.sprint-split-table td, .sprint-split-table th { white-space: normal; text-align: left; }
+/* 首頁設定 */
+#sport-home[data-sport="sprint"] { display: grid; gap: 14px; margin-top: 14px; }
+#sport-home[data-sport="sprint"] .sprint-list { margin-top: 10px; }
+.sprint-dists { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); margin-top: 12px; }
+.sprint-marker { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 12px; margin: 0; min-width: 0; display: grid; gap: 8px; }
+.sprint-marker legend { font-size: 13px; padding: 0 6px; }
+.sprint-wide-note { grid-column: 1 / -1; margin: 0; }
+.sprint-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; }
+.sprint-check input { width: 20px; height: 20px; flex: none; }
+.sprint-more { margin-top: 12px; }
+.sprint-more > summary, .sprint-fv > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 8px; }
+.sprint-more > summary::before, .sprint-fv > summary::before { content: "▸"; color: var(--cyan); }
+.sprint-more[open] > summary::before, .sprint-fv[open] > summary::before { content: "▾"; }
+/* 力—速度、3D 人形、總結卡 */
+.sprint-fv-rows { display: grid; gap: 10px; margin: 12px 0; }
+.sprint-fv-row { display: grid; grid-template-columns: 1.6fr 1.2fr 0.9fr; gap: 8px; align-items: end; }
+.sprint-figure-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 10px; }
+.sprint-figure-bar .field { flex: 1 1 160px; }
+.sprint-card-canvas { display: block; width: 100%; max-width: 420px; height: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 12px; }
+/* 對照的數字表：欄位可以換行，不要橫向捲 */
+#view-sprint-compare td, #view-sprint-compare th { white-space: normal; padding: 8px 6px; }
+#view-sprint-compare td:nth-child(2), #view-sprint-compare td:nth-child(3) { font-size: 12px; word-break: keep-all; }
+#view-sprint-compare .transport { flex-wrap: wrap; }
+#sprint-timeline { display: grid; gap: 14px; }
+#view-sprint-compare .cmpv-table { table-layout: fixed; }
+#view-sprint-compare th:first-child { width: 22%; }
+#view-sprint-compare th:last-child { width: 28%; text-align: left; }
+#view-sprint-compare td:last-child { font-family: var(--font-body); text-align: left; }
+.sprint-hist-filter { margin: 12px 0 0; max-width: 320px; }
+.sprint-hist-text { flex: 1 1 200px; min-width: 0; }
+.sprint-latest { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .sprint-settings h2, .sprint-hist + h2 { margin: 0; font-size: 17px; }
 .sprint-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .sprint-hist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 14px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }

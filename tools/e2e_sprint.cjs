@@ -1,4 +1,6 @@
-// 端對端：短跑起跑（docs/sprint/SPEC.md 8.2）。
+// 端對端：短跑，v1 的 47 項（docs/sprint/SPEC.md 8.2）。v2 的項目在 e2e_sprint_v2.cjs。
+// v2 之後的改動（docs/sprint/SPEC_V2.md 實作紀錄 P4）：模式與運動的名稱；CSV 先去掉 # 開頭的註解列；表格的數字讀 .est-v（每格現在是「數值 ± 誤差」）。判斷式不變。
+// P1–P3 的模組還是【樁檔】時，用 e2e_sprint_v2_data.mjs 的替身。
 // 用法：URL=http://localhost:<port>/index.html node tools/e2e_sprint.cjs [輸出資料夾]
 //   VIEWPORTS="400x860,1280x900"（預設兩種都跑）
 //   CLIP=<影片路徑>（選填）：另外用選檔流程跑一支真實影片（標記一律跳過），只印數字（影片與結果不進版本庫）；CLIP_SLOW、CLIP_MODEL
@@ -19,16 +21,18 @@ const IGNORE = /XNNPACK|GL version|gl_context|OpenGL error checking/;
 
 // manifest 是 planned（照規格 9.3 暫不開放）：測試時用 page.route 把它改成 beta，走完整的流程（不改任何程式檔）
 async function asBeta(ctx) {
+  const used = await (await import('./e2e_sprint_v2_data.mjs')).routeStubs(ctx);
   await ctx.route('**/js/sports/sprint/manifest.js', async (route) => {
     const res = await route.fetch();
     route.fulfill({ response: res, body: (await res.text()).replace("status: 'planned'", "status: 'beta'") });
   });
+  return used;
 }
 
 async function run(W, H) {
   const browser = await chromium.launch({ args: ARGS });
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, hasTouch: W < 1000, acceptDownloads: true });
-  await asBeta(ctx);
+  const standIns = await asBeta(ctx);
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
@@ -46,7 +50,7 @@ async function run(W, H) {
     limits: document.querySelectorAll('#sprint-limits li').length, modes: [...document.querySelectorAll('#sprint-settings select[name="mode"] option')].map(o => o.value),
     dists: document.querySelectorAll('#sprint-dists input').length, guide: !!document.querySelector('#sprint-guide'), hist: !!document.querySelector('#sprint-history'), note: !!document.querySelector('#sprint-beta'),
   }));
-  check(`${tag} 首頁：短跑起跑（測試中）、六個限制、模式只有「途中的幾步」、標記距離、指引、紀錄`, home.sport === 'sprint' && home.beta && home.limits === 6 && home.modes.join() === 'fly' && home.dists === 2 && home.guide && home.hist && home.note, JSON.stringify(home));
+  check(`${tag} 首頁：短跑（測試中）、六個限制、模式只有「途中跑」、標記距離、指引、紀錄`, home.sport === 'sprint' && home.beta && home.limits === 6 && home.modes.join() === 'fly' && home.dists === 2 && home.guide && home.hist && home.note, JSON.stringify(home));
   await page.selectOption('#sprint-settings select[name="nMarkers"]', '3');
   check(`${tag} 標記數改成 3 → 3 個距離欄位`, (await R(() => document.querySelectorAll('#sprint-dists input').length)) === 3);
   check(`${tag} 首頁沒有水平捲動`, (await overflow()) <= 0);
@@ -95,7 +99,7 @@ async function run(W, H) {
   await page.click('#sprint-csv');
   const dl = await dlP;
   let csv = null;
-  if (dl) { const p = path.join(OUT, `sprint_${W}.csv`); await dl.saveAs(p); csv = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r\n/); }
+  if (dl) { const p = path.join(OUT, `sprint_${W}.csv`); await dl.saveAs(p); csv = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r\n/).filter(l => !l.startsWith('#')); }
   const nSteps = await R(() => window.__motionlab.state.sprint.res.steps.length);
   check(`${tag} CSV：表頭＋每步一列＋分段 3 列（途中模式沒有起跑事件）`, csv && csv.length === 1 + nSteps + 3 && csv[0].startsWith('列,種類'), csv ? `${csv.length} 列` : '沒有下載');
   { const head = csv ? csv[0].split(',') : []; const rows = csv ? csv.slice(1).map(l => l.split(',')).filter(c => c[1] === '步') : [];
@@ -115,7 +119,8 @@ async function run(W, H) {
     const s = window.__motionlab.state.sprint.loadFrames(d.frames, { markers: mk, tier: meta.tier, mode: meta.mode ?? 'start', width: d.width, height: d.height, heightM: m.STATURE_M });
     await new Promise(r => setTimeout(r, 150));
     const v = document.querySelector('#view-sprint-result');
-    return { ...s, startCard: !v.querySelector('#sprint-start').hidden, contactCells: [...v.querySelectorAll('#sprint-steps tbody tr')].map(tr => tr.children[2].textContent), lenCells: [...v.querySelectorAll('#sprint-steps tbody tr')].map(tr => tr.children[4].textContent), problems: [...v.querySelectorAll('[data-problem]')].map(p => p.dataset.problem), why: (() => { const b = v.querySelector('#sprint-steps .sprint-dash'); return b ? b.dataset.why : null; })() };
+    const num = (td) => (td.querySelector('.est-v') || td).textContent;
+    return { ...s, startCard: !v.querySelector('#sprint-start').hidden, contactCells: [...v.querySelectorAll('#sprint-steps tbody tr')].map(tr => num(tr.children[2])), lenCells: [...v.querySelectorAll('#sprint-steps tbody tr')].map(tr => num(tr.children[4])), problems: [...v.querySelectorAll('[data-problem]')].map(p => p.dataset.problem), why: (() => { const b = v.querySelector('#sprint-steps .sprint-dash'); return b ? b.dataset.why : null; })() };
   }, [o, meta]);
   const full = await synth({ fps: 240 }, { tier: 'full' });
   check(`${tag} tier=full、240 fps：起跑卡、觸地時間有數字、6 次觸地`, full.ok && full.startCard && full.contacts === 6 && full.contactCells.every(c => /^0\.\d{3}$/.test(c)), JSON.stringify(full));
@@ -146,6 +151,7 @@ async function run(W, H) {
   await page.click('#btn-demo');
   await page.waitForFunction(() => window.__motionlab.state.sprint?.hasPlayer, null, { timeout: 30000 });
   check(`${tag} 切到重量訓練：回放已釋放；切回來再看示範正常`, !left.player && left.canvases === 0, JSON.stringify(left));
+  if (standIns.size) log(`      （這些模組還是樁檔，用替身：${[...standIns].join('、')}）`);
   check(`${tag} 沒有 console 錯誤`, errors.length === 0, errors.slice(0, 5).join(' | '));
   await browser.close();
 }
