@@ -9,7 +9,7 @@ import { saveFile } from './shared/share.js';
 import { fmtNum } from '../sports/shared/estimate.js';
 import { analyzeSprintV2, modeOf } from '../sports/sprint/session-v2.js';
 import { demoSprint, synthSprint, STATURE_M } from '../sports/sprint/synth.js';
-import { NOTES, sprintCsvV2, summaryTextV2, historyRecordV2, errDigits } from '../sports/sprint/export.js';
+import { NOTES, sprintCsvV2, summaryTextV2, historyRecordV2, notShownText, errDigits } from '../sports/sprint/export.js';
 import { LIMITS, heightNote, renderHead, renderTiles, renderCharts, renderSteps, showWhy, renderStart, renderSplits, renderAsym, renderFigure, renderSanity, renderQuality, renderEdit } from './sprint-result.js';
 import { MAX_REAL_SEC, maxSideOf, firstFrameCanvas, scaleMarkers, posePass, demoWorld } from './sprint-pose.js';
 import { createCalibView, settingsForm, readSettings, settingsProblem, openModes } from './sprint-calib-ui.js';
@@ -63,7 +63,7 @@ export function createSport(ctx) {
     h('div', { class: 'card-head' }, h('h2', {}, '回放'), els.playerSub = h('span', { class: 'sub' })),
     els.playerHost = h('div', { id: 'sprint-player' }),
     els.bands = h('div', { class: 'sprint-bands', id: 'sprint-bands', role: 'group', 'aria-label': '時間軸上的觸地區段' }),
-    h('p', { class: 'fine' }, '綠色刻度＝每一次的著地點與序號；時間軸上塗色的區段＝腳在地上。刻度之間的數字是步長（公尺，估計 ± 誤差）。'), els.comNote = h('p', { class: 'fine', hidden: true }),
+    els.playerKey = h('p', { class: 'fine', id: 'sprint-player-key' }), els.comNote = h('p', { class: 'fine', hidden: true }),
     h('div', { id: 'sprint-freeze', 'data-block': '4' }, h('label', { class: 'sprint-check' }, els.freezeOn = h('input', { type: 'checkbox', id: 'sprint-freeze-on', checked: true }), h('span', {}, '自動定格：播到每次著地、離地時停一下，標出角度')), els.freezeNote = h('p', { class: 'fine', id: 'sprint-freeze-note' })));
   ctx.registerView('sprint-result', view);
   const msg = (t) => { els.actMsg.textContent = t; };
@@ -125,7 +125,7 @@ export function createSport(ctx) {
     homeHost = host; host.textContent = '';
     const pm = ctx.poseModel(), li = (b, t) => h('li', {}, h('b', {}, b), t);
     host.append(...[
-      h('div', { class: 'notice info', id: 'sprint-beta' }, h('b', {}, '測試版'), '所有數字都只用合成資料驗證過（還沒有合用的真實影片）；觸地與騰空時間、角度、起跑卡暫時不顯示。'),
+      h('div', { class: 'notice info', id: 'sprint-beta' }, h('b', {}, '測試版'), `所有數字都只用合成資料驗證過（還沒有合用的真實影片）；${notShownText()}暫時不顯示。`),
       pm.known && !pm.ready ? h('p', { class: 'notice bad', id: 'sprint-nomodel' }, '這個頁面沒有內建姿勢模型，短跑分析需要它。請先在下方「姿勢模型」卡片載入模型檔，再選影片；示範不需要模型。') : null,
       settingsForm(st.S, { tier: st.tier, onSave: saveSettings }),
       h('section', { class: 'card', id: 'sprint-limits' }, h('h2', {}, '先知道這六個限制'), h('ol', { class: 'sprint-list' }, LIMITS.map(t => h('li', {}, t)))),
@@ -202,7 +202,7 @@ export function createSport(ctx) {
     els.badge.hidden = !st.meta.demo; els.notices.textContent = ''; els.text.hidden = true; if (first) msg('');
     renderHead(els.head, r, st.meta);
     if (st.meta.demo && st.meta.demoText) els.notices.append(note('sprint-demo-note', '示範', `程式產生的跑者（${st.meta.demoText}），不是真實影片。`, 'info'));
-    if (st.opts.tier !== 'full') els.notices.append(note('sprint-tier-note', '測試版', '觸地與騰空時間、角度、起跑卡要等真實高幀率影片驗證過才會顯示。', 'info'));
+    if (st.opts.tier !== 'full') els.notices.append(note('sprint-tier-note', '測試版', `${notShownText(r.pose.source)}要等誤差範圍驗證過才會顯示。`, 'info'));
     if (r.base?.edited) els.notices.append(note('sprint-edited', '已手動修改', '所有數字與誤差都已重算。'));
     for (const b of [els.btnSave, els.btnCompare, els.btnCsv, els.btnCopy]) b.disabled = !r.ok;
     const hasCard = cards.sync(r, { demo: st.meta.demo, at: st.meta.at, name: `sprint-${stamp()}` }); els.cardWhy.hidden = hasCard;
@@ -256,6 +256,8 @@ export function createSport(ctx) {
         });
       },
     });
+    // 不給觸地時間或步長時，說明也不提它們
+    els.playerKey.textContent = `綠色刻度＝每一次的著地點與序號；時間軸上塗色的區段＝${r.ok && r.steps.some(s => s.tOff != null) ? '腳在地上' : '著地的時刻（寬度沒有意義）'}。${r.ok && r.steps.some(s => s.m.length.show) ? '刻度之間的數字是步長（公尺，估計 ± 誤差）。' : ''}`;
     els.playerSub.textContent = st.meta.videoUrl ? `${W}×${H}` : '沒有影片，只有骨架';
     freeze = attachFreeze(player, stops, { width: W, height: H, enabled: els.freezeOn.checked });
     els.freezeOn.disabled = !freeze; els.freezeNote.textContent = freeze ? NOTES.C6 : '這次沒有可以標的角度，不會停格。';

@@ -4,7 +4,7 @@
 // 規則：數字一律從 session-v2 遮蔽過的 est 拿；show 是 false 的不輸出（CSV 是空格、摘要文字不寫那一項、紀錄裡沒有那個鍵），不可以改拿 result.base 的同名數字。
 import { fmtNum, LEVEL_NAME } from '../shared/estimate.js';
 import { sprintCsv } from './session.js';
-import { C12, hiddenEst, gateInfo, GATES_VALIDATED, FPS_BANDS, fpsBand } from './gates.js';
+import { C12, hiddenEst, gateInfo, GATES, GATES_VALIDATED, FPS_BANDS, fpsBand } from './gates.js';
 import { MODES } from './modes.js';
 
 /** 固定說明文字（9.2；e2e 直接讀規格的表逐字比對）。C2 是「估計」標籤與 ±，不是文字。 */
@@ -94,6 +94,11 @@ export const scalePct = (r) => (fin(r?.quality?.scaleRel) ? Math.round(r.quality
 
 const UNPROVEN = gateInfo('angAnkle', { fps: 240 }).reason;     // 閘門表「還沒有用真實影片驗證過」的說明
 const NO_SCALE = gateInfo('length', { tier: 'full', fps: 240, scaleKind: 'none' }).reason;     // 閘門表「沒有可用的比例尺」的說明
+/** 上線分級還不顯示的項目（首頁與結果頁的「測試版」說明；由閘門表查出來，閘門改了文字跟著改）。 */
+export function notShownText(source = 'mediapipe') {
+  const g = GATES[source] ?? {}, off = (k) => (g[k] ?? 'hidden') === 'hidden';
+  return [['freq', '步頻'], ['length', '步長'], ['stepSpeed', '速度'], ['contact', '觸地與騰空時間'], ['angTrunk', '角度'], ['startClear', '起跑卡']].filter(([k]) => off(k)).map(([, n]) => n).join('、');
+}
 /** 為什麼不顯示：幀率不夠時補上實際的幀率與需要的幀率（由閘門表查出來，不另外寫死）。 */
 export function whyHidden(e, gateKey, r) {
   const row = GATES_VALIDATED[gateKey], fps = r?.quality?.fpsEff, band = fpsBand(fps);

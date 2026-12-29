@@ -59,22 +59,27 @@ export const GATES_VALIDATED = {
 };
 
 /**
- * 上線分級：每個姿勢來源各自的證據（11.4）。目前沒有任何真實影片：只有 v1 的 RELEASE 已經準備顯示的幾項是 estimate（固定帶 C12），其餘全部 hidden。
+ * 上線分級：每個姿勢來源各自的證據（11.4）。目前沒有任何真實影片。
+ * 除了 11.4，還有一條整合時加的規則：± 的 2σ 涵蓋率在最不利的非理想形狀下也要 ≥ 90 %（11.2 的 T-COV；不是合計，是每一種形狀單獨看），
+ * 沒達到就是 hidden。v1 的 RELEASE 準備顯示的幾項裡，只剩標記之間的時間達到（estimate，固定帶 C12）：
+ *   所有形狀一起開時（40 個種子）：每步步長 88、平均步長 88、每步速度的平均 87、平均速度 86 %；平均步頻與平均步的時間 92 %，但 24 個種子時是 89.7 %，在界線上，算沒達到。
+ *   標記之間的時間：最不利的形狀 93.8 %。
+ * 步的時間和步頻是同一個量（倒數），一起決定。單步與平均共用一個鍵，平均沒達到就整項不顯示。
  * 把一項從 hidden 打開是一次獨立的提交，訊息指向 docs/sprint/TEST_REPORT.md 的證據。沒有列在這裡的來源、沒有列出的項目一律 hidden。
  */
 export const GATES = {
   mediapipe: {
     contact: 'hidden',
     flight: 'hidden',
-    stepTime: 'estimate',
-    freq: 'estimate',
+    stepTime: 'hidden',
+    freq: 'hidden',
     duty: 'hidden',
     fcRatio: 'hidden',
     asymTime: 'hidden',
     asymLength: 'hidden',
     startClear: 'hidden',
-    length: 'estimate',
-    stepSpeed: 'estimate',
+    length: 'hidden',
+    stepSpeed: 'hidden',
     tdDist: 'hidden',
     comSpeed: 'hidden',
     splitSeg: 'estimate',

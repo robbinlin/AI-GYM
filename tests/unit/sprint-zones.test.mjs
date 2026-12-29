@@ -104,7 +104,7 @@ test('T-FLY：10 m、9 m/s：≥ 120 fps ≤ 0.010 s、30／60 fps ≤ 0.020 s�
 test('T-COV splitSeg、splitStart、flyTime、flySpeed：± 的 2σ 涵蓋 ≥ 90 %（形狀開與關、標記點歪 2 像素、跑者偏離 σ = 0.15 m）', (t) => {
   const shapes = [{}, ...Object.entries({ ...NONIDEAL, zDrift: 0.02 }).map(([k, v]) => ({ [k]: v })), { accelRamp: 0.15 }, { ...NONIDEAL, zDrift: 0.02 }];
   // 偏離標記線的量用常態分布的分位點，不用亂數：8 個種子剛好代表 σ = 0.15 m 的分布
-  const zq = [-1.53, 0.16, 0.89, -0.49, 1.53, -0.16, -0.89, 0.49], A = {};
+  const zq = [-1.53, 0.16, 0.89, -0.49, 1.53, -0.16, -0.89, 0.49], A = {}, per = {};
   const add = (k, e, x) => { const a = (A[k] ??= { n: 0, hit: 0, e2: 0, sd: 0 }); a.n++; a.hit += Math.abs(e) <= 2 * x.err; a.e2 += e * e; a.sd += x.err; };
   shapes.forEach((sh, si) => { for (const fps of [120, 60]) for (let seed = 1; seed <= 8; seed++) {
     const o = { fps, seed: seed + 10 * si, truthSet: seed % 2 ? 'M' : 'F', runnerZ: 0.15 * zq[(seed + si) % 8], ...sh };
@@ -112,8 +112,10 @@ test('T-COV splitSeg、splitStart、flyTime、flySpeed：± 的 2σ 涵蓋 ≥ 9
     add('flyTime', z.time.value - T, z.time); add('flySpeed', z.speed.value - 10 / T, z.speed);
     const s = synthRun({ mode: 'start', ...o }), ms = markerCalib(s, { seed: o.seed }), q = run(s, ms.calib, ms.markers);
     const st = analyzeSprint(s.frames, { mode: 'start', markers: ms.markers, fps, width: s.width, tier: 'full', keepDet: true }).internal.start;
-    splits(q.cross, { tStart: st.tFirstMove, ...q.o }).forEach((x, i) => { if (i) add('splitSeg', x.segment.value - (q.truth[i] - q.truth[i - 1]), x.segment); add('splitStart', x.fromStart.value - (q.truth[i] - s.truth.start.tFirstMove), x.fromStart); });
+    splits(q.cross, { tStart: st.tFirstMove, ...q.o }).forEach((x, i) => { if (i) { const e = x.segment.value - (q.truth[i] - q.truth[i - 1]), w = (per[si] ??= [0, 0]); add('splitSeg', e, x.segment); w[1]++; if (Math.abs(e) <= 2 * x.segment.err) w[0]++; } add('splitStart', x.fromStart.value - (q.truth[i] - s.truth.start.tFirstMove), x.fromStart); });
   } });
+  // 上線分級看得到的項目：每一種形狀單獨看也要 ≥ 90 %（gates.js 的 GATES）
+  const worst = Math.min(...Object.values(per).map(([h, n]) => h / n)); t.diagnostic(`splitSeg 最不利的形狀：${(100 * worst).toFixed(1)} %`); assert.ok(worst >= 0.9, `splitSeg ${worst}`);
   for (const [k, a] of Object.entries(A)) {
     const e = Math.sqrt(a.e2 / a.n), sd = a.sd / a.n;
     t.diagnostic(`${k}：涵蓋率 ${(100 * a.hit / a.n).toFixed(1)} %（${a.n}）；± 平均 ${sd.toFixed(4)}、均方根誤差 ${e.toFixed(4)}`);

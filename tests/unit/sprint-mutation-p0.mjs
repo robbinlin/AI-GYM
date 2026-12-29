@@ -11,7 +11,8 @@ export const SPEC6 = {
   flyTime: '估估估估', flySpeed: '估估估估', angTrunk: '估估估隱', angShank: '估估隱隱', angThigh: '估估隱隱', angKnee: '估估隱隱', angHip: '估估隱隱', angAnkle: '隱隱隱隱',
   heightScale: '估估估估', fvSplits: '估估估估', fvVideo: '隱隱隱隱',
 };
-const RELEASED = ['stepTime', 'freq', 'length', 'stepSpeed', 'splitSeg'];
+/** 上線分級看得到的：最不利的形狀下 ± 的涵蓋率也 ≥ 90 % 的項目（gates.js 的 GATES）。 */
+export const RELEASED = ['splitSeg'];
 /** 什麼都夠的 ctx。 */
 export const okCtx = (key, o = {}) => ({ tier: 'full', fps: 240, mode: ['startClear', 'splitStart'].includes(key) ? 'start' : 'flyzone', n: 6, nPerFoot: 4, durSec: 1, scaleKind: 'markers', scaleRel: 0.02, point: 'mid', feetOk: true, ...o });
 
@@ -81,7 +82,7 @@ export const CHECKS = [
       assert.equal(G.levelFor(key, okCtx(key, { fps, scope: 'mean' })), cell === 'mean' ? 'estimate' : cell, `${key} ${fps} 平均`);
     });
   }],
-  ['上線分級：只有五項是估計，其餘隱藏；沒有證據的來源全部隱藏', async (copy) => {
+  ['上線分級：只有標記之間的時間是估計，其餘隱藏；沒有證據的來源全部隱藏', async (copy) => {
     const G = await copy.load('gates.js');
     assert.deepEqual(G.GATES.mediapipe, Object.fromEntries(Object.keys(SPEC6).map(k => [k, RELEASED.includes(k) ? 'estimate' : 'hidden'])));
     for (const key of Object.keys(SPEC6)) {
@@ -89,7 +90,7 @@ export const CHECKS = [
       assert.equal(G.levelFor(key, okCtx(key, { tier: undefined, source: 'halpe26' })), 'hidden', key);
     }
     for (const k of ['沒有這一項', 'toString']) assert.equal(G.levelFor(k, okCtx(k)), 'hidden');
-    const e = G.gateEst('length', okCtx('length', { tier: undefined }), est(2, 0.05));
+    const e = G.gateEst('splitSeg', okCtx('splitSeg', { tier: undefined }), est(0.3, 0.01));
     assert.ok(e.show && e.note.includes('只用合成資料驗證過'));
   }],
   ['幀率邊界兩側（容許 0.5）', async (copy) => {
@@ -106,7 +107,9 @@ export const CHECKS = [
       for (const o of [{ scaleRel: 0.101 }, { scaleRel: NaN }, { scaleRel: undefined }, { scaleKind: 'none' }, { scaleKind: undefined }]) assert.equal(lv(key, o), 'hidden', `${key} ${JSON.stringify(o)}`);
       assert.equal(lv(key, { scaleKind: 'height', scaleRel: 0.08 }), ['splitSeg', 'splitStart', 'flyTime', 'flySpeed'].includes(key) ? 'hidden' : 'estimate', `${key} 身高`);
     }
-    assert.equal(lv('length', { tier: undefined, scaleKind: 'height' }), 'hidden', '身高換算在上線分級不給');
+    // 步長將來在上線分級打開之後，身高換算仍然要另外的證據
+    const text = copy.read('gates.js'), O = await copy.variant({ 'gates.js': text.replace("\n    length: 'hidden'", "\n    length: 'estimate'") }).load('gates.js');
+    assert.deepEqual(['markers', 'height'].map(scaleKind => O.levelFor('length', okCtx('length', { tier: undefined, scaleKind }))), ['estimate', 'hidden'], '身高換算在上線分級不給');
     assert.equal(lv('contact', { scaleKind: 'none', scaleRel: NaN }), 'measure');
   }],
   ['樣本數、模式、腳的可見度、觸地中點', async (copy) => {
@@ -146,7 +149,7 @@ export const CHECKS = [
   }],
   ['session-v2 的遮蔽：上線分級', async (copy) => {
     const r = await runFake(copy, { mode: 'fly', fps: 240, steps: 7 }, { mode: 'flyzone' });
-    const ok = /^\.(steps\.\d+\.m\.(stepTime|freq|length|stepSpeed)|splits\.\d+\.segment|summary\.(stepTime|freq|length|stepSpeed|meanSpeed|lastSpeed))$/;
+    const ok = /^\.splits\.\d+\.segment$/;
     for (const [p, e] of ests(r)) assert.equal(e.show, ok.test(p), p);
     noNumbers(r);
     assert.ok(r.steps.every(s => s.tOff === null) && r.com.v === null && r.com.xM === null && r.com.vErr === null);

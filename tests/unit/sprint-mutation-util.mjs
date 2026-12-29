@@ -10,7 +10,7 @@ export const SPRINT = path.join(JS, 'sports/sprint');
 
 /**
  * 建一份可以載入的複本。files：{ 檔名: 內容 }（整個換掉）；from：從哪一份複製（預設是原檔）。
- * 回傳 { load(file) → 模組, variant(files) → 再換幾個檔的另一份, dispose() }
+ * 回傳 { load(file) → 模組, read(file) → 內容, variant(files) → 再換幾個檔的另一份, dispose() }
  */
 export function sprintCopy(files = {}, from = SPRINT) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sprint-mut-'));
@@ -23,6 +23,7 @@ export function sprintCopy(files = {}, from = SPRINT) {
   for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
   return {
     load: (f) => import(pathToFileURL(path.join(dir, f)).href),
+    read: (f) => fs.readFileSync(path.join(dir, f), 'utf8'),
     variant: (more) => { const c = sprintCopy(more, dir); kids.push(c); return c; },
     dispose: () => { for (const k of kids) k.dispose(); fs.rmSync(root, { recursive: true, force: true }); },
   };

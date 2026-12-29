@@ -1,5 +1,6 @@
 // 端對端：短跑，v1 的 47 項（docs/sprint/SPEC.md 8.2）。v2 的項目在 e2e_sprint_v2.cjs。
 // v2 之後的改動（docs/sprint/SPEC_V2.md 實作紀錄 P4）：模式與運動的名稱；CSV 先去掉 # 開頭的註解列；表格的數字讀 .est-v（每格現在是「數值 ± 誤差」）。判斷式不變。
+// 整合時步長、步頻、速度在上線分級改成隱藏（± 的涵蓋率沒達到，gates.js）：三項示範的檢查改成照閘門表——該顯示的要有、隱藏的在圖與磚裡都不可以有數字。
 // P1–P3 的模組還是【樁檔】時，用 e2e_sprint_v2_data.mjs 的替身。
 // 用法：URL=http://localhost:<port>/index.html node tools/e2e_sprint.cjs [輸出資料夾]
 //   VIEWPORTS="400x860,1280x900"（預設兩種都跑）
@@ -64,10 +65,13 @@ async function run(W, H) {
     const v = document.querySelector('#view-sprint-result'), r = window.__motionlab.state.sprint.res;
     return { ok: r.ok, visible: !v.hidden, tiles: v.querySelectorAll('#sprint-tiles .tile').length, bands: v.querySelectorAll('.sprint-band').length, rows: v.querySelectorAll('#sprint-steps tbody tr').length,
       dashes: v.querySelectorAll('#sprint-steps .sprint-dash').length, start: v.querySelector('#sprint-start').hidden, charts: v.querySelectorAll('#sprint-charts .sprint-chart svg').length,
-      splits: v.querySelectorAll('[data-split]').length, tierNote: !!v.querySelector('#sprint-tier-note'), mode: r.mode, lenTile: v.querySelector('[data-tile="length"] .v').textContent };
+      splits: v.querySelectorAll('[data-split]').length, tierNote: !!v.querySelector('#sprint-tier-note'), mode: r.mode, lenTile: v.querySelector('[data-tile="length"] .v').textContent, lenWhy: v.querySelector('[data-tile="length"] .n').textContent };
   });
-  check(`${tag} 示範：結果頁、摘要磚、6 次觸地的區段、5 步的逐步表、圖表、分段`, demo.ok && demo.visible && demo.tiles >= 5 && demo.bands === 6 && demo.rows === 5 && demo.charts >= 2 && demo.splits === 3, JSON.stringify(demo));
-  check(`${tag} 上線分級：途中模式、起跑卡不顯示、觸地／騰空是「—」、有說明`, demo.mode === 'fly' && demo.start && demo.dashes >= 10 && demo.tierNote, JSON.stringify(demo));
+  // 上線分級的閘門表：步長、步頻、速度各有一張圖；隱藏的就不可以有
+  const on = await R(async () => { const g = (await import(new URL('js/sports/sprint/gates.js', location.href).href)).GATES.mediapipe; return Object.fromEntries(['length', 'freq', 'stepSpeed'].map(k => [k, g[k] !== 'hidden'])); });
+  const nCharts = Object.values(on).filter(Boolean).length;
+  check(`${tag} 示範：結果頁、摘要磚、6 次觸地的區段、5 步的逐步表、圖表、分段`, demo.ok && demo.visible && demo.tiles >= 5 && demo.bands === 6 && demo.rows === 5 && demo.charts === nCharts && demo.splits === 3, JSON.stringify(demo));
+  check(`${tag} 上線分級：途中模式、起跑卡不顯示、觸地／騰空是「—」、有說明`, demo.mode === 'fly' && demo.start && demo.dashes >= 10 && demo.tierNote && (on.length ? /\d/.test(demo.lenTile) : demo.lenTile === '—' && !!demo.lenWhy), JSON.stringify(demo));
   await page.click('#sprint-steps .sprint-dash');
   const why = await R(() => document.querySelector('#sprint-why').textContent);
   check(`${tag} 點「—」→ 說明原因`, /還沒有用真實高幀率影片驗證/.test(why), why);
@@ -80,7 +84,7 @@ async function run(W, H) {
       speedChart: [...v.querySelectorAll('.sprint-chart-title')].map(e => e.textContent).find(t => t.includes('速度')) || '', res: JSON.stringify(window.__motionlab.state.sprint.res.contacts.map(c => c.tOff)) };
   });
   check(`${tag} 上線分級：手動修正卡沒有「離地」、時間軸區段等寬、結果裡沒有離地時刻`, !/離地/.test(gate.edit) && !gate.offBtn && gate.widths.length === 1 && /^\[(null,?)+\]$/.test(gate.res), JSON.stringify(gate));
-  check(`${tag} 上線分級：逐步表沒有著地角度欄；步長、速度、分段都標「只用合成資料驗證過」`, !/小腿角|軀幹角/.test(gate.heads) && /只用合成資料驗證過/.test(gate.lenNote) && /只用合成資料驗證過/.test(gate.splitNote) && /只用合成資料驗證過/.test(gate.lenTile) && /只用合成資料驗證過/.test(gate.speedChart), JSON.stringify(gate));
+  check(`${tag} 上線分級：逐步表沒有著地角度欄；步長、速度、分段都標「只用合成資料驗證過」`, !/小腿角|軀幹角/.test(gate.heads) && /只用合成資料驗證過/.test(gate.lenNote) && /只用合成資料驗證過/.test(gate.splitNote) && (on.length ? /只用合成資料驗證過/.test(gate.lenTile) : /還沒有用真實影片驗證過/.test(gate.lenTile)) && (on.stepSpeed ? /只用合成資料驗證過/.test(gate.speedChart) : gate.speedChart === ''), JSON.stringify(gate));
   check(`${tag} 結果頁沒有水平捲動（逐步表在自己的容器裡捲）`, (await overflow()) <= 0, String(await overflow()));
   await page.screenshot({ path: path.join(OUT, `sprint_demo_${W}.png`), fullPage: true });
 
