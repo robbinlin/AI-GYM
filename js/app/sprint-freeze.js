@@ -1,5 +1,5 @@
 // 短跑的自動定格（docs/sprint/SPEC_V2.md 9.1 第 4 項）：每一步的著地與離地各停一次，標軀幹前傾、小腿角（沒有就大腿角）、著地距離。
-// 隱藏的項目不標；估不準的標「估不準」、不標數字。一個停格沒有任何可標的就不停。離地時刻不給的時候（tOff 是 null）沒有離地的停格。
+// 隱藏的項目不標；沒有數字的標原因（估不準、看不清楚、量不到），不標數字。一個停格沒有任何可標的就不停。離地時刻不給的時候（tOff 是 null）沒有離地的停格。
 import { createFreeze } from './shared/freeze.js';
 import { ANGLES, METRICS, estText } from '../sports/sprint/export.js';
 
@@ -11,7 +11,7 @@ export function freezeStops(r, frames) {
   if (!r?.ok) return [];
   const out = [];
   // 「估計」寫在標題，數字才不會在手機上斷成兩行
-  const label = (title, e, m, anchor) => (e?.show ? { title: `${title}${e.level === 'estimate' ? '（估計）' : ''}`, value: estText({ ...e, level: 'measure' }, m).replace(/ /g, '\u00a0'), anchor } : e?.level === 'estimate' ? { title, value: '估不準', anchor } : null);
+  const label = (title, e, m, anchor) => (e?.show ? { title: `${title}${e.level === 'estimate' ? '（估計）' : ''}`, value: estText({ ...e, level: 'measure' }, m).replace(/ /g, '\u00a0'), anchor } : e?.level === 'estimate' ? { title, value: /估不準/.test(e.reason) ? '估不準' : /看不清楚/.test(e.reason) ? '看不清楚' : '量不到', anchor } : null);
   r.steps.forEach((s, i) => {
     for (const [point, t, pn] of [['td', s.tTouch, '著地'], ['to', s.tOff, '離地']]) {
       if (t == null) continue;

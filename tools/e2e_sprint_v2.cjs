@@ -32,8 +32,23 @@ const DUP = () => {
   const dup = (a) => a.filter((x, i) => a.indexOf(x) !== i);
   const root = [...document.querySelectorAll('main .view')].find(v => !v.hidden);
   for (const el of root.querySelectorAll('tr, li, .tile, .notice, .sprint-row, dd, label')) { const d = dup(texts(el, false).filter(t => t !== '沒有下一步' && !/^資料不足/.test(t))); if (d.length) bad.push(['同一列', d[0], el.textContent.slice(0, 80)]); }
+  // 同一段文字裡重複的句子（例如說明自己重複了一次）
+  { const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); while (w.nextNode()) { const t = w.currentNode.data; if (w.currentNode.parentElement.closest('select, textarea')) continue; const d = dup(t.split(/[；。]/).map(x => x.trim().split('，')[0]).filter(x => x.length >= 8 && cjk.test(x))); if (d.length) bad.push(['同一段', d[0], t.slice(0, 80)]); } }
   for (const el of root.querySelectorAll('.est, td, .tile')) { if (el.matches('td') && el.querySelectorAll('.est').length > 1) continue; const d = dup(texts(el, true)); if (d.length) bad.push(['同一格', d[0], el.textContent.slice(0, 80)]); }
   return bad;
+};
+// 整個畫面（展開的部分）有沒有同一句話出現兩次；上線分級的空狀態用
+const TWICE = () => {
+  const root = [...document.querySelectorAll('main .view')].find(v => !v.hidden), out = [], w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) { const p = w.currentNode.parentElement; if (!p.getClientRects().length || p.closest('select, button') || (p.closest('details:not([open])') && !p.closest('summary'))) continue; out.push(...w.currentNode.data.split(/[；。：]/).map(x => x.trim()).filter(x => x.length >= 6 && /[\u4e00-\u9fff]/.test(x))); }
+  return out.filter((x, i) => out.indexOf(x) !== i);
+};
+// 隱藏的指標（v1 算的 base.summary、base.steps）有沒有出現在畫面的文字、屬性裡。回放的時間顯示不算（那是影片播到哪裡）；只剩一位有效數字的（0.1）太容易剛好相同，不比
+const LEAK = () => {
+  const b = window.__motionlab.state.sprint.v2.base, T = new Set(), num = (v) => { if (typeof v === 'number') { if (Number.isFinite(v) && !Number.isInteger(v)) for (const d of [1, 2, 3]) { const t = v.toFixed(d); if (t.replace(/\D/g, '').replace(/^0+/, '').length >= 2) T.add(t); } } else if (v && typeof v === 'object') Object.values(v).forEach(num); };
+  num(b.summary); num(b.steps); const v = document.querySelector('#view-sprint-result').cloneNode(true); v.querySelector('#sprint-player')?.remove();
+  const text = [v.textContent, ...[...v.querySelectorAll('[aria-label], [title], [data-why]')].flatMap(e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.dataset.why])].filter(Boolean).join('\n').replace(/±?[\d.]+ ?%/g, '').replace(/[\d.]+(–[\d.]+)? m(?![/\w])/g, '');
+  return { n: T.size, hit: (text.match(/\d+\.\d+/g) || []).filter(x => T.has(x)) };
 };
 // 版面：橫向溢出、超出畫面的文字、一字一行、標題被裁掉
 const LAYOUT = () => {
@@ -72,7 +87,7 @@ async function run(W, H) {
   const load = (o, m) => R(async ([o, m]) => {
     const S = await import(new URL('js/sports/sprint/synth.js', location.href).href), d = S.synthSprint(o);
     let mk = m.markers === null ? null : m.markers ? m.markers.map(i => d.markers[i]) : d.markers; if (mk && m.scaleM) mk = mk.map(p => ({ ...p, m: p.m * m.scaleM }));
-    const r = window.__motionlab.state.sprint.loadFrames(d.frames, { width: d.width, height: d.height, heightM: S.STATURE_M, ...m, markers: mk }); await new Promise(z => setTimeout(z, 200)); return r;
+    const r = window.__motionlab.state.sprint.loadFrames(m.timeK ? d.frames.map(f => ({ ...f, t: f.t * m.timeK })) : d.frames, { width: d.width, height: d.height, heightM: S.STATURE_M, ...m, markers: mk }); await new Promise(z => setTimeout(z, 200)); return r;
   }, [o, m]);
   const FLY = { mode: 'fly', fps: 240, steps: 8, seed: 22, vFly: 9, xFly0: -2.6, camDist: 12, camX: 5, contact0: 0.108, contact1: 0.105, flight0: 0.12, flight1: 0.12, markers: [0, 10], width: 1920, height: 1080 };
   const PASS = { mode: 'fly', fps: 240, steps: 6, seed: 21, vFly: 7, xFly0: -3.2, contact0: 0.135, contact1: 0.125, flight0: 0.105, flight1: 0.11 };
@@ -92,6 +107,8 @@ async function run(W, H) {
   await page.selectOption('[name="mode"]', 'fly');
   const pre = await R(async () => { const { TRACK_PRESETS } = await import(new URL('js/sports/sprint/presets.js', location.href).href); const out = []; for (const p of TRACK_PRESETS) { const s = document.querySelector('[name="preset"]'); s.value = p.id; s.dispatchEvent(new Event('change', { bubbles: true })); const got = [...document.querySelectorAll('#sprint-dists input[name^="m"]')].map(i => Number(i.value)), place = [...document.querySelectorAll('#sprint-dists select[name^="p"]')].map(i => i.value); out.push(got.join() === p.marks.slice(0, 4).join() && place.every(x => x === p.place) && /只適用標準 400 m 跑道/.test(document.querySelector('#sprint-preset-note').textContent)); } return out; });
   check(`${T} 每個跑道畫線都帶出正確的距離、放法與適用說明（${pre.length} 項）`, pre.length > 0 && pre.every(Boolean), JSON.stringify(pre));
+  await layout('首頁（選了跑道畫線）');
+  check(`${T} 重複句子的檢查抓得到同一段文字裡的重複`, await R((f) => { const p = document.querySelector('#sprint-preset-note'), t = p.textContent; p.textContent = `${t} 只適用標準 400 m 跑道；學校操場的畫線可能不準。`; const hit = new Function('return (' + f + ')()')(); p.textContent = t; return hit.length > 0; }, DUP.toString()));
   await page.selectOption('[name="preset"]', ''); await page.selectOption('[name="nMarkers"]', '2'); await page.selectOption('[name="p0"]', 'b'); await page.selectOption('[name="p1"]', 'c');
   await page.click('#sprint-more summary');
   await layout('首頁（放法 b、c、更多設定）'); await shot('home');
@@ -122,6 +139,10 @@ async function run(W, H) {
     check(`${T} ${mode} 示範：指標的文字沒有評價字眼`, !BAN.test(ban), ban.match(BAN)?.[0]);
     const raw = await R(() => [...document.querySelectorAll('#view-sprint-result .est-detail p')].map(p => p.textContent).filter(t => /^輸入：/.test(t) && (/(^|；|：)[A-Za-z]\w*：/.test(t) || /± [0.]+）/.test(t))));
     check(`${T} ${mode} 示範：公式的輸入是看得懂的名稱、± 不是 0.0`, !raw.length, JSON.stringify(raw.slice(0, 3)));
+    // C12 每個區塊各寫一次（不是整頁有一句就好）
+    const c12 = await R((mode) => Object.fromEntries([['sprint-tiles', '.sprint-tile .n'], ['sprint-splits', '#sprint-splits-note'], ['sprint-steps', '#sprint-length-note'], ...(mode === 'start' ? [['sprint-start', '#sprint-start-note']] : [['sprint-asym', '#sprint-asym-note']])].map(([id, s]) => [id, !document.querySelector(`#${id} .est`) || (document.querySelector(`#${id} ${s}`)?.textContent ?? '').includes('只用合成資料驗證過')])), mode);
+    const need = { start: '#sprint-start .est', flyzone: '#sprint-splits .est', fly: '#sprint-splits .est' }[mode];
+    check(`${T} ${mode} 示範：有數字的區塊各自寫了 C12`, Object.values(c12).every(Boolean) && (await R((s) => !!document.querySelector(s), need)), JSON.stringify(c12));
     if (mode === 'flyzone') check(`${T} 飛行區卡：區長、時間、速度、區頭與區尾的速度`, (await R(() => document.querySelectorAll('#sprint-fly .sprint-row').length)) === 5);
     await page.click('#sprint-open-angles'); check(`${T} ${mode} 示範：「展開全部角度」全部打開`, await R(() => [...document.querySelectorAll('.sprint-ang > details')].every(d => d.open))); await layout(`${mode} 示範（角度全開）`); await page.click('#sprint-open-angles');
     await R(() => { for (const d of document.querySelectorAll('#sprint-steps tr:first-child .sprint-ang > details, #sprint-steps tr:first-child td:nth-child(5) .est-detail, .sprint-tile .est-detail, #sprint-splits tr:nth-child(2) .est-detail')) d.open = true; });
@@ -142,10 +163,14 @@ async function run(W, H) {
   const why0 = await txt('#sprint-fv-reason');
   await page.fill('[data-fv="massKg"]', '75'); await page.fill('[data-fv="heightCm"]', '180');
   for (const [i, m, t] of [[0, 10, 2.03], [1, 20, 3.17], [2, 30, 4.25]]) { await page.fill(`[data-fv="m${i}"]`, String(m)); await page.fill(`[data-fv="t${i}"]`, String(t)); }
+  const why2 = await txt('#sprint-fv-reason'); await page.selectOption('[data-fv="clock"]', 'move');
   const fvn = await R(() => document.querySelectorAll('[data-fv-out] .est-estimate').length);
   await layout('力—速度卡');
   await page.locator('#sprint-fv').screenshot({ path: path.join(OUT, `v2_fv_${W}.png`) });
-  await page.fill('[data-fv="m2"]', '24');
+  const F0 = () => R(() => Number(document.querySelector('[data-fv-out="F0"] .est-v')?.textContent)), f0 = await F0();
+  await page.selectOption('[data-fv="clock"]', 'gate'); const why3 = await txt('#sprint-fv-reason'); await page.fill('[data-fv="setbackM"]', '0.5'); const g0 = await F0(); await layout('力—速度卡（光柵起跑）');
+  check(`${T} 力—速度：要先選時間怎麼開始算；光柵起跑要填距離、F0 比較小；固定寫出約 15 % 分不出`, /怎麼開始算/.test(why2) && /第一道光柵/.test(why3) && g0 > 0 && g0 < 0.8 * f0 && /約 15 %/.test(await txt('#sprint-fv-limit')), JSON.stringify({ why2, why3, f0, g0 }));
+  await page.selectOption('[data-fv="clock"]', 'move'); await page.fill('[data-fv="m2"]', '24');
   const why1 = await txt('#sprint-fv-reason');
   check(`${T} 力—速度：沒填體重身高 → 提示；填好 → 估計值；最後分段 < 25 m → 不給`, /填體重、身高後顯示/.test(why0) && fvn >= 5 && !!why1 && (await R(() => !document.querySelector('[data-fv-out]'))), JSON.stringify({ why0, fvn, why1 }));
 
@@ -215,15 +240,32 @@ async function run(W, H) {
     const { GATES } = await import(new URL('js/sports/sprint/gates.js', location.href).href), g = GATES.mediapipe, r = window.__motionlab.state.sprint.v2, csv = window.__motionlab.state.sprint.csv();
     const hid = (k) => g[k] === 'hidden', col = (n) => { const l = csv.replace(/^\uFEFF/, '').trim().split('\r\n').filter(x => x[0] !== '#').map(x => x.split(',')), i = l[0].indexOf(n); return l.slice(1).map(x => x[i]).filter(Boolean); };
     const cells = (label) => [...document.querySelectorAll('#sprint-steps td')].filter(t => t.dataset.label.startsWith(label)).filter(t => t.querySelector('.est')).length;
-    return { contact: hid('contact') ? cells('觸地（') + col('觸地_秒').length + col('離地_秒').length + (r.steps.some(s => s.tOff != null) ? 1 : 0) : 0, td: hid('tdDist') ? cells('著地距離') + col('著地距離_公尺').length : 0, ang: hid('angTrunk') ? cells('角度') + col('著地軀幹角').length + col('觸地中點_軀幹前傾_度').length : 0, duty: hid('duty') ? cells('支撐') + col('支撐比例').length : 0, com: hid('comSpeed') ? document.querySelectorAll('.sprint-errband').length : 0, stops: hid('angTrunk') && hid('tdDist') ? window.__motionlab.state.sprint.stops.length : 0, fv: hid('fvSplits') ? document.querySelectorAll('[data-fv]').length : 0, 
+    return { contact: hid('contact') ? cells('觸地（') + col('觸地_秒').length + col('離地_秒').length + (r.steps.some(s => s.tOff != null) ? 1 : 0) : 0, dist: hid('tdDist') ? cells('著地距離') + col('著地距離_公尺').length : 0, ang: hid('angTrunk') ? cells('角度') + col('著地軀幹角').length + col('觸地中點_軀幹前傾_度').length : 0, duty: hid('duty') ? cells('支撐') + col('支撐比例').length : 0, com: hid('comSpeed') ? document.querySelectorAll('.sprint-errband').length : 0, stops: hid('angTrunk') && hid('tdDist') ? window.__motionlab.state.sprint.stops.length : 0, fv: hid('fvSplits') ? document.querySelectorAll('[data-fv]').length : 0, 
       len: hid('length') ? cells('步長') + col('步長_公尺').length + document.querySelectorAll('[data-tile="length"] .est, [data-chart="length"]').length : 0, freq: hid('freq') ? cells('步頻') + col('步頻_步每秒').length + document.querySelectorAll('[data-tile="freq"] .est, [data-chart="freq"]').length : 0,
       speed: hid('stepSpeed') ? cells('速度') + col('速度_公尺每秒').length + document.querySelectorAll('[data-tile="meanSpeed"] .est, [data-chart="speed"]').length : 0, stepTime: hid('stepTime') ? r.steps.filter(s => s.m.stepTime.value != null).length : 0,
       // 每一個還有數字的 est 都要是閘門表打開的（分段）
       other: [r.steps, r.summary, r.asym, r.fly, r.start].some(x => /"show":true/.test(JSON.stringify(x))) && ['stepTime', 'freq', 'length', 'stepSpeed'].every(hid) ? 1 : 0,
-      seg: document.querySelectorAll('#sprint-splits .est').length, segOpen: !hid('splitSeg') };
+      seg: hid('splitSeg') ? document.querySelectorAll('#sprint-splits .est').length + col('步的時間_秒').length : 0, td: hid('tdTime') ? cells('著地（') + col('著地_秒').length + [...document.querySelectorAll('.sprint-band, [data-goto]')].filter(b => /\d\.\d/.test(b.textContent + b.getAttribute('aria-label'))).length : 0, est: Object.values(g).every(x => x === 'hidden') ? document.querySelectorAll('#view-sprint-result .est').length : 0 };
   });
-  check(`${T} 上線分級：畫面、CSV、停格都沒有隱藏的數字；閘門打開的標記之間的時間照給`, rel.segOpen && rel.seg === 2 && Object.entries(rel).every(([k, v]) => k === 'seg' || k === 'segOpen' || v === 0), JSON.stringify(rel));
-  await layout('上線分級'); await shot('release');
+  check(`${T} 上線分級：畫面、CSV、停格都沒有隱藏的數字（含著地時刻、標記之間的時間）`, Object.values(rel).every(v => v === 0), JSON.stringify(rel));
+  const bare = async (name) => {
+    const b = await R(() => { const vis = (s) => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0 && !e.closest('details:not([open])'); }; return { empty: vis('#sprint-empty'), box: document.querySelector('#sprint-hidden').open, cards: ['#sprint-tiles', '#sprint-steps', '#sprint-splits', '#sprint-charts', '#sprint-asym', '#sprint-fv', '#sprint-freeze', '[data-badge="conf"]'].filter(vis), dis: ['save', 'compare', 'card', 'copy'].map(i => document.querySelector('#sprint-' + i).disabled), why: document.querySelector('#sprint-card-why').textContent, jumps: [...document.querySelectorAll('#sprint-jumps button')].map(b => b.textContent), n: window.__motionlab.state.sprint.v2.steps.length }; });
+    check(`${T} ${name}：一張說明卡、沒有全是「—」的卡、存檔／對照／總結卡／摘要停用並說明原因、每次著地一個跳轉鈕`, b.empty && !b.box && !b.cards.length && b.dis.every(Boolean) && /還沒有任何數字/.test(b.why) && b.jumps.length === b.n && b.jumps.every((t, i) => t === `第 ${i + 1} 次著地`), JSON.stringify(b));
+    const l = await R(LEAK); check(`${T} ${name}：整頁的文字沒有 v1 算的指標（比對 ${l.n} 個數字）`, l.n > 20 && !l.hit.length, JSON.stringify(l));
+    const tw = await R(TWICE); check(`${T} ${name}：沒有同一句話出現兩次`, !tw.length, JSON.stringify(tw)); await layout(name);
+  };
+  await bare('上線分級'); await shot('release');
+  await page.click('#sprint-jumps button:nth-child(3)'); check(`${T} 上線分級：著地跳轉（≤ 1 格）`, await R(() => { const s = window.__motionlab.state.sprint; return Math.abs(s.player.time - s.v2.steps[2].tTouch) <= 1 / 240 + 1e-6; }));
+  await page.click('#sprint-hidden > summary'); await layout('上線分級（展開還不顯示的項目）'); await shot('release_open');
+  await load(PASS, { mode: 'pass', timeK: 4 }); await bare('上線分級、影片速度選錯 4 倍');
+  check(`${T} 影片速度選錯：說一次、不寫數字`, await R(() => { const t = [...document.querySelectorAll('[data-sanity], [data-problem]')].map(e => e.textContent).filter(x => /影片速度/.test(x)); return t.length === 1 && !/\d/.test(t[0]); })); await shot('release_wrongspeed');
+  await load(PASS, { mode: 'pass', tier: 'full', timeK: 4 }); check(`${T} 測試入口、影片速度選錯：也沒有 v1 的步頻、只說一次`, await R(() => { const s = window.__motionlab.state.sprint, f = s.v2.base.summary.freqMean.toFixed(1), v = document.querySelector('#view-sprint-result'); return ![...v.querySelectorAll('[data-problem], [data-sanity]')].some(e => e.textContent.includes(f)) && [...v.querySelectorAll('[data-problem], [data-sanity]')].filter(e => /影片速度/.test(e.textContent)).length === 1; })); await layout('測試入口、影片速度選錯');
+  // 手動新增的著地：標離地之前沒有觸地時間
+  await load(PASS, { mode: 'pass', tier: 'full' }); await page.click('[data-contact="2"]', { force: true }); await page.click('[data-edit="remove"]'); await page.click('[data-edit="add"]');
+  await page.click('[data-contact="2"]', { force: true }); const add0 = await R(() => ({ m: window.__motionlab.state.sprint.v2.steps[2].m.contact, t: document.querySelector('#sprint-edit').textContent }));
+  await R(() => { const s = window.__motionlab.state.sprint, e = document.querySelector('#sprint-player .pplayer-seek'); e.value = String(s.player.time + 0.13); e.dispatchEvent(new Event('input')); }); await page.click('[data-edit="off-set"]');
+  const add1 = await R(() => { const e = window.__motionlab.state.sprint.v2.steps[2].m.contact; return e.show ? e.value : null; });
+  check(`${T} 手動新增的著地：標離地之前沒有觸地時間、標了才有`, add0.m.value === null && /離地＝目前這一格/.test(add0.t) && Math.abs(add1 - 0.13) < 0.006, JSON.stringify({ add0, add1 })); await layout('手動新增的著地');
   await load(PASS, { mode: 'pass', markers: null, scale: 'height' }); check(`${T} 上線分級：身高換算不給任何長度`, await R(() => !document.querySelector('[data-tile="length"] .est') && window.__motionlab.state.sprint.res.steps.every(s => s.lengthM == null)));
   await load(PASS, { mode: 'start', markers: null }); 
   const none = await R(() => { const s = window.__motionlab.state.sprint; return { card: s.card, dis: document.querySelector('#sprint-card').disabled, why: !document.querySelector('#sprint-card-why').hidden }; });

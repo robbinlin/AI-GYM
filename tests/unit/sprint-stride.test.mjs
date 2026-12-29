@@ -51,8 +51,12 @@ test('sprint T-COV：所有形狀一起開（雜訊、對調、遮擋、離地�
 test('sprint T-COV：最極端的著地減速（landingCurv 1）單獨看，觸地、騰空、支撐比例 ≥ 90 %', { todo: '沒達到：40 個種子時 76、71、55 %；著地太早和離地太晚同時發生，兩個偏差相加' }, () => {
   for (const key of ['contact', 'flight', 'duty']) assert.ok(pct(grid()[key].landingCurv1) >= 90, `${key} ${pct(grid()[key].landingCurv1).toFixed(1)} %`);
 });
-test('sprint T-COV：所有形狀一起開時單獨看，平均步頻、步長與平均步長、平均速度、觸地中點的膝角與髖角 ≥ 90 %', { todo: '沒達到：平均步頻 24 個種子 89.7（40 個種子 92，剛好在界線上）；40 個種子時步長 88、平均步長 88、每步速度的平均 87、平均速度 86、膝角 57、髖角 82 %' }, () => {
-  for (const key of ['mean.freq', 'length', 'mean.length', 'mean.stepSpeed', 'mean.meanSpeed', 'knee.mid', 'hip.mid']) assert.ok(pct(grid()[key].real) >= 90, `${key} ${pct(grid()[key].real).toFixed(1)} %`);
+test('sprint T-COV：所有形狀一起開時單獨看，平均步頻、步長與平均步長、每步速度的平均、平均速度 ≥ 90 %；最極端的著地減速下平均步的時間與步頻也是', () => {
+  for (const key of ['mean.stepTime', 'mean.freq', 'length', 'mean.length', 'mean.stepSpeed', 'mean.meanSpeed']) assert.ok(pct(grid()[key].real) >= 90, `${key} ${pct(grid()[key].real).toFixed(1)} %`);
+  for (const key of ['stepTime', 'freq', 'mean.stepTime', 'mean.freq', 'length']) assert.ok(pct(grid()[key].landingCurv1) >= 90, `${key} ${pct(grid()[key].landingCurv1).toFixed(1)} %`);
+});
+test('sprint T-COV：所有形狀一起開時單獨看，觸地中點的膝角與髖角 ≥ 90 %', { todo: '沒達到：40 個種子時膝角 57、髖角 82 %' }, () => {
+  for (const key of ['knee.mid', 'hip.mid']) assert.ok(pct(grid()[key].real) >= 90, `${key} ${pct(grid()[key].real).toFixed(1)} %`);
 });
 
 const tdd = {};

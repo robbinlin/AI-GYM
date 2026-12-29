@@ -112,13 +112,26 @@ export const CHECKS = [
     assert.deepEqual(buildCalib({ ...d.args, D: { value: 11 } }).D, { value: 11, sd: 1.1, source: 'user' });
     const a = scene({}), v = buildCalib(a.args).D; assert.equal(v.source, 'fov'); near(v.value, 8, 0.05, 'fov'); near(v.sd / v.value, 0.2, 1e-9, 'σ_D');
   }],
-  ['體型梯度：量得到偏轉、換掉 2 個標記的 σ_ψ、和標記對不上時警告，而且不改任何公尺數', async (copy) => {
+  ['身高換算的 ±：離擬合中心越遠越大，斜率的標準誤算兩倍（手算）', async (copy) => {
+    const { buildCalib } = await copy.load('calib.js');
+    // 直立的人停在 8 個等距的位置各 6 格，身體（大腿＋小腿＋軀幹）像素長 400 × (1 ± 4 %)，正負號左右對稱 → 斜率剛好 0
+    const frames = [1, -1, -1, 1, 1, -1, -1, 1].flatMap((s, i) => Array.from({ length: 6 }, (_, k) => {
+      const x = 150 + 140 * i, q = 100 * (1 + 0.04 * s), y = 650, lm = Array.from({ length: 33 }, () => [x, y, 0, 0.9]), put = (ids, v) => { for (const j of ids) lm[j] = [x, v, 0, 0.9]; };
+      put([25, 26], y - q); put([23, 24], y - 2 * q); put([11, 12], y - 4 * q); put([0, 7, 8], y - 4.6 * q); return { t: (6 * i + k) / 60, tv: 0, lm, world: null };
+    }));
+    const c = buildCalib({ heightM: 1.8, frames, width: 1280 }); assert.equal(c.noLength, null);
+    // 殘差 ±e（e ＝ 4 %）、n ＝ 8：s ＝ e√(8/6)；水平標準誤 s/√8；斜率標準誤 s/√Sxx，Sxx ＝ 42 × 140²
+    const s = 0.04 * Math.sqrt(8 / 6), at = (d) => Math.hypot(0.05, 0.04, 0.01 / 1.8, Math.hypot(s / Math.sqrt(8), 2 * s / Math.sqrt(42) * d)), x0 = 150 + 140 * 3.5;
+    for (const d of [3.5, 5]) near(c.scaleRel(x0 + 140 * d), at(d), 1e-6, `離中心 ${d} 段`);
+    assert.ok(at(3.5) > 0.08);
+  }],
+  ['體型梯度：量得到偏轉、只會把 2 個標記的 σ_ψ 變大、和標記對不上時警告，而且不改任何公尺數', async (copy) => {
     const { buildCalib } = await copy.load('calib.js');
     for (const yawDeg of [6, -6]) { const c = buildCalib(scene({ marks: [0, 5], yawDeg }).args); near(c.bodyYaw.deg, yawDeg, 0.7, '偏轉'); }
     const two = scene({ marks: [0, 5], yawDeg: 6 }), c2 = buildCalib(two.args), blind = buildCalib({ ...two.args, frames: [], D: c2.D });
     for (const x of [100, 640, 1200]) assert.equal(c2.toMeters(x), blind.toMeters(x));
     const part = (yawDeg) => { const d = scene({ marks: [0, 5], yawDeg }), mid = (d.markers[0].x + d.markers[1].x) / 2; return [buildCalib(only(d, [900])).parts.persp, 2 * Math.max(260, 900 - mid) / F1280]; };
-    const [p6, k6] = part(6); near(p6 / k6 * 180 / Math.PI, 6, 0.7, 'σ_ψ＝估計值'); assert.ok(part(0)[0] < 0.01);
+    const [p6, k6] = part(6); near(p6 / k6 * 180 / Math.PI, 6, 0.7, 'σ_ψ＝估計值'); const [p0, k0] = part(0); near(p0 / k0 * 180 / Math.PI, 3, 1e-9, '估計值小於 3° 時不變小');
     const bad = scene({}), m = bad.markers.map((p, i) => (i === 1 ? { ...p, m: 2.7 } : p));
     assert.ok(buildCalib({ ...bad.args, markers: m }).warnings.some(w => w.id === 'yaw_mismatch'));
     assert.ok(!buildCalib(scene({ yawDeg: 8 }).args).warnings.some(w => w.id === 'yaw_mismatch'));
@@ -216,7 +229,9 @@ export const MUTANTS = [
   c('偏轉項的 tan 換成 sin', ['const tan = (x) => (x - cx) / f,', 'const tan = (x) => Math.sin(Math.atan((x - cx) / f)),']),
   c('偏轉項少了 2 倍', ['? 2 * Math.max(Math.abs(tan(x))', '? Math.max(Math.abs(tan(x))']),
   c('偏轉項沒有看離標記多遠', [', Math.abs(tan(x) - tanMid))', ', 0)']),
-  c('2 個標記的 σ_ψ 沒有換成體型梯度', ['(bodyYaw ? Math.max(Math.abs(bodyYaw.deg), bodyYaw.sd) : C.yawSdDeg)', 'C.yawSdDeg']),
+  c('2 個標記的 σ_ψ 沒有換成體型梯度', ['Math.max(C.yawSdDeg, bodyYaw ? Math.abs(bodyYaw.deg) : 0, bodyYaw?.sd ?? 0)', 'C.yawSdDeg']),
+  c('σ_ψ 可以比 3° 小', ['Math.max(C.yawSdDeg, bodyYaw ? Math.abs(bodyYaw.deg) : 0, bodyYaw?.sd ?? 0)', '(bodyYaw ? Math.max(Math.abs(bodyYaw.deg), bodyYaw.sd) : C.yawSdDeg)']),
+  c('身高換算：斜率的誤差只算一倍', ['rss(L.seLevel, 2 * L.seB * (x - L.x0))', 'rss(L.seLevel, L.seB * (x - L.x0))']),
   c('體型梯度的正負號', ['Math.atan(-line.b * f / S0)', 'Math.atan(line.b * f / S0)']),
   c('節段的水平分量沒有補', ['(p[0] - q[0]) * rho((p[0] + q[0]) / 2)', '(p[0] - q[0])']),
   c('(c) 的平面項少了 σ_D', ['rss(C.placeSd[pl[i]], dz[i] * dist.sd / dist.value, toe)', 'rss(C.placeSd[pl[i]], toe)']),

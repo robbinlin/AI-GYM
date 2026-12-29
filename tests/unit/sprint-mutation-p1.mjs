@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { synthSprint } from '../../js/sports/sprint/synth.js';
 import { analyzeSprint } from '../../js/sports/sprint/session.js';
 import { gateEst, gateInfo } from '../../js/sports/sprint/gates.js';
-import { eventEdge, eventInputs, footSigma, keypointSigma } from '../../js/sports/sprint/uncert.js';
+import { eventEdge, eventInputs, footSigma, keypointSigma, startEdges } from '../../js/sports/sprint/uncert.js';
 import { strideMetrics, strideSummary, startMetrics } from '../../js/sports/sprint/stride.js';
 import { anglesAt, ANGLE_KEYS } from '../../js/sports/sprint/angles.js';
 import { est } from '../../js/sports/shared/estimate.js';
@@ -38,12 +38,12 @@ export function clip(o = {}, { exact = false } = {}) {
   const { det, start } = r.internal, contacts = r.internal.contacts.map(c => ({ ...c, footSd: footSigma(c, det), edge: eventEdge(c, det, fps) }));
   const off = 0.03 * g(), T = d.truth, dir = d.dir;
   const bodyX = (t) => calib.toMeters(d.project(T.hipX(t), 0, runnerZ + (o.zDrift ?? 0) * T.hipX(t) * dir)[0]) + off;
-  const a = { fps, calib, bodyX, bodySd: 0.03, dirSign: r.dirSign };
+  const a = { fps, calib, bodyX, bodySd: 0.03, dirSign: r.dirSign, mode: mode === 'start' ? 'start' : 'pass' };
   const sigmaKpPx = keypointSigma(contacts, det), m = strideMetrics(contacts, a), S = strideSummary(contacts, a);
   const E = eventInputs(contacts, fps), sT = contacts.map((_, i) => { const a = Math.hypot(E.td[i].sd, E.bTD.sd), b = Math.hypot(E.to[i].sd, E.bTO.sd); return { td: a, to: b, mid: Math.hypot(a, b) / 2 }; });
   const angles = contacts.map((c, i) => Object.fromEntries([['td', c.tTouch], ['mid', (c.tTouch + c.tOff) / 2], ['to', c.tOff]].map(([point, t]) =>
     [point, anglesAt(d.frames, det.tracks, t, { calib, sigmaKpPx, width: d.width, track: c.track >= 0 ? c.track : null, dirSign: r.dirSign, fps, point, sigmaT: sT[i][point] })])));
-  const st = start ? startMetrics(start, { fps, calib, bodyV: (t) => ({ value: T.hipV(t) * (1 + rel * g()), sd: Math.hypot(0.05, rel * T.hipV(t)) }) }) : null;
+  const st = start ? startMetrics(start, { fps, calib, bodyV: (t) => ({ value: T.hipV(t) * (1 + rel * g()), sd: Math.hypot(0.05, rel * T.hipV(t)) }), edges: startEdges(start, det, { fps, H: r.quality.H }), landing: contacts[0], trunk: null }) : null;
   // 每一次找到的觸地對到最近的真值（0.06 秒內），一個真值只能對一次
   const used = new Set(), truth = contacts.map(c => {
     let b = -1; T.contacts.forEach((x, i) => { if (!used.has(i) && Math.abs(x.tTouch - c.tTouch) < 0.06 && (b < 0 || Math.abs(x.tTouch - c.tTouch) < Math.abs(T.contacts[b].tTouch - c.tTouch))) b = i; });
@@ -95,7 +95,7 @@ const h = Math.hypot;
 const hand = (n = 4) => Array.from({ length: n }, (_, i) => ({ index: i + 1, track: i % 2, tTouch: 0.2 * i, tOff: 0.2 * i + 0.1, xPx: 200 * i, iStart: 20 * i, iEnd: 20 * i + 10, notes: [], footSd: 1 }));
 const CAL = { toMeters: (x) => x / 100, scaleRel: () => 0.02, D: { value: 10, sd: 1 } };
 const OPT = { fps: 100, calib: CAL, bodyX: (t) => 10 * t - 0.3, bodySd: 0.03, dirSign: 1 };
-const S1 = h(0.005, 0.006), BTD = 0.013, BTO = h(0.004, 0.012), FT = 0.02;   // σ_q ⊕ 地面線、√(5² ＋ 12²) 毫秒、√(4² ＋ 12²) 毫秒、著地點 2 公分
+const S1 = h(0.005, 0.006), BTD = 0.013, BTO = h(0.004, 0.012), FT = 0.03, SM = h(S1, 0.7 * BTD);   // σ_q ⊕ 地面線、√(5² ＋ 12²) 毫秒、√(4² ＋ 12²) 毫秒、著地點 3 公分、平均步的時間裡每次著地（再加 0.7 倍 b_TD）
 const none = (e, re) => assert.ok(e.value === null && re.test(e.reason), `應該沒有數字：${JSON.stringify([e.value, e.reason])}`);
 
 /** 人造的影格：軀幹、大腿、小腿的角度是時間的函式（度），髖在畫面 (cx, 300)，節段 100 像素；src：這隻腳是模型標的左 0／右 1，另一邊放亂的角度。 */
@@ -130,7 +130,8 @@ export const CHECKS = [
   ['uncert：量化、形狀偏差（5² ＋ 12² ＝ 13²）、沒有邊緣資料、手動加的', async (copy) => {
     const U = await copy.load('uncert.js'), c = hand(3); c[2].added = true;
     const E = U.eventInputs(c, 100);
-    near(E.td[0].sd, S1); near(E.td[0].own, 0.005); near(E.td[2].sd, 0.005); near(E.to[1].sd, S1); near(E.bTD.sd, BTD); near(E.bTO.sd, BTO);
+    near(E.td[0].sd, S1); near(E.td[0].own, 0.005); near(E.td[2].sd, h(0.01, BTD)); near(E.td[2].own, h(0.01, BTD)); near(E.to[2].sd, h(0.01, BTO)); near(E.to[1].sd, S1);
+    { const m = hand(3); m[1].manual = { td: true, to: false }; const e = U.eventInputs(m, 100); near(e.td[1].sd, h(0.01, BTD)); near(e.to[1].sd, S1); near(e.td[0].sd, S1); }     // 挪過的那一個時刻才算手動 near(E.bTD.sd, BTD); near(E.bTO.sd, BTO);
     assert.ok(E.bTD.value === 0 && E.td[1].value === 0.2 && E.to[1].value === c[1].tOff);
     near(U.eventInputs(hand(), 240).td[0].own, 0.5 / 240);
   }],
@@ -209,9 +210,9 @@ export const CHECKS = [
     assert.deepEqual(Object.keys(S).sort(), [...M.SUMMARY_KEYS].sort());
     near(S.contact.value, 0.1); near(S.contact.err, h(S1 / Math.sqrt(2), BTD, BTO), 1e-5);
     near(S.flight.value, 0.1); near(S.flight.err, h(S1 * Math.sqrt(2 / 3), BTD, BTO), 1e-5);
-    near(S.stepTime.value, 0.2); near(S.stepTime.err, h(S1, S1) / 3, 1e-5); near(S.freq.value, 5); near(S.freq.err, 25 * h(S1, S1) / 3, 1e-5);
+    near(S.stepTime.value, 0.2); near(S.stepTime.err, h(SM, SM) / 3, 1e-5); near(S.freq.value, 5); near(S.freq.err, 25 * h(SM, SM) / 3, 1e-5);
     near(S.length.value, 2); near(S.length.err, h(h(FT, FT) / 3, 0.04), 1e-5);
-    const eV = h(h(FT, FT) / 0.6, 10 * 0.02, 10 * h(S1, S1) / 0.6); near(S.meanSpeed.value, 10); near(S.meanSpeed.err, eV, 1e-5); near(S.stepSpeed.err, eV, 1e-5);
+    const eV = h(h(FT, FT) / 0.6, 10 * 0.02, 10 * h(SM, SM) / 0.6); near(S.meanSpeed.value, 10); near(S.meanSpeed.err, eV, 1e-5); near(S.stepSpeed.err, eV, 1e-5);
     const c = hand(); c[3].xPx = 660; c[3].tTouch = 0.62; c[3].tOff = 0.72; near(M.strideSummary(c, OPT).lastSpeed.value, 2.6 / 0.22);
     near(M.strideSummary(c, OPT).meanSpeed.value, 6.6 / 0.62); near(M.strideSummary(c, OPT).stepSpeed.value, (20 + 2.6 / 0.22) / 3);
     // 漏一次：平均只用好的步，說明有幾步沒用；可用的不到 3 步就不給；頭尾的平均速度不受影響
@@ -219,12 +220,39 @@ export const CHECKS = [
     const few = M.strideSummary(hand(5).filter((_, i) => i !== 2), OPT); none(few.freq, /不到 3 步/);
     const no = M.strideSummary(hand(), { ...OPT, calib: null }); none(no.length, /比例尺/); none(no.meanSpeed, /比例尺/); near(no.freq.value, 5);
   }],
+  ['stride：平均步頻＝步數 ÷ 頭尾著地的時間；平均的比例尺誤差取最差的著地點；步的時間的 ± 不小於看得到的離散', async (copy) => {
+    const M = await copy.load('stride.js'), U = await copy.load('uncert.js'), T = (ts) => hand(ts.length).map((c, i) => ({ ...c, tTouch: ts[i], tOff: ts[i] + 0.1 }));
+    near(M.strideSummary(T([0, 0.2, 0.4, 0.68]), OPT).freq.value, 3 / 0.68);                        // 各步步頻的平均會是 4.52
+    const far = M.strideSummary(hand(), { ...OPT, calib: { ...CAL, scaleRel: (x) => (x > 500 ? 0.05 : 0.02) } }); near(far.length.err, h(h(FT, FT) / 3, 2 * 0.05), 1e-5); near(far.stepSpeed.err, h(h(FT, FT) / 0.6, 10 * 0.05, 10 * h(SM, SM) / 0.6), 1e-5);
+    // 步的時間 0.20、0.23、0.20、0.23：斜率 0.006，殘差平方和 0.00072 → √(0.00072 ÷ 2 ÷ 2)
+    const z = T([0, 0.2, 0.43, 0.63, 0.86]), sc = Math.sqrt(0.00072 / 4); near(U.stepScatter(z, [0, 1, 2, 3]), sc); near(M.strideSummary(z, OPT).stepTime.err, h(sc, sc) / 4, 1e-5); assert.equal(U.stepScatter(z, [0, 1]), 0);
+    near(U.stepScatter(T([0, 0.2, 0.41, 0.63, 0.86]), [0, 1, 2, 3]), 0, 1e-9);                       // 等速變化的趨勢不算離散
+  }],
+  ['stride：起跑模式有步被拿掉就不給平均；其他模式照給', async (copy) => {
+    const M = await copy.load('stride.js'), c = hand(7).filter((_, i) => i !== 3), s = M.strideSummary(c, { ...OPT, mode: 'start' }), p = M.strideSummary(c, { ...OPT, mode: 'pass' });
+    for (const k of ['stepTime', 'freq', 'length', 'stepSpeed']) { none(s[k], /不給平均/); assert.ok(p[k].value > 0); }
+    near(M.strideSummary(hand(), { ...OPT, mode: 'start' }).length.value, 2); near(s.meanSpeed.value, 10);
+    const e = { tau: 0.012, se: 0, ground: 0 }, head = hand(6).map((x, i) => ({ ...x, edge: { td: i ? e : null, to: e } })); none(M.strideSummary(head, { ...OPT, mode: 'start' }).meanSpeed, /不給平均/); near(M.strideSummary(head, OPT).meanSpeed.value, 10);
+  }],
+  ['stride：手動新增、還沒有標離地的著地：觸地、騰空、支撐比例、騰空÷觸地都不給，步的時間照給、± 是手動的', async (copy) => {
+    const M = await copy.load('stride.js'), c = hand(6); Object.assign(c[2], { added: true, noOff: true, track: -1 }); const m = M.strideMetrics(c, OPT);
+    for (const k of ['contact', 'flight', 'duty', 'fcRatio']) none(m[2][k], /還沒有標離地/); near(m[2].stepTime.value, 0.2); near(m[2].stepTime.err, h(h(0.01, BTD), S1), 1e-5); near(m[1].contact.value, 0.1);
+    assert.match(M.strideSummary(c, OPT).contact.note, /其餘 5 步/); delete c[2].noOff; near(M.strideMetrics(c, OPT)[2].contact.value, 0.1);
+  }],
+  ['uncert：離開起跑架的外推：τ＝平均位移 ÷ 速度、標準誤；看不到就是 null', async (copy) => {
+    const U = await copy.load('uncert.js'), still = new Array(30).fill(100), move = still.map((x, i) => x + 4 * Math.max(0, i - 15)), tr = (toeX) => ({ toeX, toeY: new Array(30).fill(500) });
+    // 每格（0.01 秒）4 像素、身高 400 像素 → 取位移 4、8、12 三格：τ ＝ 8 ÷ 400 秒；靜止段沒有雜訊時當成 0.5 像素
+    const e = U.startEdges({ rear: 0, front: 1, tRearOff: 0.15, tFrontOff: 0.15, iStaticEnd: 10, iMove: 11 }, { tracks: [tr(move), tr(still)] }, { fps: 100, H: 400 });
+    near(e.rear.tau, 0.02); near(e.rear.se, 0.5 / 400 * Math.sqrt(1 / 3 + 0.02 ** 2 / 2e-4)); assert.equal(e.front, null); assert.deepEqual(U.startEdges(null, null, {}), { rear: null, front: null });
+  }],
   ['stride：起跑欄位', async (copy) => {
-    const M = await copy.load('stride.js'), st = { tFirstMove: 1, tRearOff: 1.2, tFrontOff: 1.4, firstStepM: 1, lineToFirstM: 0.6, trunkAtClear: 40, frontToeX: 0 };
-    const r = M.startMetrics(st, { fps: 100, calib: CAL, bodyV: (t) => ({ value: 3 + 5 * (t - 1.4), sd: 0.1 }) }), on = h(0.005, 0.043), off = h(0.005, 0.004, 0.012);
+    const M = await copy.load('stride.js'), st = { rear: 0, tFirstMove: 1, tRearOff: 1.2, tFrontOff: 1.4, firstStepM: 1, lineToFirstM: 0.6, trunkAtClear: 40, frontToeX: 0 };
+    const A = { fps: 100, calib: CAL, bodyV: (t) => ({ value: 3 + 5 * (t - 1.4), sd: 0.1 }), edges: { rear: { tau: 0.024, se: 0 }, front: { tau: 0.012, se: 0.003 } }, trunk: { err: 4 }, landing: { track: 0 } };
+    const r = M.startMetrics(st, A), on = h(0.005, 0.043), off = h(0.005, 0.004, 0.012, 0.003);
     assert.deepEqual(Object.keys(r).sort(), [...M.START_KEYS].sort());
-    near(r.clearanceSec.value, 0.4); near(r.clearanceSec.err, h(on, off)); near(r.tFirstMove.err, on); near(r.tRearOff.value, 1.2); near(r.tFrontOff.err, off);
-    near(r.vAtClear.value, 3); near(r.vAtClear.err, h(0.1, 5 * off), 1e-5); near(r.trunkAtClear.value, 50); near(r.trunkAtClear.err, 3);
+    near(r.clearanceSec.value, 0.4); near(r.clearanceSec.err, h(on, off)); near(r.tFirstMove.err, on); near(r.tRearOff.value, 1.2); near(r.tRearOff.err, h(0.005, 0.004, 0.024)); near(r.tFrontOff.err, off); near(M.startMetrics(st, { ...A, edges: null }).tRearOff.err, h(0.005, 0.004, 0.03));
+    near(r.vAtClear.value, 3); near(r.vAtClear.err, h(0.1, 5 * off), 1e-5); near(r.trunkAtClear.value, 50); near(r.trunkAtClear.err, 4); assert.equal(M.startMetrics(st, { ...A, trunk: null }).trunkAtClear.show, false);
+    for (const track of [1, -1]) { const w = M.startMetrics(st, { ...A, landing: { track } }); none(w.firstStepM, /漏掉/); none(w.lineToFirstM, /漏掉/); }                  // 第一次著地應該是後腳
     near(r.firstStepM.value, 1); near(r.firstStepM.err, h(FT, FT, 0.02), 1e-5); near(r.lineToFirstM.value, 0.6);
     const no = M.startMetrics({ ...st, tFrontOff: null }, { fps: 100, calib: null, bodyV: null }); none(no.clearanceSec, /找不到/); none(no.vAtClear, /速度/); none(no.firstStepM, /比例尺/);
     for (const e of Object.values(M.startMetrics(null, { fps: 100 }))) assert.ok(e.value === null && e.level === 'hidden');
@@ -303,13 +331,19 @@ const m1 = (file, name, ...pairs) => ({ file, name, pairs });
 export const MUTANTS = [
   m1('uncert.js', 'σ_q 用整格', ['const U = UNCERT_DEFAULTS, q = U.eventFrames / fps;', 'const U = UNCERT_DEFAULTS, q = 1 / fps;']),
   m1('uncert.js', '平方和改成相加', ['Math.sqrt(a.reduce((s, x) => s + x * x, 0))', 'a.reduce((s, x) => s + x, 0)']),
-  m1('uncert.js', '形狀偏差不看這支影片', ['shared: hyp(floor, tau)', 'shared: floor']),
+  m1('uncert.js', '形狀偏差不看這支影片', ['shared = hyp(floor, tau)', 'shared = floor']),
   m1('uncert.js', '門檻 ÷ 速度寫反', ['tau: thr / v', 'tau: v / thr']),
   m1('uncert.js', '地面線的誤差不算', ['sd: hyp(own, Math.min(e.ground, U.edgeMaxSec))', 'sd: own']),
   m1('uncert.js', '外推的標準誤少了距離那一項', ['1 / m + (hm / v) ** 2 / sxx', '1 / m']),
   m1('uncert.js', '關節點跳一大步也當成腳在動', ['high = (k + 1) / fps >= QUICK_SEC', 'high = true']),
   m1('uncert.js', '看不到腳下來也算數', ['return !!e && !(e.tau - tau > U.edgeMaxSec)', 'return true || !(e.tau - tau > U.edgeMaxSec)']),
   m1('uncert.js', '外推失敗當成很準', ["if (!e) return { sd: hyp(q, U.edgeMaxSec), own: hyp(q, U.edgeMaxSec) };", 'if (!e) return { sd: q, own: q };']),
+  m1('uncert.js', '手動定的時刻只算量化', ['byHand = hyp(U.manualFrames / fps, shared)', 'byHand = q']),
+  m1('uncert.js', '挪過的時刻不算手動', ['c.added || c.manual?.[k] ?', 'c.added ?']),
+  m1('uncert.js', '步的離散沒有去趨勢', ['(y[q] - ym - b * (x - xm)) ** 2', '(y[q] - ym) ** 2']),
+  m1('uncert.js', '步的離散沒有除以 √2', ['Math.sqrt(sse / (n - 2) / 2)', 'Math.sqrt(sse / (n - 2))']),
+  m1('uncert.js', '離開起跑架的 τ 寫反', ['tau: dm / v, se', 'tau: v / dm, se']),
+  m1('uncert.js', '離開起跑架的標準誤少了距離那一項', ['1 / m + (dm / v) ** 2 / sxx', '1 / m']),
   m1('uncert.js', '腳尖的離散沒有除以 √格數', ['s.sd / Math.sqrt(s.n)', 's.sd']),
   m1('uncert.js', 'σ_kp 只算水平', ["['toeX', 'toeY'].map(k => spread", "['toeX'].map(k => spread"]),
   m1('stride.js', '觸地時間的誤差當成觸地、騰空各自獨立', ["put('fcRatio', whyStep", "put('fcRatio_', whyStep"], ["    return m;\n  });", "    { const { fcRatio_, ...r } = m; const p = propagate((f, c) => f / c, [{ value: m.flight.value ?? NaN, sd: m.flight.err ?? 0 }, { value: m.contact.value ?? NaN, sd: m.contact.err ?? 0 }]); return { ...r, fcRatio: fcRatio_.value == null ? fcRatio_ : est(p.value, p.err, {}) }; }\n  });"]),
@@ -333,8 +367,17 @@ export const MUTANTS = [
   m1('stride.js', '平均的形狀偏差跟著 √n 變小', ["({ ...pick(feet, ['td', 0], ['to', 0]), bTD: E.bTD, bTO: E.bTO })", "({ ...pick(feet, ['td', 0], ['to', 0]), bTD: { value: 0, sd: E.bTD.sd / Math.sqrt(feet.length) }, bTO: { value: 0, sd: E.bTO.sd / Math.sqrt(feet.length) } })"]),
   m1('stride.js', '可用的不到 3 步照樣給平均', ['ix.length < Math.min(MIN_MEAN, of) ?', 'false ?']),
   m1('stride.js', '最後一步的速度拿錯步', ['const l = n - 2,', 'const l = 0,']),
-  m1('stride.js', '起跑離地時間少了起點的誤差', ['off: off(start.tFrontOff), first: onset }', 'off: off(start.tFrontOff), first: start.tFirstMove }']),
+  m1('stride.js', '起跑離地時間少了起點的誤差', ['off: off(start.tFrontOff, front), first: onset }', 'off: off(start.tFrontOff, front), first: start.tFirstMove }']),
   m1('stride.js', '離地軀幹角沒有換算成偏離鉛直', ['(x) => 90 - x.elev', '(x) => x.elev']),
+  m1('stride.js', '離開起跑架不看這支影片的外推', ['e ? Math.min(e.tau, 2 * U.edgeMaxSec) : U.edgeMaxSec', 'U.edgeSec']),
+  m1('stride.js', '離地軀幹角的 ± 寫死', ['sd: trunk?.err ?? NaN', 'sd: U.segDeg']),
+  m1('stride.js', '第一次著地是前腳也照樣給第一步', ['if (landing?.track !== start.rear) return nil(L, FIRST_TEXT);', '']),
+  m1('stride.js', '起跑模式少了幾步照樣給平均', ["mode === 'start' && ix.length < of ? START_MEAN_TEXT : ", '']),
+  m1('stride.js', '沒有標離地的手動著地照樣給觸地時間', ['c.noOff ? NO_OFF_TEXT : ', '']),
+  m1('stride.js', '平均步的時間不看看得到的離散', ['Math.max(Math.hypot(e.sd, shape), scatter)', 'Math.hypot(e.sd, shape)']),
+  m1('stride.js', '平均步的時間沒有每次著地各自的形狀偏差', ['Math.hypot(e.sd, shape)', 'e.sd']),
+  m1('stride.js', '平均的比例尺誤差只看第一次著地', ["pick(steps, ['x', 0], ['x', 1]), scale: P.scale(...contacts.map((_, i) => i))", "pick(steps, ['x', 0], ['x', 1]), scale: P.scale(0)"]),
+  m1('stride.js', '平均步頻用各步步頻的平均', ['(v) => 1 / mean(steps, F.stepTime)(v)', 'mean(steps, (v) => 1 / F.stepTime(v))']),
   m1('angles.js', '小腿角方向反了', ["shank: { pts: ['ank', 'knee'], f: (p, d) => lean(p.ank, p.knee, true, d)", "shank: { pts: ['ank', 'knee'], f: (p, d) => lean(p.knee, p.ank, false, d)"]),
   m1('angles.js', '大腿角正負號', ["thigh: { pts: ['hip', 'knee'], f: (p, d) => lean(p.hip, p.knee, false, d)", "thigh: { pts: ['hip', 'knee'], f: (p, d) => -lean(p.hip, p.knee, false, d)"]),
   m1('angles.js', '膝角用到肩', ['between(p.hip, p.knee, p.ank)', 'between(p.sh, p.knee, p.ank)']),

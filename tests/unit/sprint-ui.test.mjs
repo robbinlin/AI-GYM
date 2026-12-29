@@ -6,7 +6,7 @@ import { est } from '../../js/sports/shared/estimate.js';
 import { analyzeSprintV2 } from '../../js/sports/sprint/session-v2.js';
 import { C12, hiddenEst } from '../../js/sports/sprint/gates.js';
 import { demoSprint, synthSprint, STATURE_M } from '../../js/sports/sprint/synth.js';
-import { NOTES, CSV_V2_EXTRA, METRICS, estText, errDigits, withoutC12, summaryTiles, readableInputs, sprintCsvV2, summaryTextV2, historyRecordV2, migrateRecordV1, validateRecord, whyHidden } from '../../js/sports/sprint/export.js';
+import { NOTES, CSV_V2_EXTRA, METRICS, estText, errDigits, withoutC12, summaryTiles, readableInputs, stepConf, sprintCsvV2, summaryTextV2, historyRecordV2, migrateRecordV1, validateRecord, whyHidden } from '../../js/sports/sprint/export.js';
 import { compareRows } from '../../js/app/sprint-compare.js';
 import { createHistory, scaleClass, clipOf, clipPane } from '../../js/app/sprint-history.js';
 import { memoryStorage } from '../../js/app/shared/progress-store.js';
@@ -93,8 +93,8 @@ test('sprint UI：動作片段存取後還畫得出來（沒有 3D 的影格也�
 });
 test('sprint UI：定格不標隱藏的、估不準的不寫數字、沒有離地時刻就沒有離地停格', () => {
   const { r, d } = result(); assert.equal(freezeStops(r, d.frames).length, 0);
-  r.steps[0].angles.td.trunk = E(12, 4, { maxRel: 9 }); r.steps[0].angles.td.shank = { ...E(10, 9), level: 'estimate' }; r.steps[0].m.tdDist = E(0.31, 0.05); r.steps[0].tOff = null; r.steps[1].angles.to.trunk = E(9, 4, { maxRel: 9 }); r.steps[1].tOff = null;
-  const s = freezeStops(r, d.frames); assert.equal(s.length, 1); assert.equal(s[0].labels.length, 3); assert.equal(s[0].labels[1].value, '估不準'); assert.match(s[0].labels[0].value, /^12\u00a0±\u00a04°$/);
+  r.steps[0].angles.td.trunk = E(12, 4, { maxRel: 9 }); r.steps[0].angles.td.shank = { ...E(10, 9), level: 'estimate' }; r.steps[0].m.tdDist = E(0.31, 0.05); r.steps[0].tOff = null; r.steps[1].angles.to.trunk = E(9, 4, { maxRel: 9 }); r.steps[1].tOff = null; r.steps[2].angles.td.trunk = E(9, 4, { maxRel: 9 }); r.steps[2].angles.td.shank = E(null, null, { noValueReason: '這個時刻的關節點看不清楚' });
+  const s = freezeStops(r, d.frames); assert.equal(s.length, 2); assert.equal(s[0].labels.length, 3); assert.equal(s[0].labels[1].value, '估不準'); assert.equal(s[1].labels[1].value, '看不清楚', '看不清楚不是估不準'); assert.match(s[0].labels[0].value, /^12\u00a0±\u00a04°$/);
 });
 test('sprint UI：設定：開放的模式照閘門、放法 b／c 的欄位、飛行區、距離要遞增', () => {
   assert.deepEqual(openModes(), ['fly']); assert.deepEqual(openModes('full'), ['start', 'flyzone', 'fly']);
@@ -109,6 +109,19 @@ test('sprint UI：力—速度：上線分級不給；缺體重身高、分段�
   assert.ok(fvCompute({ massKg: '75', heightCm: '180', splits: S }, {}).hidden);
   assert.equal(fvCompute({ massKg: '', heightCm: '', splits: S }, { tier: 'full' }).reason, '填體重、身高後顯示'); assert.equal(fvCompute({ massKg: '0', heightCm: '180', splits: S }, { tier: 'full' }).reason, '填體重後顯示');
   assert.match(fvCompute({ massKg: '75', heightCm: '180', splits: S.slice(1) }, { tier: 'full' }).reason, /至少要 3 個/);
+});
+test('sprint UI：力—速度：± 超過 30 % 的不給數字（只剩原因）；要先選時間怎麼開始算；光柵起跑要填距離', () => {
+  const S = (sd) => [['10', '2.03'], ['20', '3.17'], ['30', '4.25']].map(([m, t]) => ({ m, t, sd })), base = { massKg: '75', heightCm: '180' };
+  const w = fvCompute({ ...base, splits: S('0.15') }, { tier: 'full' }).ests; assert.ok(!w.F0.show && w.F0.value === null && w.F0.err === null && /估不準/.test(w.F0.reason)); assert.ok(fvCompute({ ...base, splits: S('0.01') }, { tier: 'full' }).ests.F0.value > 5);
+  const go = (o) => fvCompute({ ...base, splits: S('0.01'), ...o }, { tier: 'full' });
+  assert.match(go({ clock: '' }).reason, /怎麼開始算/); assert.equal(go({ clock: 'gate' }).reason, '填起跑位置到第一道光柵的距離後顯示'); assert.equal(go({ clock: 'reaction' }).reason, '填反應時間後顯示');
+  assert.ok(go({ clock: 'gate', setbackM: '0.5' }).ests.F0.value < 0.75 * go({ clock: 'move' }).ests.F0.value); assert.ok(go({ clock: 'reaction', reactionSec: '0.15' }).ests.F0.value > go({ clock: 'move' }).ests.F0.value);
+});
+test('sprint UI：合理性檢查標出第 2 步 → 只有第 2 步的信心降為低（表與 CSV）', () => {
+  const { r } = result(); r.sanity = [{ id: 'sanity_length', metric: 'length', step: 2, text: 'x' }];
+  const want = r.steps.map((_, i) => r.base.steps[i]?.conf.time ?? r.base.quality.timeConf); assert.ok(want.every(c => c !== 'low')); want[1] = 'low';
+  assert.deepEqual(r.steps.map((_, i) => stepConf(r, i)), want);
+  const c = parse(sprintCsvV2(r)), rows = c.rows.filter(x => x[1] === '步'); assert.deepEqual(rows.map(x => c.at(x, '時間信心') === '低'), rows.map((_, i) => i === 1)); assert.deepEqual(rows.map(x => c.at(x, '合理性記號')), rows.map((_, i) => (i === 1 ? 'sanity_length' : '')));
 });
 test('sprint UI：為什麼不顯示：幀率不夠時寫出要幾 fps（由閘門表查）', () => {
   const d = demoSprint({ fps: 30 }), r = analyzeSprintV2(d.frames, { mode: 'start', markers: d.markers, width: d.width, tier: 'full' });

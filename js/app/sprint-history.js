@@ -56,14 +56,14 @@ export async function saveRecord(store, rec, clip) {
 
 // ---------- 首頁的卡 ----------
 const headline = (rec) => { const M = rec.metrics, ks = { start: ['clearanceSec', 'freq', 'lastSpeed'], flyzone: ['flyTime', 'flySpeed'], pass: ['meanSpeed', 'freq', 'length'] }[rec.mode]; return ks.filter(k => M[k]).map(k => `${METRICS[k].name} ${estText(asEst(M[k]), METRICS[k])}`); };
-export function historyCard(store, { onOpen }) {
+export function historyCard(store, { onOpen, numbers = true }) {
   const card = h('section', { class: 'card', id: 'sprint-history' });
   const draw = () => {
     card.textContent = '';
     card.append(h('div', { class: 'card-head' }, h('h2', {}, '最近的紀錄'), h('span', { class: 'sub' }, '只存在這台裝置')));
     const list = store.list();
     if (store.readonly) card.append(h('p', { class: 'notice' }, '這是新版程式存的紀錄，這一版只能讀。'));
-    if (!list.length) { card.append(h('p', { class: 'fine' }, '還沒有紀錄。分析完按「存到紀錄」，數字會存在這台裝置上（不存影片）。')); return; }
+    if (!list.length) { card.append(h('p', { class: 'fine' }, numbers ? '還沒有紀錄。分析完按「存到紀錄」，數字會存在這台裝置上（不存影片）。' : '還沒有紀錄。要等有數字可以顯示之後才能存。')); return; }
     card.append(h('ul', { class: 'sprint-hist' }, list.slice(0, 10).map((s) => {
       const g = store.get(s.id), rec = g.ok ? g.record : null;
       return h('li', { 'data-id': s.id }, h('span', { class: 'sprint-hist-date' }, fmtDate(s.at)), h('span', { class: 'sprint-hist-text' }, rec ? [`${MODES[rec.mode].name}・${rec.nSteps ?? '—'} 步`, ...headline(rec), ...(rec.demo ? [NOTES.C11] : [])].join('｜') : '這筆紀錄讀不到'),

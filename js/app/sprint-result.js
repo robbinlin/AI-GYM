@@ -7,20 +7,19 @@ import { h, svg } from './shared/dom.js';
 import { estEl } from './shared/estimate-view.js';
 import { fmtNum } from '../sports/shared/estimate.js';
 import { MODES } from '../sports/sprint/modes.js';
-import { NOTES, METRICS, STEP_KEYS, ANGLES, POINTS, SCALE_NAME, FOOT_NAME, errDigits, estText, withoutC12, readableInputs, scalePct, whyHidden, summaryTiles, stepConf, confName } from '../sports/sprint/export.js';
+import { NOTES, METRICS, STEP_KEYS, ANGLES, POINTS, SCALE_NAME, FOOT_NAME, errDigits, estText, withoutC12, readableInputs, scalePct, whyHidden, summaryTiles, stepConf, stepNotes, confName } from '../sports/sprint/export.js';
 
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fin = Number.isFinite;
-export const LIMITS = [
-  '鏡頭不能動：不能跟拍、不能平移。偵測到鏡頭移動就不給步長與速度。',
+/** 六個限制。o.numbers：這個分級會不會顯示數字；o.start：起跑模式有沒有開放（沒開放就不提起跑）。 */
+export const limits = ({ numbers, start } = {}) => [
+  `鏡頭不能動：不能跟拍、不能平移。${numbers ? '偵測到鏡頭移動就不給步長與速度。' : '鏡頭一動，著地就容易判斷錯。'}`,
   '看得到的範圍很短：只能分析畫面裡的幾步，也不是 30 m／60 m 的成績。',
   '標記最好放在跑者跑的那條線上：跑者每偏 0.5 公尺，距離就差約「0.5 ÷ 鏡頭距離」（鏡頭 8 公尺時約 6%）。',
-  '觸地時間需要高幀率：有效幀率 100 fps 以下不給單步的觸地與騰空時間（目前不論幀率都還不顯示，等真實影片驗證）。',
+  numbers ? '觸地時間需要高幀率：有效幀率 100 fps 以下不給單步的觸地與騰空時間。' : '腳著地的時間很短：請用慢動作（120 或 240 fps）拍，一般 30 fps 看不清楚是哪一格著地。',
   '左右腳不分：側面看時常把左右腳對調，所以只稱「奇數步的腳」「偶數步的腳」。',
-  '不是電子計時：起點是影片裡的第一個動作，不是鳴槍；時間不能和電子計時成績直接比較。',
+  start ? '不是電子計時：起點是影片裡的第一個動作，不是鳴槍；時間不能和電子計時成績直接比較。' : '不是電子計時：影片裡的時間不能和電子計時的成績直接比較。',
 ];
-const NOTE_TEXT = { swap_or_miss: '可能左右腳對調或漏了一步，請看回放確認', extrapolated: '著地點在標記範圍外很遠（外插），步長信心低', double_support: '騰空時間是負的：兩腳同時在地上', order: '著地位置沒有沿跑的方向前進' };
-
 /** 一個 est 的元素：可以顯示 → estEl（量測也附 ±）；不顯示 → 「—」按鈕，點了說明原因（data-why）。 */
 export function estNode(e, m = {}, why = '') {
   const x = readableInputs(withoutC12(e));
@@ -88,7 +87,8 @@ export function errChart(host, cfg) {
 export const legend = (items) => h('div', { class: 'chart-legend' }, items.map(([name, color]) => h('span', { class: 'key' }, h('i', { style: { background: color } }), name)));
 
 // ---------- 1. 標頭 ----------
-export function renderHead(host, r, meta) {
+/** bare：這個分級一個數字都不顯示 → 不寫信心，也不寫 C1（「這些數字」）。 */
+export function renderHead(host, r, meta, bare) {
   host.textContent = '';
   const q = r.quality, d = meta.at || new Date();
   const b = (id, t) => h('span', { class: 'sprint-badge', 'data-badge': id }, t);
@@ -98,8 +98,24 @@ export function renderHead(host, r, meta) {
     h('div', { class: 'sprint-badges' },
       b('fps', `有效幀率 ${fin(q.fpsEff) ? q.fpsEff.toFixed(0) : '—'} fps`),
       b('scale', `比例尺 ${q.lengthOk ? `${SCALE_NAME[r.calib.kind]}${pct != null ? ` ±${pct} %` : ''}` : r.calib?.kind && r.calib.kind !== 'none' ? '不採用' : '沒有'}`),
-      b('conf', `信心：時間 ${confName(q.timeConf)}／距離 ${confName(q.lengthOk ? q.lengthConf : null)}`)),
-    h('p', { class: 'fine', id: 'sprint-c1' }, NOTES.C1));
+      bare ? null : b('conf', `信心：時間 ${confName(q.timeConf)}／距離 ${confName(q.lengthOk ? q.lengthConf : null)}`)),
+    bare ? null : h('p', { class: 'fine', id: 'sprint-c1' }, NOTES.C1));
+}
+
+// ---------- 上線分級還沒有任何數字時的說明 ----------
+export function renderEmpty(host, r) {
+  host.textContent = '';
+  put(host, head('這一版還不顯示任何數字'),
+    h('p', { id: 'sprint-tier-note' }, '每一項數字都要先用真實影片驗證過才會顯示。短跑還在驗證中，目前沒有任何一項通過。'),
+    h('p', {}, '現在可以做的：'),
+    h('ul', { class: 'sprint-list' },
+      h('li', {}, '放慢回放，或一格一格看。'),
+      h('li', {}, '直接跳到每一次著地。著地是程式判斷的，可能漏掉或多出一次，可以在「手動修正」改。'),
+      r.pose.hasWorld ? h('li', {}, '從不同的角度看 3D 人形。') : null));
+}
+export function renderJumps(host, r) {
+  host.textContent = '';
+  put(host, r.steps.map(s => h('button', { type: 'button', class: 'btn small', 'data-goto': String(s.tTouch) }, `第 ${s.index} 次著地`)));
 }
 
 // ---------- 2. 摘要磚 ----------
@@ -154,12 +170,12 @@ export function renderSteps(host, r, { firstFoot = null } = {}) {
   };
   const row = (s, i, last) => {
     const flagged = r.sanity.some(x => x.step === s.index);
-    const notes = [...new Set([...s.flags, ...(r.base?.steps?.[i]?.notes || [])].map(n => NOTE_TEXT[n]).filter(Boolean))];
+    const notes = stepNotes(r, i);
     if (flagged) notes.push('合理性檢查有標出這一步');
     const conf = stepConf(r, i);
     return put(h('tr', { role: 'row', 'data-step': String(s.index), class: conf ? 'sprint-c-' + conf : null }),
       h('th', { scope: 'row', role: 'rowheader' }, `${last ? '最後一次著地' : `第 ${s.index} 步`}`, h('small', {}, footName(s.foot, firstFoot))),
-      td('著地（秒）', '', h('button', { type: 'button', class: 'btn small ghost', 'data-goto': String(s.tTouch), 'aria-label': `回放跳到 ${fmtNum(s.tTouch, 3)} 秒` }, fmtNum(s.tTouch, 3))),
+      td('著地（秒）', '', s.td.show ? estNode(s.td, { name: '著地時刻', digits: 3 }) : null, h('button', { type: 'button', class: 'btn small ghost', 'data-goto': String(s.tTouch), 'aria-label': `回放跳到第 ${s.index} 次著地` }, s.td.show ? '看這一格' : `第 ${s.index} 次著地`)),
       STEP_KEYS.map(k => td(HEADS[k], '', last && ['flight', 'length', 'freq', 'stepSpeed'].includes(k) && !s.m[k].show ? h('span', { class: 'sprint-none' }, '沒有下一步') : estNode(s.m[k], { ...METRICS[k], unit: '' }, whyHidden(s.m[k], METRICS[k].gate, r)))),
       Object.keys(POINTS).map(p => angleCell(s, p)),
       td('備註', 'sprint-notes' + (notes.length ? '' : ' sprint-empty'), notes.join('；')));
@@ -176,9 +192,9 @@ export function renderSteps(host, r, { firstFoot = null } = {}) {
       h('tfoot', { role: 'rowgroup' }, r.steps.slice(n).map((s, i) => row(s, n + i, true))))),
     h('p', { class: 'fine sprint-why', id: 'sprint-why', role: 'status', hidden: true }),
     fine('sprint-length-note', `底色表示時間的信心（深＝低）。步長是腳尖到腳尖；著地距離是著地那一刻腳尖在質心前方多遠（用腳尖）。${NOTES.C12}。`),
-    fine('sprint-c13', '騰空÷觸地：', NOTES.C13),
+    any(s => s.m.fcRatio.level !== 'hidden') ? fine('sprint-c13', '騰空÷觸地：', NOTES.C13) : null,
     any(s => s.m.tdDist.show) ? h('p', { class: 'fine sprint-c14' }, NOTES.C14) : null,
-    fine('sprint-c6', '觸地中點是時間的一半，不是質心在腳正上方的時刻。', NOTES.C6), c3(r));
+    any(s => Object.values(s.angles).some(a => Object.values(a).some(e => e.level !== 'hidden'))) ? fine('sprint-c6', '觸地中點是時間的一半，不是質心在腳正上方的時刻。', NOTES.C6) : null, c3(r));
 }
 /** 點「—」：把原因放在被點的那一格裡（手機上才看得到），整頁只有一則。 */
 export function showWhy(view, btn) {
@@ -189,6 +205,8 @@ export function showWhy(view, btn) {
 
 // ---------- 7. 起跑、分段、飛行區 ----------
 const kvRow = (name, ...k) => put(h('li', { class: 'sprint-row' }), h('span', { class: 'sprint-row-k' }, name), put(h('span', { class: 'sprint-row-v' }), k));
+/** 分段的時刻看的是哪一點通過標記：質心估不準時整支改用髖。 */
+const byCom = (r) => (r.com?.source === 'hip' ? '以兩髖中點通過標記為準（質心估不準）' : '以質心通過標記為準');
 const T3 = { unit: '秒', digits: 3 };
 export function renderStart(host, r, seek) {
   host.hidden = !r.start; host.textContent = '';
@@ -201,7 +219,7 @@ export function renderSplits(host, r) {
   host.textContent = '';
   if (r.mode === 'flyzone' && r.fly) {
     const f = r.fly, m2 = { unit: 'm/s', digits: 2 };
-    put(host, head('飛行區', '以質心通過標記為準'),
+    put(host, head('飛行區', byCom(r)),
       h('ul', { class: 'sprint-rows', id: 'sprint-fly' },
         kvRow('區長（你填的）', `${f.lengthM} m`),
         kvRow('飛行區時間', estNode(f.time, METRICS.flyTime)), kvRow('飛行區平均速度', estNode(f.speed, METRICS.flySpeed)),
@@ -211,7 +229,7 @@ export function renderSplits(host, r) {
     return;
   }
   const start = r.mode === 'start';
-  put(host, head('分段時間', '以質心通過標記為準'));
+  put(host, head('分段時間', byCom(r)));
   if (!r.splits.length) { put(host, h('p', { class: 'fine' }, r.quality.cameraMoving ? '鏡頭有移動，不給分段。' : r.calib.kind === 'height' ? '身高換算沒有實體的標記，不給分段。' : '沒有可用的地面標記，不給分段。')); return; }
   put(host, h('div', { class: 'table-wrap' }, h('table', { class: 'sprint-split-table' },
     h('thead', {}, h('tr', {}, ['標記', ...(start ? ['從第一個動作起算'] : []), '和前一個標記之間'].map(t => h('th', { scope: 'col' }, t)))),
@@ -276,7 +294,7 @@ export function renderSanity(host, r) {
     r.sanity.length ? h('ul', { class: 'sprint-list' }, r.sanity.map(s => h('li', { 'data-sanity': s.id }, s.text))) : h('p', { class: 'fine', id: 'sprint-sanity-none' }, '沒有標出任何項目。'),
     fine('sprint-c9', NOTES.C9));
 }
-export function renderQuality(host, r, meta) {
+export function renderQuality(host, r, meta, lim) {
   const q = r.quality || {}, c = r.calib || {}, G = r.base?.ground, kv = h('dl', { class: 'kv' });
   const add = (k, v) => kv.append(h('dt', {}, k), h('dd', {}, v)), pc = (x) => `±${(x * 100).toFixed(1)} %`;
   host.textContent = '';
@@ -297,15 +315,16 @@ export function renderQuality(host, r, meta) {
   for (const p of [...(q.problems || []), ...(c.noLength ? [{ id: 'calib_' + c.noLength.id, text: c.noLength.text, level: 'bad' }] : []), ...(c.warnings || []).map(w => ({ ...w, id: 'calib_' + w.id }))]) if (p.text && !seen.has(p.text)) { seen.add(p.text); list.push(p); }
   // 沒有標記時，說明可能來自 v1（no_markers）或校正（ground_no_markers）：同一件事，用同一個代號
   put(host, head('資料品質'), kv, list.map(p => h('p', { class: 'notice' + (p.level === 'bad' ? ' bad' : p.level === 'info' ? ' info' : ''), 'data-problem': p.id === 'ground_no_markers' ? 'no_markers' : p.id }, p.text)),
-    h('details', { class: 'sprint-limits-mini' }, h('summary', {}, '六個限制'), h('ol', { class: 'sprint-list' }, LIMITS.map(t => h('li', {}, t)))));
+    h('details', { class: 'sprint-limits-mini' }, h('summary', {}, '六個限制'), h('ol', { class: 'sprint-list' }, lim.map(t => h('li', {}, t)))));
 }
 
 // ---------- 13. 手動修正（v1 的卡） ----------
 export function renderEdit(host, r, sel) {
   host.textContent = '';
-  const c = r.base?.contacts?.[sel], b = (k, t, ghost) => h('button', { type: 'button', class: 'btn small' + (ghost ? ' ghost' : ''), 'data-edit': k }, t);
+  const c = r.base?.contacts?.[sel], s = r.steps[sel], b = (k, t, ghost) => h('button', { type: 'button', class: 'btn small' + (ghost ? ' ghost' : ''), 'data-edit': k }, t);
   put(host, head('手動修正', c ? `第 ${sel + 1} 次著地（點時間軸的區段可以換）` : ''),
     // 觸地時間不給的時候，離地時刻也不顯示、不能調（不然相減就得到被隱藏的觸地時間，v1 審查第 1 項）
-    c ? fine('sprint-edit-times', `著地 ${fmtNum(c.tTouch, 3)} 秒${c.tOff != null ? `、離地 ${fmtNum(c.tOff, 3)} 秒` : ''}${c.edited ? '（已修改）' : ''}`) : null,
-    put(h('div', { class: 'sprint-edit-row' }), b('touch-', '著地 −1 格'), b('touch+', '著地 +1 格'), c?.tOff != null ? [b('off-', '離地 −1 格'), b('off+', '離地 +1 格')] : null, b('remove', '刪除這次著地', true), b('add', '在目前時間新增一次著地', true)));
+    s?.td.show ? h('p', { class: 'sprint-edit-times', id: 'sprint-edit-times' }, '著地 ', estNode(s.td, { ...T3, name: '著地時刻' }), s.to.show ? ['　離地 ', estNode(s.to, { ...T3, name: '離地時刻' })] : null) : null,
+    c?.edited ? fine('sprint-edit-mark', c.added ? `這是手動新增的著地。${c.tOff != null && !s.to.show ? '要給觸地、騰空時間，請先把回放停在腳離開地面的那一格，再按「離地＝目前這一格」。' : ''}` : '這次著地手動改過。') : null,
+    put(h('div', { class: 'sprint-edit-row' }), b('touch-', '著地 −1 格'), b('touch+', '著地 +1 格'), s?.to.show ? [b('off-', '離地 −1 格'), b('off+', '離地 +1 格')] : null, c?.added && c.tOff != null ? b('off-set', '離地＝目前這一格') : null, b('remove', '刪除這次著地', true), b('add', '在目前時間新增一次著地', true)));
 }

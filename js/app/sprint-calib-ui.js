@@ -6,7 +6,8 @@ import { buildGround } from '../sports/sprint/ground.js';
 import { buildCalib } from '../sports/sprint/calib.js';
 import { TRACK_PRESETS } from '../sports/sprint/presets.js';
 import { MODES } from '../sports/sprint/modes.js';
-import { levelFor, gateInfo } from '../sports/sprint/gates.js';
+import { levelFor, gateInfo, anyOpen } from '../sports/sprint/gates.js';
+import { problemTexts } from '../sports/sprint/texts.js';
 import { RELEASE } from '../sports/sprint/session.js';
 
 const fin = Number.isFinite;
@@ -20,6 +21,10 @@ export function openModes(tier) {
   return [...out, 'fly'];
 }
 export const heightOpen = (tier) => gateInfo('heightScale', { tier }).level !== 'hidden';
+/** 這個分級會不會顯示任何數字；不會的時候，設定與標記畫面都不提「數字」。 */
+export const givesNumbers = (tier) => tier === 'full' || anyOpen();
+/** 跑道畫線的距離還沒有對過現行規則的原文（15.2）：只在測試入口。 */
+const presetsOpen = (tier) => tier === 'full';
 const modeName = (v) => MODES[v === 'fly' ? 'pass' : v].name;
 /** 飛行區要離多遠（1 倍鏡頭水平視角約 65°）：D ≥ (區長 + 2) ÷ 1.27。 */
 export const zoneDistance = (L) => Math.round((L + 2) / 1.27 * 2) / 2;
@@ -43,7 +48,7 @@ export function readSettings(s, tier) {
     mode: mode === 'fly' ? 'pass' : mode, slow: Number(s.slow) || 1, model: ['lite', 'full', 'heavy'].includes(s.model) ? s.model : 'heavy',
     heightM: cm >= 100 && cm <= 230 ? cm / 100 : null, massKg: kg >= 20 && kg <= 200 ? kg : null,
     scale: s.scale === 'height' && heightOpen(tier) && mode !== 'flyzone' ? 'height' : 'markers',
-    markers, preset: presetOf(s.preset) ? s.preset : null, D: D >= 2 && D <= 60 ? { value: D, sd: D * 0.1 } : null, wide: s.wide === 'on', foot: s.foot === 'L' || s.foot === 'R' ? s.foot : null, zone: Number(s.zone) || 10,
+    markers, numbers: givesNumbers(tier), preset: presetsOpen(tier) && presetOf(s.preset) ? s.preset : null, D: D >= 2 && D <= 60 ? { value: D, sd: D * 0.1 } : null, wide: s.wide === 'on', foot: s.foot === 'L' || s.foot === 'R' ? s.foot : null, zone: Number(s.zone) || 10,
   };
 }
 /** 設定有沒有問題（分析之前就說，不要讓使用者白等）；沒有問題 → null。 */
@@ -58,7 +63,8 @@ export function settingsProblem(s) {
 export function settingsForm(S, { tier, onSave }) {
   const opt = (v, label, cur) => h('option', { value: v, selected: String(cur) === String(v) ? true : null }, label);
   const field = (label, ctl, small) => h('label', { class: 'field' }, h('span', {}, label), ctl, small ? h('small', {}, small) : null);
-  const modes = openModes(tier), useH = heightOpen(tier);
+  const modes = openModes(tier), useH = heightOpen(tier), numbers = givesNumbers(tier), usePre = presetsOpen(tier), useMass = gateInfo('fvSplits', { tier }).level !== 'hidden';
+  if (!usePre) S.preset = '';
   if (!modes.includes(S.mode)) S.mode = 'fly';
   const input = (name, o = {}) => h('input', { name, type: 'number', inputmode: 'decimal', value: S[name] ?? null, ...o });
   const zoneF = field('飛行區的長度', h('select', { name: 'zone' }, ZONES.map(z => opt(z, `${z} m`, S.zone ?? 10))));
@@ -67,7 +73,7 @@ export function settingsForm(S, { tier, onSave }) {
   const preSel = h('select', { name: 'preset' }, opt('', '自訂距離', S.preset ?? ''), TRACK_PRESETS.map(p => opt(p.id, p.name, S.preset)));
   const dists = h('div', { class: 'sprint-dists', id: 'sprint-dists' }), preNote = h('p', { class: 'fine', id: 'sprint-preset-note', hidden: true }), modeNote = h('p', { class: 'fine', id: 'sprint-mode-note' });
   const markBox = h('div', { id: 'sprint-markers' },
-    h('div', { class: 'fields' }, field('地上的標記數', nSel), field('跑道上的畫線', preSel, '選了會帶出距離與放法；點還是要自己點。')), preNote, dists);
+    h('div', { class: 'fields' }, field('地上的標記數', nSel), usePre ? field('跑道上的畫線', preSel, '選了會帶出距離與放法；點還是要自己點。') : null), preNote, dists);
   const form = h('form', { id: 'sprint-settings', class: 'card sprint-settings', autocomplete: 'off' },
     h('h2', {}, '這段影片的設定'),
     h('div', { class: 'fields' },
@@ -80,18 +86,18 @@ export function settingsForm(S, { tier, onSave }) {
     h('details', { class: 'sprint-more', id: 'sprint-more' }, h('summary', {}, '更多設定（選填）'),
       h('div', { class: 'fields' },
         field(useH ? '身高（公分）' : '身高（公分，做合理性檢查用）', input('height', { min: '100', max: '230', step: '1', placeholder: '例如 175' })),
-        field('體重（公斤，只給力—速度計算用）', input('mass', { min: '20', max: '200', step: '0.5', placeholder: '例如 65' })),
+        useMass ? field('體重（公斤，只給力—速度計算用）', input('mass', { min: '20', max: '200', step: '0.5', placeholder: '例如 65' })) : null,
         field('鏡頭離跑道（公尺）', input('camD', { min: '2', max: '60', step: '0.5', placeholder: '步測的距離' }), '標記不在跑者那條線上時用來修正。'),
         field('第一步是哪一隻腳', h('select', { name: 'foot' }, opt('', '不填（稱奇數步／偶數步）', S.foot ?? ''), opt('L', '左腳', S.foot), opt('R', '右腳', S.foot))),
-        h('label', { class: 'sprint-check' }, h('input', { type: 'checkbox', name: 'wide', checked: S.wide === 'on' ? true : null }), h('span', {}, '用了超廣角（0.5×）鏡頭：不給長度與速度'))),
-      h('p', { class: 'fine' }, '身高與體重只存在這台裝置上，不會寫進紀錄或 CSV。')));
+        h('label', { class: 'sprint-check' }, h('input', { type: 'checkbox', name: 'wide', checked: S.wide === 'on' ? true : null }), h('span', {}, numbers ? '用了超廣角（0.5×）鏡頭：不給長度與速度' : '用了超廣角（0.5×）鏡頭'))),
+      h('p', { class: 'fine' }, `${useMass ? '身高與體重' : '身高'}只存在這台裝置上，不會寫進紀錄或 CSV。`)));
 
   function redraw() {
     const n = Number(S.nMarkers) || 2, def = defaultDists(S), P = presetOf(S.preset);
     zoneF.hidden = S.mode !== 'flyzone';
     if (scaleF) scaleF.hidden = S.mode === 'flyzone';
     markBox.hidden = S.scale === 'height' && useH && S.mode !== 'flyzone';
-    preNote.hidden = !P; preNote.textContent = P ? `${P.note ? P.note + ' ' : ''}只適用標準 400 m 跑道；學校操場的畫線可能不準。` : '';
+    preNote.hidden = !P; preNote.textContent = P ? P.note : '';
     const L = Number(S.zone) || 10;
     modeNote.textContent = S.mode === 'flyzone' ? `兩個標記放在區的兩端，都要在畫面內、外側各留 1 公尺以上；鏡頭離跑道至少 ${zoneDistance(L)} 公尺${L >= 20 ? '，而且要用 4K 拍' : ''}。先助跑，等速通過。`
       : S.mode === 'start' ? '從預備不動開始拍，拍到跑出畫面。' : '任何速度通過畫面都可以；分析畫面裡的幾步。';
@@ -131,14 +137,14 @@ export function createCalibView(ctx) {
     E.host = h('div', { class: 'card', id: 'sprint-calib-host' }), E.info = h('div', { class: 'card', id: 'sprint-calib-info', hidden: true }));
   ctx.registerView('sprint-calib', view);
   const ask = (...btns) => new Promise((res) => { E.info.append(h('div', { class: 'actions' }, btns.map(([id, text, v, cls]) => h('button', { type: 'button', class: 'btn ' + (cls || ''), id, onclick: () => res(v) }, text)))); });
-  const skipText = (s) => (s.mode === 'flyzone' ? '沒有標記，改用途中跑' : '跳過，只看時間');
+  const skipText = (s) => (s.mode === 'flyzone' ? '沒有標記，改用途中跑' : s.numbers ? '跳過，只看時間' : '跳過，只看回放');
 
   async function pick(canvas, s, initial) {
     ctx.show('sprint-calib');
     view.querySelector('#sprint-calib-title').focus({ preventScroll: true });
     let skipped = false; const ac = new AbortController(), lines = s.markers.filter(p => p.place === 'b').length;
     E.info.hidden = false; E.info.textContent = '';
-    E.info.append(h('p', { class: 'fine' }, s.mode === 'flyzone' ? '飛行區計時一定要有區兩端的標記。' : '沒有標記時沒有步長、速度與分段，只有時間類的數字。'), h('button', { type: 'button', class: 'btn ghost', id: 'sprint-skip', onclick: () => { skipped = true; ac.abort(); } }, skipText(s)));
+    E.info.append(h('p', { class: 'fine' }, s.mode === 'flyzone' ? '飛行區計時一定要有區兩端的標記。' : s.numbers ? '沒有標記時沒有步長、速度與分段，只有時間類的數字。' : '這一版還不顯示數字，跳過標記也可以看回放（地面線改由腳的位置推估）。'), h('button', { type: 'button', class: 'btn ghost', id: 'sprint-skip', onclick: () => { skipped = true; ac.abort(); } }, skipText(s)));
     const ask1 = async (frame, labels, hint, init) => { E.hint.textContent = `${hint}按住可以放大、拖曳微調。`; return pickPoints(E.host, frame, { labels, min: labels.length, max: labels.length, hint: '點下面說的那一點', doneLabel: '完成標記', signal: ac.signal, initial: init }); };
     // 共用的點選元件會在前面加序號，名稱不能用數字開頭（「1 0 m」會看成 10 m）
     const name = (p, i, end) => (p.place === 'b' ? `線（${p.m} m）${end}` : `標記（${p.m} m）`);
@@ -165,7 +171,7 @@ export function createCalibView(ctx) {
     if (G.kind === 'proj3') add('各段比例尺', G.consistent ? '一致' : `相差 ${(G.segDiff * 100).toFixed(0)}%（已用近大遠小修正）`);
     const rel = C.ok ? C.scaleRel(width / 2) : NaN;
     if (fin(rel)) add('比例尺的誤差（畫面中央）', `±${(rel * 100).toFixed(1)} %`);
-    const seen = new Set(), notes = [...G.warnings, ...(C.warnings || []), ...(C.noLength ? [{ ...C.noLength, level: 'bad' }] : [])].filter(w => w.text && !seen.has(w.text) && seen.add(w.text));
+    const seen = new Set(), notes = problemTexts([...G.warnings, ...(C.warnings || []), ...(C.noLength ? [{ ...C.noLength, level: 'bad' }] : [])], s.numbers).filter(w => w.text && !seen.has(w.text) && seen.add(w.text));
     const edge = s.mode === 'flyzone' && mid.some(m => m.x < width * 0.05 || m.x > width * 0.95);
     if (edge) notes.push({ id: 'edge', level: 'bad', text: '有標記太靠近畫面邊緣（要離邊緣 5 % 以上），飛行區計時不能用。' });
     E.info.append(h('h2', {}, '比例尺'), kv, ...notes.map(w => h('p', { class: 'notice' + (w.level === 'bad' ? ' bad' : w.level === 'info' ? ' info' : ''), 'data-ground': w.id }, w.text)));

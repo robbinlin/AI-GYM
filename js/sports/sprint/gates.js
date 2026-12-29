@@ -5,6 +5,8 @@
 //   gateInfo(key, ctx)      → { level, reason }：同上，另外說明為什麼不給
 //   gateEst(key, ctx, e)    → est：把模組算好的 est 套上等級與 ± 上限；不顯示的數字（value、err、rel、inputs）在這裡就拿掉
 //   hiddenEst(reason)       → 沒有數字的 est
+//   anyOpen(source)         → 上線分級有沒有任何一項打開
+//   CANDIDATES              → 合成資料的涵蓋率合格、等真實影片驗證的項目（只是紀錄，閘門不讀它）
 //
 //   ctx：{ source（姿勢來源，預設 mediapipe）, tier（'full'＝測試入口）, fps（有效幀率）, mode（'start'|'flyzone'|'pass'）,
 //          scope（'step' 單步，預設；'mean' 全段平均）, n（平均用了幾步）, nPerFoot（兩隻腳裡次數較少的）, durSec（連續有效質心的秒數）,
@@ -21,8 +23,8 @@ export const MIN_PER_FOOT = 3;      // 兩腳差：每隻腳至少 3 次著地
 export const MIN_COM_SEC = 0.5;     // 速度曲線：至少 0.5 秒連續的有效質心
 export const C12 = '只用合成資料驗證過';
 
-/** 差值類的指標（值可以接近 0）用絕對上限，不用「誤差 ÷ 數值」：公尺、度、百分點。 */
-export const ABS_CAP = { tdDist: 0.08, angTrunk: 8, angShank: 8, angThigh: 8, angKnee: 8, angHip: 8, asymTime: 5, asymLength: 5 };
+/** 差值類的指標（值可以接近 0）用絕對上限，不用「誤差 ÷ 數值」：秒、公尺、度、百分點。 */
+export const ABS_CAP = { tdTime: 0.06, tdDist: 0.08, angTrunk: 8, angShank: 8, angThigh: 8, angKnee: 8, angHip: 8, asymTime: 5, asymLength: 5 };
 
 /**
  * 第 6 節的等級（通過 11.4 的真實影片門檻之後）；只給測試入口 tier: 'full' 用。
@@ -47,6 +49,7 @@ export const GATES_VALIDATED = {
   splitStart: { fps: ['estimate', 'estimate', 'estimate', 'hidden'], needs: 'markers', modes: ['start'] },
   flyTime: { fps: ['estimate', 'estimate', 'estimate', 'estimate'], needs: 'markers', modes: ['flyzone'] },
   flySpeed: { fps: ['estimate', 'estimate', 'estimate', 'estimate'], needs: 'markers', modes: ['flyzone'] },
+  tdTime: { fps: ['estimate', 'estimate', 'estimate', 'estimate'] },                      // 影片裡的著地時刻（離地時刻另外還要給觸地時間）
   angTrunk: { fps: ['estimate', 'estimate', 'estimate', 'hidden'], midOnly: [2] },
   angShank: { fps: ['estimate', 'estimate', 'hidden', 'hidden'] },
   angThigh: { fps: ['estimate', 'estimate', 'hidden', 'hidden'] },
@@ -59,13 +62,10 @@ export const GATES_VALIDATED = {
 };
 
 /**
- * 上線分級：每個姿勢來源各自的證據（11.4）。目前沒有任何真實影片。
- * 除了 11.4，還有一條整合時加的規則：± 的 2σ 涵蓋率在最不利的非理想形狀下也要 ≥ 90 %（11.2 的 T-COV；不是合計，是每一種形狀單獨看），
- * 沒達到就是 hidden。v1 的 RELEASE 準備顯示的幾項裡，只剩標記之間的時間達到（estimate，固定帶 C12）：
- *   所有形狀一起開時（40 個種子）：每步步長 88、平均步長 88、每步速度的平均 87、平均速度 86 %；平均步頻與平均步的時間 92 %，但 24 個種子時是 89.7 %，在界線上，算沒達到。
- *   標記之間的時間：最不利的形狀 93.8 %。
- * 步的時間和步頻是同一個量（倒數），一起決定。單步與平均共用一個鍵，平均沒達到就整項不顯示。
- * 把一項從 hidden 打開是一次獨立的提交，訊息指向 docs/sprint/TEST_REPORT.md 的證據。沒有列在這裡的來源、沒有列出的項目一律 hidden。
+ * 上線分級：每個姿勢來源各自的證據（11.4）。目前沒有任何真實影片，所以全部是 hidden（規則只寫在 SPEC_V2 5.3：合成資料不能讓任何一項離開 hidden）。
+ * 合成資料的涵蓋率只決定哪些項目「有資格」去做真實影片的驗證，見下面的 CANDIDATES。
+ * 把一項從 hidden 打開是一次獨立的提交，訊息指向 docs/sprint/TEST_REPORT.md 的真實影片證據。沒有列在這裡的來源、沒有列出的項目一律 hidden。
+ * 單步與全段平均的誤差不一樣（平均只剩頭尾兩個事件），所以各有自己的鍵：scope: 'mean' 看 MEAN_KEY 對應的那一個。
  */
 export const GATES = {
   mediapipe: {
@@ -82,10 +82,11 @@ export const GATES = {
     stepSpeed: 'hidden',
     tdDist: 'hidden',
     comSpeed: 'hidden',
-    splitSeg: 'estimate',
+    splitSeg: 'hidden',
     splitStart: 'hidden',
     flyTime: 'hidden',
     flySpeed: 'hidden',
+    tdTime: 'hidden',
     angTrunk: 'hidden',
     angShank: 'hidden',
     angThigh: 'hidden',
@@ -95,9 +96,40 @@ export const GATES = {
     heightScale: 'hidden',
     fvSplits: 'hidden',
     fvVideo: 'hidden',
+    contactMean: 'hidden',
+    flightMean: 'hidden',
+    stepTimeMean: 'hidden',
+    freqMean: 'hidden',
+    lengthMean: 'hidden',
+    stepSpeedMean: 'hidden',
   },
 };
+/** 全段平均在上線分級看的鍵。 */
+export const MEAN_KEY = { contact: 'contactMean', flight: 'flightMean', stepTime: 'stepTimeMean', freq: 'freqMean', length: 'lengthMean', stepSpeed: 'stepSpeedMean' };
 
+/**
+ * 候選：± 的 2σ 涵蓋率在合成資料的每一格（三種模式 × 四種幀率，所有非理想形狀一起開；以及最極端的著地減速）都 ≥ 90 % 的項目，和它還要通過 11.4 的哪一項。
+ * 只是紀錄：沒有任何程式用它決定等級，列在這裡不代表可以顯示。needs：11.4 的項目代號；worst：最差的一格的涵蓋率（%，TEST_REPORT.md 10.6，步數很少的格子不算）。
+ * 沒有列的都不合格或沒辦法用這個方法檢查，理由也在 10.6。
+ */
+export const CANDIDATES = {
+  tdTime: { needs: 'A', worst: 91 },
+  stepTime: { needs: 'A', worst: 97 },
+  freq: { needs: 'A', worst: 96 },
+  stepTimeMean: { needs: 'A', worst: 97 },
+  freqMean: { needs: 'A', worst: 98 },
+  length: { needs: 'C', worst: 95 },
+  lengthMean: { needs: 'C', worst: 96 },
+  stepSpeed: { needs: 'C', worst: 97 },
+  stepSpeedMean: { needs: 'C', worst: 97 },
+  splitSeg: { needs: 'C', worst: 92 },
+  flyTime: { needs: 'F', worst: 92 },
+  flySpeed: { needs: 'F', worst: 92 },
+  splitStart: { needs: 'S', worst: 98 },
+  startClear: { needs: 'S', worst: 96 },
+  comSpeed: { needs: 'M', worst: 94 },
+  angTrunk: { needs: 'G', worst: 99 },
+};
 const RANK = { measure: 0, estimate: 1, hidden: 2 };
 const own = (o, k) => (o != null && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
 
@@ -115,7 +147,7 @@ export function gateInfo(key, ctx = {}) {
   const mean = ctx.scope === 'mean';
   // 1. 證據
   if (ctx.tier !== 'full') {
-    const g = own(own(GATES, ctx.source ?? 'mediapipe'), key);
+    const g = own(own(GATES, ctx.source ?? 'mediapipe'), mean ? own(MEAN_KEY, key) ?? key : key);
     lim.push([LEVELS.includes(g) ? g : 'hidden', '這一項還沒有用真實影片驗證過，不顯示']);
   }
   // 2. 幀率
@@ -147,6 +179,7 @@ export function gateInfo(key, ctx = {}) {
   for (const l of lim) if (RANK[l[0]] > RANK[out[0]]) out = l;
   return { level: out[0], reason: out[0] === 'hidden' ? out[1] : '' };
 }
+export const anyOpen = (source = 'mediapipe') => Object.values(own(GATES, source) ?? {}).some(g => g !== 'hidden');
 export function levelFor(key, ctx) { return gateInfo(key, ctx).level; }
 
 export const hiddenEst = (reason) => est(null, null, { level: 'hidden', hiddenReason: reason || undefined });

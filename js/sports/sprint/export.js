@@ -128,6 +128,16 @@ export function stepConf(r, i) {
   if (r.sanity.some(s => s.step === i + 1)) return 'low';
   return r.base?.steps?.[i]?.conf?.time ?? r.base?.quality?.timeConf ?? null;
 }
+/** 結果裡有沒有任何一個會顯示的數字。 */
+export const hasNumbers = (r) => { const any = (v) => !!v && typeof v === 'object' && ('level' in v && 'show' in v ? v.show : Object.values(v).some(any)); return !!r?.ok && [r.steps.map(s => [s.m, s.angles, s.td, s.to]), r.splits, r.fly, r.start, r.asym, r.summary].some(any); };
+/** 備註說到哪一項數字；那一項這一步沒有顯示時，備註也不寫（「騰空是負的」等於說出隱藏數字的正負）。 */
+const NOTE_NEEDS = { extrapolated: 'length', double_support: 'flight' };
+const NOTE_TEXT = { swap_or_miss: '可能左右腳對調或漏了一步，請看回放確認', extrapolated: '著地點在標記範圍外很遠（外插），步長信心低', double_support: '騰空時間是負的：兩腳同時在地上', order: '著地位置沒有沿跑的方向前進' };
+/** 第 i 步的備註（文字）。逐步表與 CSV 共用。 */
+export function stepNotes(r, i) {
+  const s = r.steps[i];
+  return [...new Set([...s.flags, ...(r.base?.steps?.[i]?.notes || [])].filter(n => !NOTE_NEEDS[n] || s.m[NOTE_NEEDS[n]].show).map(n => NOTE_TEXT[n]).filter(Boolean))];
+}
 export const confName = (c) => CONF[c] || '—';
 
 // ---------- CSV ----------
@@ -142,12 +152,12 @@ const V1_ANG = { '著地小腿角': 'shank', '著地軀幹角': 'trunk' };
 const NEW_COLS = { '著地距離_公尺': ['tdDist', 3], '支撐比例': ['duty', 3], '騰空觸地比': ['fcRatio', 3] };
 const angCols = Object.entries(POINTS).flatMap(([p, pn]) => Object.entries(ANGLES).map(([k, kn]) => [`${pn}_${kn}_度`, p, k])).filter(([, p, k]) => !(p === 'td' && (k === 'shank' || k === 'trunk')));   // 著地的小腿角、軀幹角已經是 v1 的欄位
 const trio = (n) => [n + '_誤差', n + '_等級'];
-export const CSV_V2_EXTRA = ['腳', ...Object.keys(V1_COLS).flatMap(trio), ...Object.keys(V1_ANG).flatMap(trio), ...Object.keys(NEW_COLS).flatMap(n => [n, ...trio(n)]), ...angCols.flatMap(([n]) => [n, ...trio(n)]), '合理性記號'];
+export const CSV_V2_EXTRA = ['腳', ...Object.keys(V1_COLS).flatMap(trio), ...Object.keys(V1_ANG).flatMap(trio), ...Object.keys(NEW_COLS).flatMap(n => [n, ...trio(n)]), ...angCols.flatMap(([n]) => [n, ...trio(n)]), ...trio('著地_秒'), ...trio('離地_秒'), '合理性記號'];
 
 /** 檔頭的註解列（9.5）。 */
 export function csvHeader(r, o = {}) {
   const p = r.calib.parts || {}, pc = (x) => (fin(x) ? `${(x * 100).toFixed(1)} %` : '—');
-  return [NOTES.C1, o.demo ? NOTES.C11 : null, NOTES.C12, `模式：${MODES[r.mode].name}`, `有效幀率：${fin(r.quality.fpsEff) ? r.quality.fpsEff.toFixed(0) : '—'} fps`, `姿勢來源：${r.pose.source}${r.pose.model ? `（${r.pose.model}）` : ''}`,
+  return [NOTES.C1, hasNumbers(r) ? null : '這次沒有可以顯示的數字：數字的格子都是空的', o.demo ? NOTES.C11 : null, NOTES.C12, `模式：${MODES[r.mode].name}`, `有效幀率：${fin(r.quality.fpsEff) ? r.quality.fpsEff.toFixed(0) : '—'} fps`, `姿勢來源：${r.pose.source}${r.pose.model ? `（${r.pose.model}）` : ''}`,
     `比例尺：${r.quality.lengthOk ? SCALE_NAME[r.calib.kind] : '沒有採用'}；整體 ±${pc(r.quality.scaleRel)}；標記 ${pc(p.marker)}；平面 ${pc(p.plane)}；透視 ${pc(p.persp)}；身高 ${pc(p.height)}`,
     `算法版本：${r.quality.algo}`, '誤差是 1 個標準差；空格＝沒有顯示的數字；「通過 N m」的列：著地_秒＝從第一個動作起算，步的時間_秒＝和前一個標記之間'].filter(Boolean).map(t => `# ${t.replace(/[\r\n]+/g, ' ')}`);
 }
@@ -161,7 +171,7 @@ export function sprintCsvV2(r, o = {}) {
   const put = (c, n, e, d) => { c[n] = num(e, d); c[n + '_誤差'] = errOf(e, d); c[n + '_等級'] = lvl(e); };
   if (r.start) {
     const s = r.start;
-    for (const [n, k] of [['第一個動作', 'tFirstMove'], ['後腳離地', 'tRearOff'], ['前腳離地（起跑離地）', 'tFrontOff']]) { const c = row(n); c['著地_秒'] = num(s[k], 3); rows.push(c); }
+    for (const [n, k] of [['第一個動作', 'tFirstMove'], ['後腳離地', 'tRearOff'], ['前腳離地（起跑離地）', 'tFrontOff']]) { const c = row(n); put(c, '著地_秒', s[k], 3); rows.push(c); }
     const c = row('起跑離地時間'); put(c, '步的時間_秒', s.clearanceSec, 3); put(c, '速度_公尺每秒', s.vAtClear, 2); put(c, '步長_公尺', s.firstStepM, 3); rows.push(c);
   }
   r.steps.forEach((s, i) => {
@@ -169,15 +179,15 @@ export function sprintCsvV2(r, o = {}) {
     const all = [...Object.values(s.m), ...Object.values(s.angles).flatMap(a => Object.values(a))];
     if (!v1 && !all.some(e => e.show)) return;                             // 最後一次著地：有數字才多一列
     const c = row(v1 ? '步' : '最後一次著地');
-    c['步'] = String(s.index); c['著地_秒'] = String(Number(s.tTouch.toFixed(3))); c['離地_秒'] = s.tOff != null && s.m.contact.show ? String(Number(s.tOff.toFixed(3))) : '';
+    c['步'] = String(s.index); put(c, '著地_秒', s.td, 3); put(c, '離地_秒', s.m.contact.show ? s.to : null, 3);
     for (const [n, [k, d]] of Object.entries({ ...V1_COLS, ...NEW_COLS })) put(c, n, s.m[k], d);
     for (const [n, k] of Object.entries(V1_ANG)) put(c, n, s.angles.td[k], 1);
     for (const [n, p, k] of angCols) put(c, n, s.angles[p][k], 1);
-    c['時間信心'] = CONF[stepConf(r, i)] || ''; c['步長信心'] = v1 && s.m.length.show ? (r.sanity.some(x => x.step === s.index) ? CONF.low : v1[at('步長信心')]) : ''; c['備註'] = v1 ? v1[at('備註')] : '';
+    c['時間信心'] = CONF[stepConf(r, i)] || ''; c['步長信心'] = v1 && s.m.length.show ? (r.sanity.some(x => x.step === s.index) ? CONF.low : v1[at('步長信心')]) : ''; c['備註'] = stepNotes(r, i).join('；');
     c['腳'] = s.foot === 'A' ? '奇' : '偶'; c['合理性記號'] = r.sanity.filter(x => x.step === s.index).map(x => x.id).join(' ');
     rows.push(c);
   });
-  for (const s of r.splits) { const c = row(`通過 ${s.m} m`); c['著地_秒'] = num(s.fromStart, 3); put(c, '步的時間_秒', s.segment, 3); rows.push(c); }
+  for (const s of r.splits) { const c = row(`通過 ${s.m} m`); put(c, '著地_秒', s.fromStart, 3); put(c, '步的時間_秒', s.segment, 3); rows.push(c); }
   if (r.fly) { const c = row(`飛行區 ${r.fly.lengthM} m`); put(c, '步的時間_秒', r.fly.time, 3); put(c, '速度_公尺每秒', r.fly.speed, 2); rows.push(c); }
   rows.forEach((c, i) => { c['列'] = String(i + 1); });
   const cols = [...head, ...CSV_V2_EXTRA];
@@ -194,8 +204,8 @@ export function summaryTextV2(r, o = {}) {
   L.push(`有效幀率 ${r.quality.fpsEff.toFixed(0)} fps｜比例尺：${r.quality.lengthOk ? SCALE_NAME[r.calib.kind] : '沒有'}`);
   if (r.calib.kind === 'height' && r.quality.lengthOk) L.push(NOTES.C3(scalePct(r) ?? '—'));
   if (r.mode === 'start' && shown.some(t => t.key === 'lastSplit')) L.push(NOTES.C4);
-  if (r.mode === 'flyzone') L.push(NOTES.C5);
-  L.push(NOTES.C12, NOTES.C1);
+  if (r.mode === 'flyzone' && shown.length) L.push(NOTES.C5);
+  if (shown.length) L.push(NOTES.C12, NOTES.C1);
   return L.join('\n');
 }
 

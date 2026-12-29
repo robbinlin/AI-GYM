@@ -17,7 +17,7 @@
 
 | 專案 | 授權 | 版權 | 來源 | 參考了什麼 |
 |---|---|---|---|---|
-| SprintLab | MIT | Copyright (c) 2025 Hadid | https://github.com/mvch1ne/sprintlab | 短跑 v2 的功能範圍與數個做法：橫線標記取它和腳的路徑的交點、體型梯度、位移積分的一致性檢查。程式依 `docs/sprint/SPEC_V2.md` 重新推導、自己寫，沒有移植任何一段 |
+| SprintLab | MIT | Copyright (c) 2025 Hadid | https://github.com/mvch1ne/sprintlab | 短跑 v2 的功能範圍與數個做法：橫線標記取它和腳的路徑的交點、體型梯度、位移積分的一致性檢查、沒有標記時的地面線用反覆加權最小平方、線上方的點權重降低（8 次；`calib.js` 的 `fitGroundLine`，權重、置中與退回水平線的做法不同）。程式依 `docs/sprint/SPEC_V2.md` 重新推導、自己寫，沒有移植任何一段 |
 
 ## 測試資料的出處（不隨網站發布）
 

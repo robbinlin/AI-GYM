@@ -3,9 +3,12 @@
 //     own＝sd 扣掉地面線那一項（地面線歪了，誤差沿著畫面慢慢變，兩腳差去趨勢之後就沒有了）。bTD、bTO 是整支影片共用的一個輸入，不是每步獨立；propagate 時把用到的 td、to 與這兩個放進同一次呼叫。
 //   eventSeen(contacts, 'td' | 'to') → [是不是看得到腳真的著地／離地]
 //   eventEdge(contact, det, fps) → { td, to }，每項 { tau, se, ground }（秒）或 null：腳走完門檻高度要多久、外推的直線有多準、地面線的高度誤差換成時間
+//   startEdges(start, det, { fps, H }) → { rear, front }，每項 { tau, se }（秒）或 null：起跑時兩隻腳離開起跑架那一刻的外推有多準（v1 用腳尖離開靜止位置的位移外推）
+//   stepScatter(contacts, steps) → 步的時間去掉隨步序的趨勢之後的離散 ÷ √2（秒）＝每個事件看得到的各自的誤差；不到 3 步 → 0
 //   footSigma(contact, det) → 觸地期間腳尖水平位置的離散 ÷ √格數，單位是像素（換成公尺與 0.01 m 的下限由 strideMetrics 用 calib 做）；沒有資料 → null
 //   keypointSigma(contacts, det) → σ_kp，像素：所有觸地期間支撐腳的水平與垂直殘差；沒有資料 → null
 // contacts：session-v2 傳的是 v1 修正過的觸地 { index, track, tTouch, tOff, xPx, xM, iStart, iEnd, notes }；手動加的觸地 track、iStart、iEnd 是 −1。
+//   另外可以有 manual：{ td, to }（這個時刻是使用者自己看畫面定的）、noOff（手動加的著地還沒有標離地時刻）。
 //   另外可以有 edge（eventEdge 的結果）；沒有時用 UNCERT_DEFAULTS.edgeSec。
 // det：v1 detectContacts 的回傳值（tracks、per、noise、groundY…）。
 //
@@ -18,9 +21,11 @@ export const UNCERT_DEFAULTS = {          // 全部「暫定」（5.1）
   eventFrames: 0.5,                       // σ_q = 0.5 ÷ fps
   bTD: 0.005, bTO: 0.004,                 // 秒；形狀偏差的標準差（下限），全片共用
   edgeSec: 0.012,                         // 秒；沒有 edge 時的 τ：門檻 2 % 身高（約 3.3 cm）÷ 約 2.8 m/s
+  manualFrames: 1,                        // 使用者自己看畫面定的時刻：1 格（再加 b_TD／b_TO）
   edgeMaxSec: 0.03,                       // 秒；v1 接受外推結果的範圍：外推失敗的那一次最多差這麼多
-  footMinM: 0.02,                         // 公尺；5.1 原本 0.01。真實影片的腳尖關節點和人工點的差約 2.4 % 身高（約 4 公分，docs/sprint/POSE_FEASIBILITY.md P5），
-                                          //   其中固定的部分在步長裡抵消、另一部分是人工點的誤差，這裡取一半（暫定，11.4 的 C 項量到之後換掉）
+  meanShape: 0.7,                         // 平均步的時間：每次著地各自的形狀偏差 ÷ b_TD（暫定；理由見 SPEC_V2 實作紀錄「第一輪審查的修正」）
+  footMinM: 0.03,                         // 公尺；5.1 原本 0.01，P1 改成 0.02。真實影片的腳尖關節點和人工點的差約 2.4 % 身高（約 4 公分，docs/sprint/POSE_FEASIBILITY.md P5），
+                                          //   其中固定的部分在步長裡抵消。第一輪審查量到每次著地各自的誤差約 0.025 公尺，0.02 的涵蓋率只有 89 %，所以改成 0.03（暫定，11.4 的 C 項量到之後換掉）
   clickPx: 2, tapeM: 0.01, presetM: 0.02, // 點選標記（像素）、皮尺、跑道預設距離（公尺）
   comSysM: 0.03,                          // 公尺；質心水平位置的系統誤差（再加男女兩組係數的差）
   v0: 0.25,                               // m/s；瞬時質心速度的下限（Needham et al. 2021 的量級）
@@ -62,15 +67,20 @@ export function eventEdge(contact, det, fps) {
 export function eventInputs(contacts, fps) {
   const U = UNCERT_DEFAULTS, q = U.eventFrames / fps;
   const side = (k, floor) => {
-    const taus = contacts.map(c => c.edge?.[k]?.tau).filter(fin), tau = Math.min(taus.length ? median(taus) : U.edgeSec, U.edgeMaxSec);
+    const taus = contacts.map(c => c.edge?.[k]?.tau).filter(fin), tau = Math.min(taus.length ? median(taus) : U.edgeSec, U.edgeMaxSec), shared = hyp(floor, tau);
+    // 使用者自己定的時刻：1 格 ⊕ 形狀偏差。程式找到的事件共用的偏差在步的時間裡會抵消，人定的那一個沒有同樣的偏差，抵消不了，所以算進各自的誤差
+    const byHand = hyp(U.manualFrames / fps, shared);
     const sdOf = (c) => {
-      if (c.added) return { sd: q, own: q };                                        // 手動加的：使用者自己看畫面點的，只有量化
+      const s = c.added ? { sd: 0, own: 0 } : auto(c);
+      return c.added || c.manual?.[k] ? { sd: Math.max(s.sd, byHand), own: Math.max(s.own, byHand) } : s;
+    };
+    const auto = (c) => {
       if (c.edge === undefined) return { sd: hyp(q, U.edgeSec / 2), own: q };       // 沒有邊緣資料：地面線 2 像素約等於門檻高度的一半
       const e = c.edge?.[k]; if (!e) return { sd: hyp(q, U.edgeMaxSec), own: hyp(q, U.edgeMaxSec) };
       const own = hyp(q, Math.min(e.se, U.edgeMaxSec), fin(e.tau) ? Math.min(Math.max(0, e.tau - tau), U.edgeMaxSec) : 0);
       return { sd: hyp(own, Math.min(e.ground, U.edgeMaxSec)), own };
     };
-    return { sd: contacts.map(sdOf), shared: hyp(floor, tau) };
+    return { sd: contacts.map(sdOf), shared };
   };
   const a = side('td', U.bTD), b = side('to', U.bTO);
   return {
@@ -87,6 +97,37 @@ export function eventSeen(contacts, k) {
     const e = c.edge?.[k];
     return !!e && !(e.tau - tau > U.edgeMaxSec) && !(e.se > U.edgeMaxSec);
   });
+}
+
+/**
+ * 起跑時腳離開起跑架：v1 取腳尖離開靜止位置約 1–3.5 % 身高的影格做直線，外推回位移 0。腳是慢慢開始動的時候（位移對時間是彎的）外推會偏晚，
+ * 最多大約是「這幾格的平均位移 ÷ 速度」＝τ；和 eventEdge 一樣從這支影片自己量。取的影格和 start.js 的 off() 相同。
+ */
+export function startEdges(start, det, { fps, H } = {}) {
+  const one = (track, tOff) => {
+    const T = det?.tracks?.[track]; if (!T || !fin(tOff) || !(fps > 0) || !(H > 0)) return null;
+    const rest = (a) => median(a.slice(0, start.iStaticEnd + 1).filter(fin)), x0 = rest(T.toeX), y0 = rest(T.toeY), d = T.toeX.map((x, i) => Math.hypot(x - x0, T.toeY[i] - y0));
+    const sig = 1.4826 * median(d.slice(0, start.iStaticEnd + 1).filter(fin)) || 0.5, lo = Math.max(3 * sig, 0.01 * H), hi = Math.max(lo * 2.5, 0.035 * H);
+    let iL = start.iMove; while (iL + 1 < d.length && !(d[iL] > 0.03 * H && d[iL + 1] > 0.03 * H)) iL++;
+    const ts = [], ds = [];
+    for (let i = Math.max(start.iMove, iL - Math.round(0.1 * fps)); i < d.length; i++) { if (!fin(d[i])) continue; if ((d[i] > hi && ts.length >= 3) || d[i] > 0.1 * H) break; if (d[i] >= lo) { ts.push(i / fps); ds.push(d[i]); } }
+    const m = ts.length; if (m < 2) return null;
+    const tm = ts.reduce((a, b) => a + b, 0) / m, dm = ds.reduce((a, b) => a + b, 0) / m;
+    let sxx = 0, sxy = 0; ts.forEach((x, q) => { sxx += (x - tm) ** 2; sxy += (x - tm) * (ds[q] - dm); });
+    const v = sxy / sxx; if (!(v > 0)) return null;
+    let sse = 0; ts.forEach((x, q) => { sse += (ds[q] - dm - v * (x - tm)) ** 2; });
+    const s = Math.max(m > 2 ? Math.sqrt(sse / (m - 2)) : 0, sig);
+    return { tau: dm / v, se: (s / v) * Math.sqrt(1 / m + (dm / v) ** 2 / sxx) };
+  };
+  return start ? { rear: one(start.rear, start.tRearOff), front: one(start.front, start.tFrontOff) } : { rear: null, front: null };
+}
+
+export function stepScatter(contacts, steps) {
+  const n = steps.length; if (n < 3) return 0;
+  const y = steps.map(i => contacts[i + 1].tTouch - contacts[i].tTouch), xm = steps.reduce((a, b) => a + b, 0) / n, ym = y.reduce((a, b) => a + b, 0) / n;
+  let sxx = 0, sxy = 0; steps.forEach((x, q) => { sxx += (x - xm) ** 2; sxy += (x - xm) * (y[q] - ym); });
+  const b = sxy / sxx, sse = steps.reduce((s, x, q) => s + (y[q] - ym - b * (x - xm)) ** 2, 0);
+  return Math.sqrt(sse / (n - 2) / 2);
 }
 
 /** 穩健的離散（1.4826 × 中位數絕對偏差）與資料點數。 */

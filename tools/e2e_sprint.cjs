@@ -1,6 +1,7 @@
 // 端對端：短跑，v1 的 47 項（docs/sprint/SPEC.md 8.2）。v2 的項目在 e2e_sprint_v2.cjs。
 // v2 之後的改動（docs/sprint/SPEC_V2.md 實作紀錄 P4）：模式與運動的名稱；CSV 先去掉 # 開頭的註解列；表格的數字讀 .est-v（每格現在是「數值 ± 誤差」）。判斷式不變。
 // 整合時步長、步頻、速度在上線分級改成隱藏（± 的涵蓋率沒達到，gates.js）：三項示範的檢查改成照閘門表——該顯示的要有、隱藏的在圖與磚裡都不可以有數字。
+// 第一輪審查之後（實作紀錄「第一輪審查的修正」）：上線分級的逐步表收在「還不顯示的項目」裡，點「—」之前先展開；沒有數字時不能存，所以「存到紀錄」改用測試入口的結果。判斷式不變。
 // P1–P3 的模組還是【樁檔】時，用 e2e_sprint_v2_data.mjs 的替身。
 // 用法：URL=http://localhost:<port>/index.html node tools/e2e_sprint.cjs [輸出資料夾]
 //   VIEWPORTS="400x860,1280x900"（預設兩種都跑）
@@ -71,7 +72,8 @@ async function run(W, H) {
   const on = await R(async () => { const g = (await import(new URL('js/sports/sprint/gates.js', location.href).href)).GATES.mediapipe; return Object.fromEntries(['length', 'freq', 'stepSpeed'].map(k => [k, g[k] !== 'hidden'])); });
   const nCharts = Object.values(on).filter(Boolean).length;
   check(`${tag} 示範：結果頁、摘要磚、6 次觸地的區段、5 步的逐步表、圖表、分段`, demo.ok && demo.visible && demo.tiles >= 5 && demo.bands === 6 && demo.rows === 5 && demo.charts === nCharts && demo.splits === 3, JSON.stringify(demo));
-  check(`${tag} 上線分級：途中模式、起跑卡不顯示、觸地／騰空是「—」、有說明`, demo.mode === 'fly' && demo.start && demo.dashes >= 10 && demo.tierNote && (on.length ? /\d/.test(demo.lenTile) : demo.lenTile === '—' && !!demo.lenWhy), JSON.stringify(demo));
+  check(`${tag} 上線分級：途中模式、起跑卡不顯示、觸地／騰空是「—」、有說明`, demo.mode === 'fly' && demo.start && demo.dashes >= 10 && demo.tierNote && (on['length'] ? /\d/.test(demo.lenTile) : demo.lenTile === '—' && !!demo.lenWhy), JSON.stringify(demo));
+  await page.click('#sprint-hidden > summary');
   await page.click('#sprint-steps .sprint-dash');
   const why = await R(() => document.querySelector('#sprint-why').textContent);
   check(`${tag} 點「—」→ 說明原因`, /還沒有用真實高幀率影片驗證/.test(why), why);
@@ -84,7 +86,7 @@ async function run(W, H) {
       speedChart: [...v.querySelectorAll('.sprint-chart-title')].map(e => e.textContent).find(t => t.includes('速度')) || '', res: JSON.stringify(window.__motionlab.state.sprint.res.contacts.map(c => c.tOff)) };
   });
   check(`${tag} 上線分級：手動修正卡沒有「離地」、時間軸區段等寬、結果裡沒有離地時刻`, !/離地/.test(gate.edit) && !gate.offBtn && gate.widths.length === 1 && /^\[(null,?)+\]$/.test(gate.res), JSON.stringify(gate));
-  check(`${tag} 上線分級：逐步表沒有著地角度欄；步長、速度、分段都標「只用合成資料驗證過」`, !/小腿角|軀幹角/.test(gate.heads) && /只用合成資料驗證過/.test(gate.lenNote) && /只用合成資料驗證過/.test(gate.splitNote) && (on.length ? /只用合成資料驗證過/.test(gate.lenTile) : /還沒有用真實影片驗證過/.test(gate.lenTile)) && (on.stepSpeed ? /只用合成資料驗證過/.test(gate.speedChart) : gate.speedChart === ''), JSON.stringify(gate));
+  check(`${tag} 上線分級：逐步表沒有著地角度欄；步長、速度、分段都標「只用合成資料驗證過」`, !/小腿角|軀幹角/.test(gate.heads) && /只用合成資料驗證過/.test(gate.lenNote) && /只用合成資料驗證過/.test(gate.splitNote) && (on['length'] ? /只用合成資料驗證過/.test(gate.lenTile) : /還沒有用真實影片驗證過/.test(gate.lenTile)) && (on.stepSpeed ? /只用合成資料驗證過/.test(gate.speedChart) : gate.speedChart === ''), JSON.stringify(gate));
   check(`${tag} 結果頁沒有水平捲動（逐步表在自己的容器裡捲）`, (await overflow()) <= 0, String(await overflow()));
   await page.screenshot({ path: path.join(OUT, `sprint_demo_${W}.png`), fullPage: true });
 
@@ -108,12 +110,6 @@ async function run(W, H) {
   check(`${tag} CSV：表頭＋每步一列＋分段 3 列（途中模式沒有起跑事件）`, csv && csv.length === 1 + nSteps + 3 && csv[0].startsWith('列,種類'), csv ? `${csv.length} 列` : '沒有下載');
   { const head = csv ? csv[0].split(',') : []; const rows = csv ? csv.slice(1).map(l => l.split(',')).filter(c => c[1] === '步') : [];
     check(`${tag} CSV（上線分級）：離地、觸地、騰空、著地角度欄都是空的`, rows.length > 0 && rows.every(c => ['離地_秒', '觸地_秒', '騰空_秒', '著地小腿角', '著地軀幹角'].every(k => c[head.indexOf(k)] === '')), csv ? csv[1] : ''); }
-  // 存到紀錄
-  await page.click('#sprint-save');
-  await page.goto(`${URL0}?sport=sprint`);
-  await page.waitForSelector('#sprint-history');
-  const hist = await R(() => document.querySelectorAll('#sprint-history li').length);
-  check(`${tag} 存到紀錄 → 重新整理後還在`, hist === 1, String(hist));
 
   // ---------- 測試入口：tier=full（起跑卡、觸地時間）、30 fps、標記的各種情況 ----------
   const synth = (o, meta) => R(async ([o, meta]) => {
@@ -130,6 +126,12 @@ async function run(W, H) {
   check(`${tag} tier=full、240 fps：起跑卡、觸地時間有數字、6 次觸地`, full.ok && full.startCard && full.contacts === 6 && full.contactCells.every(c => /^0\.\d{3}$/.test(c)), JSON.stringify(full));
   check(`${tag} tier=full 的結果頁沒有水平捲動`, (await overflow()) <= 0);
   await page.screenshot({ path: path.join(OUT, `sprint_full_${W}.png`), fullPage: true });
+  // 存到紀錄
+  await page.click('#sprint-save');
+  await page.goto(`${URL0}?sport=sprint`);
+  await page.waitForSelector('#sprint-history');
+  const hist = await R(() => document.querySelectorAll('#sprint-history li').length);
+  check(`${tag} 存到紀錄 → 重新整理後還在`, hist === 1, String(hist));
   const low = await synth({ fps: 30 }, { tier: 'full' });
   check(`${tag} 30 fps：觸地時間欄是「—」，點了說明幀率`, low.ok && low.contactCells.every(c => c === '—') && /100 fps/.test(low.why || ''), JSON.stringify(low));
   const two = await synth({ fps: 240 }, { tier: 'full', markers: 'two' });

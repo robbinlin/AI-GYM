@@ -231,7 +231,7 @@ function fromMarkers(marks, preset, ctx) {
   const bodyYaw = bodyYawOf(ctx), yawDeg = G.impliedYawDeg ?? null;
   if (G.ok && fin(yawDeg) && bodyYaw && Math.abs(yawDeg - bodyYaw.deg) > 2 * rss(bodyYaw.sd, C.yawSdDeg)) warnings.push({ id: 'yaw_mismatch', level: 'warn', text: `標記表示鏡頭偏了約 ${yawDeg.toFixed(0)}°，跑者的大小變化卻表示約 ${bodyYaw.deg.toFixed(0)}°，兩者對不起來。請檢查標記的距離與位置。` });
   // 5. 誤差：√(標記² + 平面² + 透視²)
-  const n = pts.length, sdPsi = (bodyYaw ? Math.max(Math.abs(bodyYaw.deg), bodyYaw.sd) : C.yawSdDeg) * D2R;
+  const n = pts.length, sdPsi = Math.max(C.yawSdDeg, bodyYaw ? Math.abs(bodyYaw.deg) : 0, bodyYaw?.sd ?? 0) * D2R;   // 體型梯度只有合成假人的證據：真實影片驗證（11.4 的 C、H）之前只能把 σ_ψ 變大，不能變小
   const plane = dist ? Math.max(...marks.map((p, i) => {
     const toe = pts[i].dy ? C.toeSdM / G.mPerPxMid / pts[i].dy * (p.laneWidthM > 0 ? p.laneWidthM : C.laneWidthM) : 0;      // 像素高度差 ÷ 橫線在畫面上的高度 × 線長
     return rss(C.placeSd[pl[i]], dz[i] * dist.sd / dist.value, toe) / planeD[i];

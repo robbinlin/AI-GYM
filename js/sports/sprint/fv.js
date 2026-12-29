@@ -1,9 +1,12 @@
 // 短跑 v2：力—速度曲線（Samozino et al. 2016）。純函式。歸屬：P3（docs/sprint/SPEC_V2.md 第 7 節）。
 // analyzeSprintV2 不呼叫這個檔：由影片推的 fvVideo 一律隱藏（fvFromVideo 永遠不回傳數字）。介面（sprint-fv-ui.js）只呼叫 fvFromSplits，等級用 gates 的 fvSplits（呼叫端套 gateEst）。
-//   fitMonoExp(ts, xs, { delay: true | false }) → { vmax, tau, d, rms（公尺） } | null
+//   fitMonoExp(ts, xs, { delay: true | false, range（d 的範圍，預設 ±0.3 秒） }) → { vmax, tau, d, rms（公尺） } | null
 //   fvProfile(fit, { massKg, heightM, tempC = 20, pressTorr = 760 }) → { F0（N）, V0（m/s）, Pmax（W）, Sfv（N·s/m，負的）, RFmax（%）, DRF（%·s/m） } | null：沒有遮蔽的計算值，不可以直接給介面
 //   fvFromSplits(splits, anthro) → { ok, reason, F0, V0, Pmax, Sfv, RFmax, DRF }，六項都是 est()，F0、Pmax、Sfv 除以體重（N/kg、W/kg、N·s/m/kg）
-//     splits：[{ m, t, sd（預設 0.01 秒） }]；anthro：{ massKg, heightM, tempC, pressTorr, startSd（預設 0.02 秒） }；沒填體重、身高 → est 的 missing 是「體重」「身高」
+//     splits：[{ m, t, sd（預設 0.01 秒） }]；anthro：{ massKg, heightM, tempC, pressTorr, startSd（預設 0.02 秒）, clock, setbackM, reactionSec }；沒填體重、身高 → est 的 missing 是「體重」「身高」
+//     clock：這些時間是怎麼開始算的（算錯的話 F0 會高估 70–100 %，± 看不出來）
+//       'move'（預設）＝第一個動作的那一刻。'gate'＝身體通過第一道光柵才開始計時：setbackM 是起跑位置到第一道光柵的距離，分段的距離從第一道光柵算；
+//       少掉的那一段時間（時間位移 d，負的）和 v_max、τ 一起擬合。'reaction'＝從鳴槍算、含反應時間：先扣掉 reactionSec。
 //
 // 公式與常數的出處：Samozino et al. 2016（Scand J Med Sci Sports 26(6):648–658），已對 HAL 上的公開全文核對（hal-01389134）：
 //   位置 x(t) 是式 [3]、加速度 [5]、水平力 [6]、空氣阻力 [7]、k ＝ 0.5·ρ·A_f·C_d 是 [8]、ρ 是 [9]（ρ0 ＝ 1.293 kg/m³）、A_f 是 [10]、RF 是 [12]；
@@ -20,6 +23,9 @@ export const FV_DEFAULTS = {
   rfFromSec: 0.3,
   untilFrac: 0.98,                 // 取到 v ＝ 98 % v_max（約 3.9 τ、5 秒）：代表「整段加速」，和輸入涵蓋多長無關（我們訂的）
   maxDelay: 0.3, tau: [0.2, 6],    // 擬合的範圍；碰到邊界 → 不給
+  gateDelay: [-1.5, 0],            // 光柵起跑：從開始動到通過第一道光柵的時間（秒，負的）
+  setbackM: [0, 2], setbackSd: 0.05,      // 起跑位置到第一道光柵（公尺）與它的誤差（遮斷光束的是身體的哪一部分，我們不知道；暫定）
+  reactionSec: [0.08, 0.6],
   splitSd: 0.01, startSd: 0.02, minSplits: 3, minLastM: 25,
   massKg: [20, 250], heightM: [1, 2.5],   // 超出＝單位填錯（例如身高填公分），當成沒填
 };
@@ -36,14 +42,14 @@ const fin = Number.isFinite;
 const shape = (t, tau, d) => { const s = t - d; return s > 0 ? s + tau * Math.exp(-s / tau) - tau : 0; };
 
 /** 最小平方擬合位置—時間。v_max 對 (τ, d) 是線性的，所以只搜尋 (τ, d)：先粗格點，再用高斯—牛頓收斂。 */
-export function fitMonoExp(ts, xs, { delay } = {}) {
-  const P = FV_DEFAULTS, pts = [];
+export function fitMonoExp(ts, xs, { delay, range } = {}) {
+  const P = FV_DEFAULTS, pts = [], [d0, d1] = range ?? [-P.maxDelay, P.maxDelay];
   for (let i = 0; i < Math.min(ts?.length ?? 0, xs?.length ?? 0); i++) if (fin(ts[i]) && fin(xs[i])) pts.push([ts[i], xs[i]]);
   if (pts.length < (delay ? 4 : 3)) return null;
   const sse = (vm, tau, d) => pts.reduce((s, [t, x]) => s + (vm * shape(t, tau, d) - x) ** 2, 0);
   const lin = (tau, d) => { let a = 0, b = 0; for (const [t, x] of pts) { const g = shape(t, tau, d); a += g * x; b += g * g; } return b > 0 ? a / b : 0; };
   let best = null;
-  const ds = delay ? Array.from({ length: 13 }, (_, i) => (i - 6) * P.maxDelay / 6) : [0];
+  const ds = delay ? Array.from({ length: 13 }, (_, i) => d0 + (d1 - d0) * i / 12) : [0];
   for (let k = 0; k <= 40; k++) { const tau = P.tau[0] * (P.tau[1] / P.tau[0]) ** (k / 40); for (const d of ds) { const vm = lin(tau, d), e = sse(vm, tau, d); if (!best || e < best.e) best = { vm, tau, d, e }; } }
   let { vm, tau, d, e } = best, lam = 1e-3;
   const np = delay ? 3 : 2;
@@ -64,7 +70,7 @@ export function fitMonoExp(ts, xs, { delay } = {}) {
       if (small) break;
     } else { lam *= 10; if (lam > 1e8) break; }
   }
-  if (!(vm > 0) || !(tau > P.tau[0] && tau < P.tau[1]) || Math.abs(d) > P.maxDelay) return null;
+  if (!(vm > 0) || !(tau > P.tau[0] && tau < P.tau[1]) || (delay && (d < d0 || d > d1))) return null;
   return { vmax: vm, tau, d, rms: Math.sqrt(e / pts.length) };
 }
 /** 小型線性方程組（高斯消去，部分選主元）。 */
@@ -108,9 +114,10 @@ export function fvProfile(fit, { massKg, heightM, tempC, pressTorr } = {}) {
 }
 
 const all = (f) => Object.fromEntries(FV_KEYS.map(k => [k, f(k)]));
-export function fvFromSplits(splits, { massKg, heightM, tempC, pressTorr, startSd } = {}) {
+export function fvFromSplits(splits, { massKg, heightM, tempC, pressTorr, startSd, clock = 'move', setbackM, reactionSec } = {}) {
   const P = FV_DEFAULTS;
-  const missing = [!inRange(massKg, P.massKg) && '體重', !inRange(heightM, P.heightM) && '身高'].filter(Boolean);
+  const missing = [!inRange(massKg, P.massKg) && '體重', !inRange(heightM, P.heightM) && '身高', clock === 'gate' && !inRange(setbackM, P.setbackM) && '起跑位置到第一道光柵的距離', clock === 'reaction' && !inRange(reactionSec, P.reactionSec) && '反應時間'].filter(Boolean);
+  const gate = clock === 'gate' && setbackM > 0, rt = clock === 'reaction' ? reactionSec : 0;       // 站在光柵上起跑（距離 0）＝第一個動作就開始計時
   if (missing.length) return { ok: false, reason: `填${missing.join('、')}後顯示`, ...all(() => est(null, null, { missing })) };
   const fail = (reason) => ({ ok: false, reason, ...all(() => est(null, null, { noValueReason: reason })) });
   const s = (splits || []).filter(p => p?.m > 0 && p.t > 0 && fin(p.m) && fin(p.t)).sort((a, b) => a.m - b.m);
@@ -122,11 +129,13 @@ export function fvFromSplits(splits, { massKg, heightM, tempC, pressTorr, startS
   // 輸入：每個分段的時間（各自獨立）與起點（整組共用，平移每一個時間）
   const inputs = {};
   s.forEach((p, i) => { inputs[`t${i}`] = { value: p.t, sd: p.sd >= 0 && fin(p.sd) ? p.sd : P.splitSd, label: `${p.m} m`, unit: '秒' }; });
-  inputs.start = { value: 0, sd: startSd >= 0 && fin(startSd) ? startSd : P.startSd, label: '起點', unit: '秒' };
+  if (gate) inputs.back = { value: setbackM, sd: P.setbackSd, label: '起跑位置到第一道光柵', unit: 'm' };
+  else inputs.start = { value: -rt, sd: startSd >= 0 && fin(startSd) ? startSd : P.startSd, label: rt ? '起點（扣掉反應時間）' : '起點', unit: '秒' };
   const memo = new Map();
   const calc = (o) => {
-    const ts = s.map((_, i) => o[`t${i}`] + o.start), id = ts.join();
-    if (!memo.has(id)) memo.set(id, fvProfile(fitMonoExp(ts, ms, { delay: false }), anthro));
+    // 光柵起跑：時間 0 時人在 setback 的地方，之後每個分段的位置都加上 setback
+    const ts = gate ? [0, ...s.map((_, i) => o[`t${i}`])] : s.map((_, i) => o[`t${i}`] + o.start), id = gate ? [...ts, o.back].join() : ts.join();
+    if (!memo.has(id)) memo.set(id, fvProfile(gate ? fitMonoExp(ts, [o.back, ...ms.map(m => m + o.back)], { delay: true, range: P.gateDelay }) : fitMonoExp(ts, ms, { delay: false }), anthro));
     return memo.get(id);
   };
   if (!calc(Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value])))) return fail('這組分段時間不像一次加速（時間和距離對不起來），請檢查');

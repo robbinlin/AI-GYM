@@ -9,10 +9,11 @@ import { saveFile } from './shared/share.js';
 import { fmtNum } from '../sports/shared/estimate.js';
 import { analyzeSprintV2, modeOf } from '../sports/sprint/session-v2.js';
 import { demoSprint, synthSprint, STATURE_M } from '../sports/sprint/synth.js';
-import { NOTES, sprintCsvV2, summaryTextV2, historyRecordV2, notShownText, errDigits } from '../sports/sprint/export.js';
-import { LIMITS, heightNote, renderHead, renderTiles, renderCharts, renderSteps, showWhy, renderStart, renderSplits, renderAsym, renderFigure, renderSanity, renderQuality, renderEdit } from './sprint-result.js';
+import { anyOpen } from '../sports/sprint/gates.js';
+import { NOTES, sprintCsvV2, summaryTextV2, historyRecordV2, notShownText, errDigits, estText } from '../sports/sprint/export.js';
+import { limits, heightNote, renderHead, renderEmpty, renderJumps, renderTiles, renderCharts, renderSteps, showWhy, renderStart, renderSplits, renderAsym, renderFigure, renderSanity, renderQuality, renderEdit } from './sprint-result.js';
 import { MAX_REAL_SEC, maxSideOf, firstFrameCanvas, scaleMarkers, posePass, demoWorld } from './sprint-pose.js';
-import { createCalibView, settingsForm, readSettings, settingsProblem, openModes } from './sprint-calib-ui.js';
+import { createCalibView, settingsForm, readSettings, settingsProblem, openModes, givesNumbers } from './sprint-calib-ui.js';
 import { freezeStops, attachFreeze } from './sprint-freeze.js';
 import { createHistory, historyCard, createHistoryView, clipOf, saveRecord } from './sprint-history.js';
 import { createCompareView2 } from './sprint-compare.js';
@@ -47,15 +48,16 @@ export function createSport(ctx) {
   const btn = (id, text, cls = '') => h('button', { type: 'button', class: 'btn ' + cls, id }, text);
   const view = h('section', { id: 'view-sprint-result', class: 'view', 'aria-labelledby': 'sprint-title' },
     h('header', { class: 'sprint-head', 'data-block': '1' }, h('div', { class: 'sprint-title-row' }, h('h1', { id: 'sprint-title', tabindex: '-1' }, '短跑分析'), els.badge = h('span', { class: 'sprint-badge', id: 'sprint-demo-badge', hidden: true }, NOTES.C11)), els.head = h('div', { id: 'sprint-head' })),
-    els.notices = h('div', { id: 'sprint-notices', class: 'sprint-notices' }),
+    els.notices = h('div', { id: 'sprint-notices', class: 'sprint-notices' }), els.empty = h('div', { class: 'card', id: 'sprint-empty', hidden: true }),
     els.tiles = h('div', { class: 'tiles', id: 'sprint-tiles', 'data-block': '2' }), els.c3 = h('div', { id: 'sprint-c3-host' }),
     els.playerCard = card('sprint-player-card', 3),
     els.start = card('sprint-start', 7, { hidden: true }),
     els.charts = card('sprint-charts', 5), els.table = card('sprint-steps', 6), els.splits = card('sprint-splits', 7), els.asym = card('sprint-asym', 8),
     els.figure = card('sprint-figure', 9, { hidden: true }), els.fv = card('sprint-fv', 10), els.sanity = card('sprint-sanity', 11), els.quality = card('sprint-quality', 11), els.edit = card('sprint-edit', 13),
+    els.hiddenBox = h('details', { class: 'card', id: 'sprint-hidden', hidden: true }, h('summary', {}, '還不顯示的項目'), els.hiddenHost = h('div', { class: 'sprint-hidden-host' })),
     h('div', { class: 'card', id: 'sprint-actions', 'data-block': '12' },
       h('div', { class: 'actions sprint-actions' }, els.btnSave = btn('sprint-save', '存到紀錄', 'primary'), els.btnCompare = btn('sprint-compare', '和另一次對照'), els.btnCard = btn('sprint-card', '總結卡'), els.btnCsv = btn('sprint-csv', '下載 CSV'), els.btnCopy = btn('sprint-copy', '複製摘要')),
-      els.cardWhy = h('p', { class: 'fine', id: 'sprint-card-why', hidden: true }, '這次沒有可以顯示的數字，不能做總結卡。'),
+      els.cardWhy = h('p', { class: 'fine', id: 'sprint-card-why', hidden: true }),
       els.actMsg = h('p', { class: 'fine', id: 'sprint-act-msg', role: 'status' }),
       els.cardHost = h('div', { id: 'sprint-card-host', hidden: true }),
       els.text = h('textarea', { id: 'sprint-text', rows: 8, readonly: true, hidden: true, 'aria-label': '摘要文字' })));
@@ -63,9 +65,17 @@ export function createSport(ctx) {
     h('div', { class: 'card-head' }, h('h2', {}, '回放'), els.playerSub = h('span', { class: 'sub' })),
     els.playerHost = h('div', { id: 'sprint-player' }),
     els.bands = h('div', { class: 'sprint-bands', id: 'sprint-bands', role: 'group', 'aria-label': '時間軸上的觸地區段' }),
+    els.jumps = h('div', { class: 'sprint-jumps', id: 'sprint-jumps', role: 'group', 'aria-label': '跳到每一次著地', hidden: true }),
     els.playerKey = h('p', { class: 'fine', id: 'sprint-player-key' }), els.comNote = h('p', { class: 'fine', hidden: true }),
-    h('div', { id: 'sprint-freeze', 'data-block': '4' }, h('label', { class: 'sprint-check' }, els.freezeOn = h('input', { type: 'checkbox', id: 'sprint-freeze-on', checked: true }), h('span', {}, '自動定格：播到每次著地、離地時停一下，標出角度')), els.freezeNote = h('p', { class: 'fine', id: 'sprint-freeze-note' })));
+    els.freezeBox = h('div', { id: 'sprint-freeze', 'data-block': '4' }, h('label', { class: 'sprint-check' }, els.freezeOn = h('input', { type: 'checkbox', id: 'sprint-freeze-on', checked: true }), h('span', {}, '自動定格：播到每次著地、離地時停一下，標出角度')), els.freezeNote = h('p', { class: 'fine', id: 'sprint-freeze-note' })));
   ctx.registerView('sprint-result', view);
+  // 上線分級一個數字都沒有打開時：摘要磚、逐步表、分段收進「還不顯示的項目」，其餘每個數字都隱藏的卡不畫。有數字時放回原位
+  const HOME_OF = [[els.tiles, els.c3], [els.table, els.splits], [els.splits, els.asym]];
+  const isBare = (r) => st.opts?.tier !== 'full' && !anyOpen(r.pose.source);
+  function arrange(bare) {
+    els.empty.hidden = els.hiddenBox.hidden = !bare; els.hiddenBox.open = false;
+    if (bare) els.hiddenHost.append(...HOME_OF.map(([e]) => e)); else for (const [e, before] of HOME_OF.slice().reverse()) view.insertBefore(e, before);
+  }
   const msg = (t) => { els.actMsg.textContent = t; };
   const cards = cardPanel(ctx, els.btnCard, els.cardHost, msg);
   const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
@@ -97,14 +107,19 @@ export function createSport(ctx) {
     const b = e.target.closest('[data-edit]'), C = st.res?.base?.contacts; if (!b || !st.res?.ok || !C) return;
     const ed = structuredClone(st.opts.edits || {}), c = C[st.sel]; if (!c && b.dataset.edit !== 'add') return;
     const idx = c?.index; ed.shift ||= {}; ed.remove ||= []; ed.add ||= [];
-    const sh = (k, d) => { if (idx == null) return; ed.shift[idx] ||= { dTouch: 0, dOff: 0 }; ed.shift[idx][k] += d; };
+    const mine = c?.added ? ed.add.find(a => a.tTouch === c.tTouch) : null, frame = 1 / st.res.quality.fpsEff;      // 手動新增的那一筆：直接改它的時刻
+    const sh = (k, d) => {
+      if (mine) { if (k === 'dTouch') { mine.tTouch += d * frame; if (!mine.offSet) mine.tOff += d * frame; } else mine.tOff += d * frame; return; }
+      if (idx == null) return; ed.shift[idx] ||= { dTouch: 0, dOff: 0 }; ed.shift[idx][k] += d;
+    };
     switch (b.dataset.edit) {
       case 'touch-': sh('dTouch', -1); break; case 'touch+': sh('dTouch', 1); break;
       case 'off-': sh('dOff', -1); break; case 'off+': sh('dOff', 1); break;
+      case 'off-set': { const t = player?.time; if (!mine || !(t > mine.tTouch)) { msg('離地要在著地之後：請先把回放停在腳離開地面的那一格。'); return; } mine.tOff = t; mine.offSet = true; break; }
       case 'remove': if (idx != null) ed.remove.push(idx); else ed.add = ed.add.filter(a => Math.abs(a.tTouch - c.tTouch) > 1e-6); break;
       case 'add': {
         const t = player?.time ?? 0, lm = st.frames[player?.frameIndex ?? 0]?.lm, toe = lm ? (lm[31][1] > lm[32][1] ? lm[31] : lm[32]) : null;
-        if (toe) ed.add.push({ tTouch: t, tOff: t + 0.12, xPx: toe[0] });
+        if (toe) ed.add.push({ tTouch: t, tOff: t + 0.12, xPx: toe[0], offSet: false });      // tOff 只是佔位：使用者標過離地（offSet）之前不給觸地時間
         break;
       }
       default: return;
@@ -117,28 +132,30 @@ export function createSport(ctx) {
   function showText(m, text) { msg(m); els.text.hidden = false; els.text.value = text; els.text.focus(); els.text.select(); }
   const record = () => historyRecordV2(st.res, { demo: !!st.meta?.demo, settings: st.opts.record });
 
+  const limitsOf = (tier) => limits({ numbers: givesNumbers(tier), start: openModes(tier).includes('start') });
+
   // ---------- 首頁 ----------
   function loadSettings() { try { return JSON.parse(localStorage.getItem(ctx.storageKey('settings')) || '{}') || {}; } catch { return {}; } }
   const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(st.S)); } catch { /* 無法保存 */ } };
   const settings = () => readSettings(st.S, st.tier);
   function renderHome(host) {
     homeHost = host; host.textContent = '';
-    const pm = ctx.poseModel(), li = (b, t) => h('li', {}, h('b', {}, b), t);
+    const numbers = givesNumbers(st.tier), pm = ctx.poseModel(), li = (b, t) => h('li', {}, h('b', {}, b), t);
     host.append(...[
-      h('div', { class: 'notice info', id: 'sprint-beta' }, h('b', {}, '測試版'), `所有數字都只用合成資料驗證過（還沒有合用的真實影片）；${notShownText()}暫時不顯示。`),
+      h('div', { class: 'notice info', id: 'sprint-beta' }, h('b', {}, '測試版'), numbers ? `所有數字都只用合成資料驗證過（還沒有合用的真實影片）${st.tier === 'full' ? '' : `；${notShownText()}暫時不顯示`}。` : '還沒有用真實影片驗證過，所以這一版不顯示任何數字。可以用的是慢速回放、逐格和著地跳轉。'),
       pm.known && !pm.ready ? h('p', { class: 'notice bad', id: 'sprint-nomodel' }, '這個頁面沒有內建姿勢模型，短跑分析需要它。請先在下方「姿勢模型」卡片載入模型檔，再選影片；示範不需要模型。') : null,
       settingsForm(st.S, { tier: st.tier, onSave: saveSettings }),
-      h('section', { class: 'card', id: 'sprint-limits' }, h('h2', {}, '先知道這六個限制'), h('ol', { class: 'sprint-list' }, LIMITS.map(t => h('li', {}, t)))),
+      h('section', { class: 'card', id: 'sprint-limits' }, h('h2', {}, '先知道這六個限制'), h('ol', { class: 'sprint-list' }, limitsOf(st.tier).map(t => h('li', {}, t)))),
       h('details', { class: 'card guide', id: 'sprint-guide' },
         h('summary', {}, h('h2', {}, '怎麼拍，結果才準')),
         h('ol', { class: 'sprint-list' },
           li('正側面、固定：', '手機放腳架，鏡頭垂直於跑道、對準要分析那一段的中點，橫拍。'),
           li('距離與高度：', `離跑道 6–10 公尺，鏡頭約 1 公尺高；不要用超廣角（0.5×）。${openModes(st.tier).includes('flyzone') ? '飛行區計時要更遠：5 公尺區 5.5 公尺、10 公尺區 9.5 公尺、20 公尺區 17.5 公尺。' : ''}`),
           li('標記：', '放 2 個以上量過距離的標記，建議 3 個。最準的是貼在跑者腳踩的線上；也可以用橫跨跑道的線，或分道線上的角錐（要填鏡頭距離）。'),
-          li('幀率：', '用慢動作模式（120 或 240 fps）；30／60 fps 也能分析，但沒有單步的觸地時間。'),
+          li('幀率：', numbers ? '用慢動作模式（120 或 240 fps）；30／60 fps 也能分析，但沒有單步的觸地時間。' : '用慢動作模式（120 或 240 fps）；30／60 fps 也能用，但著地的那一格比較粗。'),
           li('光線：', '戶外白天最好；光線不足時腳會糊掉，著地時刻不準。'),
           li('只有一個人在跑', '；教練站在鏡頭後面。'))),
-      historyCard(store, { onOpen: () => historyView.open() }),
+      historyCard(store, { onOpen: () => historyView.open(), numbers }),
     ].filter(Boolean));
   }
 
@@ -196,31 +213,36 @@ export function createSport(ctx) {
   }
 
   // ---------- 畫結果 ----------
-  const CARDS = () => [els.tiles, els.c3, els.playerCard, els.start, els.charts, els.table, els.splits, els.asym, els.figure, els.fv, els.sanity, els.edit];
+  const CARDS = () => [els.tiles, els.c3, els.playerCard, els.start, els.charts, els.table, els.splits, els.asym, els.figure, els.fv, els.sanity, els.edit, els.hiddenBox, els.empty];
   function renderResult(first) {
-    const r = st.res, note = (id, b, t, cls = '') => h('div', { class: 'notice ' + cls, id }, h('b', {}, b), t);
+    const r = st.res, bare = isBare(r), note = (id, b, t, cls = '') => h('div', { class: 'notice ' + cls, id }, h('b', {}, b), t);
     els.badge.hidden = !st.meta.demo; els.notices.textContent = ''; els.text.hidden = true; if (first) msg('');
-    renderHead(els.head, r, st.meta);
+    renderHead(els.head, r, st.meta, bare); arrange(bare && r.ok);
     if (st.meta.demo && st.meta.demoText) els.notices.append(note('sprint-demo-note', '示範', `程式產生的跑者（${st.meta.demoText}），不是真實影片。`, 'info'));
-    if (st.opts.tier !== 'full') els.notices.append(note('sprint-tier-note', '測試版', `${notShownText(r.pose.source)}要等誤差範圍驗證過才會顯示。`, 'info'));
-    if (r.base?.edited) els.notices.append(note('sprint-edited', '已手動修改', '所有數字與誤差都已重算。'));
-    for (const b of [els.btnSave, els.btnCompare, els.btnCsv, els.btnCopy]) b.disabled = !r.ok;
-    const hasCard = cards.sync(r, { demo: st.meta.demo, at: st.meta.at, name: `sprint-${stamp()}` }); els.cardWhy.hidden = hasCard;
+    if (st.opts.tier !== 'full' && !bare) els.notices.append(note('sprint-tier-note', '測試版', `${notShownText(r.pose.source)}要等誤差範圍驗證過才會顯示。`, 'info'));
+    if (r.base?.edited) els.notices.append(note('sprint-edited', '已手動修改', bare ? '著地的時刻已經換成你改的。' : '所有數字與誤差都已重算。'));
+    els.btnCsv.disabled = !r.ok; for (const b of [els.btnSave, els.btnCompare, els.btnCopy]) b.disabled = !r.ok || bare;
+    const hasCard = cards.sync(r, { demo: st.meta.demo, at: st.meta.at, name: `sprint-${stamp()}` }); els.cardWhy.hidden = hasCard; els.cardWhy.textContent = bare ? '還沒有任何數字可以顯示，所以不能存到紀錄、對照、做總結卡或複製摘要。CSV 只有設定、每一步是哪一隻腳與備註。' : '這次沒有可以顯示的數字，不能做總結卡。';
     if (!r.ok) {
       els.notices.append(note('sprint-refused', '沒辦法分析', r.refused.text, 'bad'));
       if (r.refused.suggest === 'pass') els.notices.append(h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn primary', id: 'sprint-use-pass', onclick: () => { const { frames, meta, opts } = st; const url = meta.videoUrl; meta.videoUrl = null; load(frames, { ...meta, videoUrl: url }, { ...opts, mode: 'pass' }); } }, '改用途中跑')));
-      for (const e of CARDS()) { e.hidden = true; if (e !== els.playerCard) e.textContent = ''; }      // 清掉上一支影片的數字，不只是藏起來
+      for (const e of CARDS()) { e.hidden = true; if (e !== els.playerCard && e !== els.hiddenBox) e.textContent = ''; }      // 清掉上一支影片的數字，不只是藏起來
       figure?.destroy(); figure = null; charts = null; stops = [];
-      renderQuality(els.quality, r, st.meta);
+      renderQuality(els.quality, r, st.meta, limitsOf(st.opts.tier));
       if (st.meta.videoUrl) { els.playerCard.hidden = false; setupPlayer(r); } else cleanupPlayer();
       return;
     }
     for (const e of CARDS()) e.hidden = false;
+    els.empty.hidden = els.hiddenBox.hidden = els.jumps.hidden = !bare; els.freezeBox.hidden = bare;
+    if (bare) { renderEmpty(els.empty, r); renderJumps(els.jumps, r); }
     renderTiles(els.tiles, r); els.c3.textContent = ''; const c3 = heightNote(r); if (c3) els.c3.append(c3); els.c3.hidden = !c3;
     renderStart(els.start, r, (t) => player?.seek(t));
-    charts = renderCharts(els.charts, r); renderSteps(els.table, r, { firstFoot: st.opts.foot }); renderSplits(els.splits, r); renderAsym(els.asym, r, st.opts.foot);
-    renderSanity(els.sanity, r); renderQuality(els.quality, r, st.meta); renderEdit(els.edit, r, st.sel);
-    if (first) renderFv(els.fv, { tier: st.opts.tier, source: r.pose.source, heightM: st.meta.demo ? null : settings().heightM, massKg: st.meta.demo ? null : settings().massKg });
+    // 每個數字都隱藏的卡：清空、不留空盒子
+    const off = (...es) => { for (const e of es) { e.hidden = true; e.textContent = ''; } };
+    if (bare) { off(els.charts, els.asym, els.fv); charts = null; } else charts = renderCharts(els.charts, r);
+    renderSteps(els.table, r, { firstFoot: st.opts.foot }); renderSplits(els.splits, r); if (!bare) renderAsym(els.asym, r, st.opts.foot);
+    if (bare && !r.sanity.length) off(els.sanity); else renderSanity(els.sanity, r); renderQuality(els.quality, r, st.meta, limitsOf(st.opts.tier)); renderEdit(els.edit, r, st.sel);
+    if (first && !bare) renderFv(els.fv, { tier: st.opts.tier, source: r.pose.source, heightM: st.meta.demo ? null : settings().heightM, massKg: st.meta.demo ? null : settings().massKg });
     stops = freezeStops(r, st.frames);
     setupPlayer(r);
     figure?.destroy(); figure = renderFigure(els.figure, r, { frames: st.frames, stops: r.steps.flatMap(s => [{ t: s.tTouch, name: `第 ${s.index} 次著地` }, ...(s.tOff != null ? [{ t: s.tOff, name: `第 ${s.index} 次離地` }] : [])]), current: player?.frameIndex });
@@ -265,7 +287,7 @@ export function createSport(ctx) {
     els.cursor = h('i', { class: 'sprint-cursor', 'aria-hidden': 'true' });
     els.bands.append(els.cursor);
     // 沒有離地時刻（觸地時間不給）時，區段畫成固定寬度的刻度，不洩漏觸地時間（v1 審查第 1 項）
-    if (r.ok) r.steps.forEach((s, i) => els.bands.append(h('button', { type: 'button', class: 'sprint-band' + (i === st.sel ? ' on' : ''), 'data-contact': String(i), style: { left: pos(s.tTouch).toFixed(3) + '%', width: (s.tOff != null ? Math.max(0.6, pos(s.tOff) - pos(s.tTouch)) : 1).toFixed(3) + '%' }, 'aria-label': `第 ${i + 1} 次著地（${fmtNum(s.tTouch, 3)} 秒）` })));
+    if (r.ok) r.steps.forEach((s, i) => els.bands.append(h('button', { type: 'button', class: 'sprint-band' + (i === st.sel ? ' on' : ''), 'data-contact': String(i), style: { left: pos(s.tTouch).toFixed(3) + '%', width: (s.tOff != null ? Math.max(0.6, pos(s.tOff) - pos(s.tTouch)) : 1).toFixed(3) + '%' }, 'aria-label': `第 ${i + 1} 次著地${s.td.show ? `（${estText(s.td, { digits: 3, unit: '秒' }).replace('（估計）', '，估計')}）` : ''}` })));
     unsub = player.onTime((tt, fi) => { if (els.cursor) els.cursor.style.left = pos(tt).toFixed(3) + '%'; charts?.setTime(tt); figure?.setFrame(fi); });
   }
   function cleanupPlayer() { unsub?.(); unsub = null; freeze?.destroy(); freeze = null; player?.destroy(); player = null; }

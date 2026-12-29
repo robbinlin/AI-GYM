@@ -25,6 +25,11 @@ test('sprint T-SAN：正常的合成短跑不會被標出來；影片速度選�
   assert.deepEqual(slow.sanity.map(x => [x.metric, x.step]), [['freq', null]]); assert.match(slow.sanity[0].text, /影片速度/); assert.ok(!/\d/.test(slow.sanity[0].text));
   const half = go({ mode: 'fly', fps: 240, steps: 5 }, {}, 2), hit = half.sanity.filter(x => x.metric === 'contact' && x.step); assert.ok(hit.length && hit.every(x => half.steps[x.step - 1].flags.includes('sanity_contact')));
 });
+test('sprint T-SAN：標成不顯示、但還留著數字的 est 不檢查（遮蔽漏掉時的第二道防線）', () => {
+  const r = saneResult({ 2: { contact: 0.5, length: 9 } }); assert.ok(sanityCheck(r).length >= 2);
+  for (const k of ['contact', 'length']) Object.assign(r.steps[1].m[k], { show: false, level: 'hidden' });
+  assert.deepEqual(sanityCheck(r), []);
+});
 test('sprint T-SAN：上線分級——隱藏的觸地時間不檢查、不出現在文字裡', () => {
   const d = synthSprint({ mode: 'fly', fps: 240, steps: 5 }), r = analyzeSprintV2(d.frames.map(f => ({ ...f, t: f.t * 4 })), { mode: 'pass', markers: d.markers, width: d.width });
   assert.ok(r.sanity.length > 0 && r.sanity.every(x => !['contact', 'flight', 'tdDist'].includes(x.metric) && !/\d/.test(x.text)));

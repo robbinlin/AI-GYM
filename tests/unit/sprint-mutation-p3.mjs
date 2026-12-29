@@ -79,6 +79,11 @@ export const CHECKS = [
     near(r.F0.value, 7.228, 0.002); near(r.F0.err, 0.2549 + 0.11 * 7.228, 0.001); near(r.Pmax.value, 17.936, 0.005); near(r.V0.value, 9.925, 0.002); near(r.V0.err, 0.1709 + 0.05 * 9.925, 0.001); near(r.Pmax.err, 0.3954 + 0.09 * 17.936, 0.002); near(r.Sfv.err, 0.0371 + 0.13 * 0.7283, 0.001); near(r.RFmax.err, 0.9042 + 0.10 * 50.998, 0.005); near(r.DRF.err, 0.3031 + 0.11 * 6.5223, 0.002); assert.ok(r.F0.inputs.model.sd > 0 && /模型/.test(r.F0.note));
     assert.equal(F.fvFromSplits(SPLITS).F0.reason, '填體重、身高後顯示'); assert.equal(F.fvFromSplits(SPLITS, { massKg: 75, heightM: 180 }).reason, '填身高後顯示');
     assert.equal(F.fvFromSplits([{ m: 5, t: 1.4 }, ...SPLITS.slice(0, 2)], AN).ok, false); assert.equal(F.fvFromSplits([SPLITS[0], SPLITS[2]], AN).ok, false);
+    // 計時的起點：光柵在起跑後 0.5 公尺（距離、時間都從光柵算）；鳴槍含 0.15 秒反應時間
+    const tAt = (m) => { let a = 0, b = 14; for (let i = 0; i < 60; i++) { const q = (a + b) / 2; if (X(q, 9.5, 1.3) < m) a = q; else b = q; } return a; }, t0 = tAt(0.5), gate = [10, 20, 30].map(m => ({ m, t: tAt(m + 0.5) - t0 })), g = F.fvFromSplits(gate, { ...AN, clock: 'gate', setbackM: 0.5 });
+    near(g.F0.value, 7.228, 0.01); near(g.V0.value, 9.925, 0.01); assert.ok(g.F0.inputs.back.sd > 0 && !('start' in g.F0.inputs)); assert.ok(F.fvFromSplits(gate, AN).F0.value > 1.6 * 7.228, '當成第一個動作起算會高估');
+    const rt = F.fvFromSplits(SPLITS.map(p => ({ ...p, t: p.t + 0.15 })), { ...AN, clock: 'reaction', reactionSec: 0.15 }); near(rt.F0.value, r.F0.value, 1e-6); near(rt.F0.err, r.F0.err, 1e-4);
+    assert.equal(F.fvFromSplits(gate, { ...AN, clock: 'gate' }).reason, '填起跑位置到第一道光柵的距離後顯示'); assert.equal(F.fvFromSplits(gate, { ...AN, clock: 'reaction' }).reason, '填反應時間後顯示'); near(F.fvFromSplits(SPLITS, { ...AN, clock: 'gate', setbackM: 0 }).F0.value, r.F0.value, 1e-9);
     const v = F.fvFromVideo(SPLITS, AN); for (const k of F.FV_KEYS) assert.ok(v[k].level === 'hidden' && v[k].value === null);
   }],
 ];
@@ -129,6 +134,11 @@ export const MUTANTS = [
   m(V, 'RF 從 0 秒開始取', ['rfFromSec: 0.3', 'rfFromSec: 0']),
   m(V, 'RF 用體重（公斤）而不是重量（牛頓）', ['Math.hypot(F, massKg * P.g)', 'Math.hypot(F, massKg)']),
   m(V, '時間位移沒有擬合', ['nd = delay ? d + q[2] : 0', 'nd = delay ? d : 0']),
+  m(V, '光柵起跑：分段的位置沒有加上起跑位置到光柵的距離', ['ms.map(m => m + o.back)', 'ms']),
+  m(V, '光柵起跑：當成第一個動作起算', ["const gate = clock === 'gate' && setbackM > 0", 'const gate = false']),
+  m(V, '光柵起跑：時間位移的範圍不夠', ['gateDelay: [-1.5, 0]', 'gateDelay: [-0.3, 0]']),
+  m(V, '反應時間的正負號', ['value: -rt', 'value: rt']),
+  m(V, '起跑位置到光柵的誤差沒有算', ['sd: P.setbackSd', 'sd: 0']),
   m(V, '沒有除以體重', ['p[k] / (perKg[k] ? massKg : 1)', 'p[k]']),
   m(V, '起點的誤差沒有傳遞', ['o[`t${i}`] + o.start', 'o[`t${i}`]']),
   m(V, '模型誤差沒有加', ['r.err + model', 'r.err']),

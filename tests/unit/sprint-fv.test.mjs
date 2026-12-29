@@ -102,6 +102,19 @@ test('T-FV2：每點 ±0.01 s、起點 ±0.02 s，單一指數與不是單一指
   }
 });
 
+test('fvSplits：時間從第一道光柵（起跑位置前 0.5 公尺）開始算：照那樣算 ± 涵蓋真值 ≥ 90 %；當成第一個動作起算會高估約 70 %、± 涵蓋不了', (t) => {
+  for (const [name, shape] of TRUTHS.slice(0, 3)) for (const ms of [[10, 20, 30], [5, 10, 15, 20, 30]]) {
+    const R = rng(77), g = () => { let u = 0; for (let i = 0; i < 12; i++) u += R(); return u - 6; }, A = Object.fromEntries(FV_KEYS.map(k => [k, 0])); let naive = 0, bias = 0; const N = 150;
+    for (let n = 0; n < N; n++) {
+      const vm = 8 + 2.5 * R(), tau = 1 + 0.5 * R(), r = shape ? runner('bi', vm, tau, shape) : mono(vm, tau), t0 = r.tAt(0.5), s = ms.map(m => ({ m, t: r.tAt(m + 0.5) - t0 + 0.01 * g() }));
+      const x = fvFromSplits(s, { ...ANTHRO, clock: 'gate', setbackM: 0.5 + 0.05 * g() }), old = fvFromSplits(s, ANTHRO); assert.ok(x.ok && x.F0.show);
+      for (const k of FV_KEYS) { const T = r.truth[k] / (['F0', 'Pmax', 'Sfv'].includes(k) ? 75 : 1); A[k] += Math.abs(x[k].value - T) <= 2 * x[k].err; }
+      const F = r.truth.F0 / 75; naive += Math.abs(old.F0.value - F) <= 2 * old.F0.err; bias += (old.F0.value / F - 1) / N;
+    }
+    t.diagnostic(`${name}，${ms.join('／')} m：${FV_KEYS.map(k => `${k} ${(100 * A[k] / N).toFixed(0)} %`).join('、')}；當成第一個動作起算：F0 ${(100 * bias).toFixed(0)} %、涵蓋 ${(100 * naive / N).toFixed(0)} %`);
+    for (const k of FV_KEYS) assert.ok(A[k] / N >= 0.9, `${name} ${ms} ${k} ${A[k] / N}`); assert.ok(bias > 0.5 && naive / N < 0.2);
+  }
+});
 test('T-FV3：重做第 7 節的模擬——影片 10 m 的誤差遠大於 30 m 的分段；真值不是單一指數時更差', (t) => {
   const N = 120, get = (i, truth) => simulate({ ...CASES[i][1], truth }, N), say = (i, r) => t.diagnostic(`${CASES[i][0]}：F0 ${(r.F0.med * 100).toFixed(0)} %［${(r.F0.lo * 100).toFixed(0)}, ${(r.F0.hi * 100).toFixed(0)}］ S_fv ${(r.Sfv.med * 100).toFixed(0)} %［${(r.Sfv.lo * 100).toFixed(0)}, ${(r.Sfv.hi * 100).toFixed(0)}］`);
   const v0 = get(0, 'mono'), v1 = get(1, 'mono'), h = get(2, 'mono'), s = get(4, 'mono'); [[0, v0], [1, v1], [2, h], [4, s]].forEach(a => say(...a));

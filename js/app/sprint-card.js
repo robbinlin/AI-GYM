@@ -19,9 +19,9 @@ export function cardSpec(r, o = {}) {
   const d = o.at || new Date(), H = r.calib.kind === 'height' && r.quality.lengthOk;
   return {
     eyebrow: `短跑・${MODES[r.mode].name}・${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}${o.demo ? `・${NOTES.C11}` : ''}`,
-    title: `畫面裡的 ${r.summary.nSteps} 步`,
+    title: `畫面裡的 ${r.summary.nSteps} 步（估計值 ± 誤差）`,       // 磚裡放不下「估計」標籤，寫在磚的正上方
     tiles: tiles.slice(0, 4).map(t => { const ms = t.digits === 3 && t.unit === '秒', E = t.est, [v, e] = ms ? two({ ...E, value: E.value * 1000, err: (E.err ?? 0) * 1000 }, { digits: 0 }) : two(E, t); return { k: SHORT[t.key], v, u: `±${e}` }; }),
-    sections: cols.length ? [{ kind: 'table', title: '每一步（估計值 ± 誤差）', columns: cols.flatMap(k => [`${{ freq: '步頻', length: '步長', stepSpeed: '速度' }[k]}`, '±']), rows: rows.map(s => ({ name: `第 ${s.index} 步`, color: s.foot === 'A' ? '#EE6C4D' : '#2FAFC0', cells: cols.flatMap(k => two(s.m[k], METRICS[k])) })) }] : [],
+    sections: cols.length ? [{ kind: 'table', title: '每一步', columns: cols.flatMap(k => [`${{ freq: '步頻', length: '步長', stepSpeed: '速度' }[k]}`, '±']), rows: rows.map(s => ({ name: `第 ${s.index} 步`, color: s.foot === 'A' ? '#EE6C4D' : '#2FAFC0', cells: cols.flatMap(k => two(s.m[k], METRICS[k])) })) }] : [],
     footer: [[NOTES.C1, 'muted'], [H ? NOTES.C3(scalePct(r) ?? '—') : `比例尺來源：${r.quality.lengthOk ? `${SCALE_NAME[r.calib.kind]}${scalePct(r) != null ? `（±${scalePct(r)} %）` : ''}` : '沒有'}；± 是 1 個標準差。`, 'muted'], [NOTES.C12, 'warn']],
   };
 }
