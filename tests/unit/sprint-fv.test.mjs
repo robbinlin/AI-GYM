@@ -4,14 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FV_KEYS, FV_DEFAULTS, fitMonoExp, fvProfile, fvFromSplits, fvFromVideo, aeroK } from '../../js/sports/sprint/fv.js';
+import { FV_KEYS, FV_DEFAULTS, FV_MODEL_REL, fitMonoExp, fvProfile, fvFromSplits, fvFromVideo, aeroK } from '../../js/sports/sprint/fv.js';
 import { gateEst, levelFor, GATES, FPS_BANDS } from '../../js/sports/sprint/gates.js';
 import { est } from '../../js/sports/shared/estimate.js';
 import { analyzeSprintV2 } from '../../js/sports/sprint/session-v2.js';
 import { sprintCsv, summaryText, historyRecord } from '../../js/sports/sprint/session.js';
 import { startRun30 } from '../../js/sports/sprint/synth-run.js';
 import { rng } from '../../js/sports/shared/rng.js';
-import { ANTHRO, CASES, runner, simulate } from './sprint-fv-mc.mjs';
+import { ANTHRO, BI, CASES, runner, simulate } from './sprint-fv-mc.mjs';
 
 const near = (a, b, tol, msg = '') => assert.ok(a != null && Math.abs(a - b) <= tol, `${msg} ${a} 對 ${b}（容許 ${tol}）`);
 const mono = (vm, tau) => runner('mono', vm, tau);
@@ -65,25 +65,41 @@ test('fvSplits：最後一個分段 < 25 m、少於 3 個、重複、時間倒�
   assert.deepEqual(fvFromSplits(splitsOf(r).reverse(), ANTHRO).F0.value, fvFromSplits(splitsOf(r), ANTHRO).F0.value, '順序不影響');
 });
 
-test('fvSplits：除以體重；± 等於直接擾動每一個時間與起點的平方和；上線分級是隱藏', () => {
+test('fvSplits：除以體重；± 等於直接擾動每一個時間與起點的平方和，再直接加上模型誤差；上線分級是隱藏', () => {
   const r = mono(9.5, 1.3), s = splitsOf(r), x = fvFromSplits(s, ANTHRO);
   near(x.F0.value, r.truth.F0 / 75, 1e-4); near(x.Pmax.value, r.truth.Pmax / 75, 1e-3); near(x.V0.value, r.truth.V0, 1e-4); near(x.Sfv.value, r.truth.Sfv / 75, 1e-4); near(x.RFmax.value, r.truth.RFmax, 1e-3);
   const calc = (d) => fvProfile(fitMonoExp(s.map((p, i) => p.t + d[i]), s.map(p => p.m), {}), ANTHRO).F0 / 75, h = 1e-3;
   const part = (d, sd) => ((calc(d.map(v => v * h)) - calc(d.map(v => -v * h))) / 2 / h * sd) ** 2;
-  near(x.F0.err, Math.sqrt(part([1, 0, 0], 0.01) + part([0, 1, 0], 0.01) + part([0, 0, 1], 0.01) + part([1, 1, 1], 0.02)), 1e-3);
-  assert.ok(fvFromSplits(s.map(p => ({ ...p, sd: 0.05 })), ANTHRO).F0.err > 3 * fvFromSplits(s, { ...ANTHRO, startSd: 0 }).F0.err);
-  for (const k of FV_KEYS) { assert.ok(x[k].level === 'estimate' && x[k].err > 0 && x[k].note.includes('不包含')); assert.ok(gateEst('fvSplits', { tier: 'full' }, x[k]).show); assert.equal(gateEst('fvSplits', {}, x[k]).value, null); }
+  near(x.F0.err, Math.sqrt(part([1, 0, 0], 0.01) + part([0, 1, 0], 0.01) + part([0, 0, 1], 0.01) + part([1, 1, 1], 0.02)) + 0.11 * x.F0.value, 1e-3);
+  // 時間完全沒有誤差、分段再多，± 也不會小於模型誤差
+  for (const ms of [[10, 20, 30], [5, 10, 15, 20, 25, 30, 35, 40]]) { const z = fvFromSplits(splitsOf(r, ms).map(p => ({ ...p, sd: 0 })), { ...ANTHRO, startSd: 0 }); for (const k of FV_KEYS) near(z[k].err / Math.abs(z[k].value), FV_MODEL_REL[k], 1e-9, k); }
+  const wide = fvFromSplits(s.map(p => ({ ...p, sd: 0.15 })), ANTHRO); assert.ok(!gateEst('fvSplits', { tier: 'full' }, wide.F0).show && /估不準/.test(wide.F0.reason), '合計超過 30 % 就不顯示');
+  for (const k of FV_KEYS) { assert.ok(x[k].level === 'estimate' && x[k].err > 0 && /再加上.*模型/.test(x[k].note)); assert.ok(gateEst('fvSplits', { tier: 'full' }, x[k]).show); assert.equal(gateEst('fvSplits', {}, x[k]).value, null); }
 });
 
-test('T-FV2：分段 10／20／30 m、每點 ±0.01 s、起點 ±0.02 s，1000 次：± 的 2σ 涵蓋真值 ≥ 90 %', (t) => {
-  const R = rng(5), g = () => { let u = 0; for (let i = 0; i < 12; i++) u += R(); return u - 6; }, A = Object.fromEntries(FV_KEYS.map(k => [k, { hit: 0, z2: 0 }]));
-  for (let n = 0; n < 1000; n++) {
-    const r = mono(8 + 2.5 * R(), 1 + 0.5 * R()), s0 = 0.02 * g(), x = fvFromSplits(splitsOf(r).map(p => ({ m: p.m, t: p.t + s0 + 0.01 * g() })), ANTHRO);
-    assert.ok(x.ok);
-    for (const k of FV_KEYS) { const e = x[k].value - r.truth[k] / (['F0', 'Pmax', 'Sfv'].includes(k) ? 75 : 1); A[k].hit += Math.abs(e) <= 2 * x[k].err; A[k].z2 += (e / x[k].err) ** 2; }
+test('模型誤差的大小：不小於 T-FV3 那種跑者（合起來、只有起動慢、只有兩個時間常數）在每一種分段的偏差，也沒有大到超過 1 個百分點', (t) => {
+  const worst = Object.fromEntries(FV_KEYS.map(k => [k, 0]));
+  for (const shape of [BI, { ...BI, w: 0 }, { ...BI, ramp: 0 }]) for (const ms of [[10, 20, 30], [5, 10, 20, 30], [5, 15, 25], [10, 20, 30, 40], [5, 10, 15, 20, 30, 40]]) for (const vm of [8, 9, 10]) for (const tau of [1, 1.25, 1.5]) {
+    const r = runner('bi', vm, tau, shape), p = fvProfile(fitMonoExp(ms.map(r.tAt), ms, {}), ANTHRO);
+    for (const k of FV_KEYS) worst[k] = Math.max(worst[k], Math.abs(p[k] / r.truth[k] - 1));
   }
-  t.diagnostic(FV_KEYS.map(k => `${k} ${(A[k].hit / 10).toFixed(1)} %`).join('、'));
-  for (const k of FV_KEYS) { assert.ok(A[k].hit >= 900, `${k} ${A[k].hit}`); assert.ok(A[k].z2 / 1000 > 0.5, `${k} 的 ± 沒有過大`); }
+  t.diagnostic(FV_KEYS.map(k => `${k} ${(100 * worst[k]).toFixed(1)} %`).join('、'));
+  for (const k of FV_KEYS) assert.ok(FV_MODEL_REL[k] >= worst[k] && FV_MODEL_REL[k] < worst[k] + 0.01, `${k} ${worst[k]}`);
+});
+
+// 模型誤差只用 BI 和它的兩個成分定大小；下面「沒用過」的四種形狀沒有拿來定大小
+const TRUTHS = [['單一指數', null], ['不是單一指數（定大小用的形狀）', BI], ['沒用過：起動較快、彎得少', { ramp: 0.05, w: 0.2, k: 0.5 }], ['沒用過：起動較慢、彎得多', { ramp: 0.15, w: 0.5, k: 0.5 }], ['沒用過：沒有起動段、彎得多', { ramp: 0, w: 0.35, k: 0.35 }], ['沒用過：最極端', { ramp: 0.15, w: 0.35, k: 0.35 }]];
+test('T-FV2：每點 ±0.01 s、起點 ±0.02 s，單一指數與不是單一指數的真值各自：± 的 2σ 涵蓋 ≥ 90 %', (t) => {
+  for (const [name, shape] of TRUTHS) for (const ms of [[10, 20, 30], [5, 15, 25]]) {
+    const R = rng(5), g = () => { let u = 0; for (let i = 0; i < 12; i++) u += R(); return u - 6; }, A = Object.fromEntries(FV_KEYS.map(k => [k, { hit: 0, e2: 0, sd: 0 }])), N = shape ? 300 : 1000;
+    for (let n = 0; n < N; n++) {
+      const vm = 8 + 2.5 * R(), tau = 1 + 0.5 * R(), r = shape ? runner('bi', vm, tau, shape) : mono(vm, tau), s0 = 0.02 * g(), x = fvFromSplits(splitsOf(r, ms).map(p => ({ m: p.m, t: p.t + s0 + 0.01 * g() })), ANTHRO);
+      assert.ok(x.ok);
+      for (const k of FV_KEYS) { const T = r.truth[k] / (['F0', 'Pmax', 'Sfv'].includes(k) ? 75 : 1), e = x[k].value - T; A[k].hit += Math.abs(e) <= 2 * x[k].err; A[k].e2 += (e / T) ** 2; A[k].sd += x[k].err / Math.abs(x[k].value); }
+    }
+    t.diagnostic(`${name}，${ms.join('／')} m：${FV_KEYS.map(k => `${k} ${(100 * A[k].hit / N).toFixed(1)} %（± ${(100 * A[k].sd / N).toFixed(1)} %、實際 ${(100 * Math.sqrt(A[k].e2 / N)).toFixed(1)} %）`).join('、')}`);
+    for (const k of FV_KEYS) assert.ok(A[k].hit / N >= 0.9, `${name} ${ms} ${k} ${A[k].hit / N}`);
+  }
 });
 
 test('T-FV3：重做第 7 節的模擬——影片 10 m 的誤差遠大於 30 m 的分段；真值不是單一指數時更差', (t) => {

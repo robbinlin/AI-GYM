@@ -23,6 +23,13 @@ export const FV_DEFAULTS = {
   splitSd: 0.01, startSd: 0.02, minSplits: 3, minLastM: 25,
   massKg: [20, 250], heightM: [1, 2.5],   // 超出＝單位填錯（例如身高填公分），當成沒填
 };
+/**
+ * 模型誤差（相對值，暫定）：真實的加速不是單一指數時，擬合出來的值會整組偏一邊，分段再多也不會變小。
+ * 大小＝T-FV3「不是單一指數」那種跑者（sprint-fv-mc.mjs 的 BI）在五種分段、v_max 8–10、τ 1–1.5 之下最大的偏差，往上取到 1 %。
+ * 「起動慢」和「兩個時間常數」對 V0、D_RF 的偏差方向相反、會互相抵消，所以兩個成分也各自單獨算一次，三者取最大。只有合成資料，沒有真實的測力板資料。
+ * 直接加在傳遞出來的 ± 上（線性相加），不用平方和。
+ */
+export const FV_MODEL_REL = { F0: 0.11, V0: 0.05, Pmax: 0.09, Sfv: 0.13, RFmax: 0.10, DRF: 0.11 };
 const fin = Number.isFinite;
 
 /** 式 [3] 除以 v_max；t < d 時還沒開始動，是 0。 */
@@ -126,12 +133,12 @@ export function fvFromSplits(splits, { massKg, heightM, tempC, pressTorr, startS
   const perKg = { F0: 1, Pmax: 1, Sfv: 1 };
   const out = all(k => {
     const r = propagate((o) => { const p = calc(o); return p ? p[k] / (perKg[k] ? massKg : 1) : NaN; }, inputs);
-    return est(r.value, r.err, { inputs, formula: FORMULA[k], note: NOTE, refs: ['Samozino et al. 2016'] });
+    const model = FV_MODEL_REL[k] * Math.abs(r.value);
+    return est(r.value, r.err + model, { inputs: { ...inputs, model: { value: 0, sd: model, label: '模型誤差（直接相加）' } }, formula: FORMULA[k], note: NOTE, refs: ['Samozino et al. 2016'] });
   });
   return { ok: true, reason: '', ...out };
 }
-// T-FV3：真實的加速不是單一指數時，F0、Pmax 另外會偏掉幾個百分點，傳遞出來的 ± 不包含這一項，所以要寫明
-const NOTE = '± 只包含分段時間與起點的誤差，不包含「真實的加速不完全符合這個模型」的誤差';
+const NOTE = '± 包含分段時間與起點的誤差，再加上「真實的加速不完全符合這個模型」的誤差；後者的大小是用模擬資料估的，還沒有用測力板核對';
 const FORMULA = {
   F0: '水平力對速度的直線在速度 0 的截距 ÷ 體重', V0: '水平力是 0 時的速度（外推）', Pmax: 'F0 × V0 ÷ 4 ÷ 體重', Sfv: '−F0 ÷ V0 ÷ 體重',
   RFmax: '水平力 ÷ 合力的最大值（第一個動作 0.3 秒之後）', DRF: '水平力比例對速度的斜率',

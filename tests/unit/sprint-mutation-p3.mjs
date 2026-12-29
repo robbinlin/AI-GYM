@@ -76,7 +76,7 @@ export const CHECKS = [
   }],
   ['fvSplits、fvVideo', async (copy) => {
     const F = await copy.load('fv.js'), r = F.fvFromSplits(SPLITS, AN); assert.ok(r.ok);
-    near(r.F0.value, 7.228, 0.002); near(r.F0.err, 0.2549, 0.0005); near(r.Pmax.value, 17.936, 0.005); near(r.V0.value, 9.925, 0.002); near(r.V0.err, 0.1709, 0.0005);
+    near(r.F0.value, 7.228, 0.002); near(r.F0.err, 0.2549 + 0.11 * 7.228, 0.001); near(r.Pmax.value, 17.936, 0.005); near(r.V0.value, 9.925, 0.002); near(r.V0.err, 0.1709 + 0.05 * 9.925, 0.001); near(r.Pmax.err, 0.3954 + 0.09 * 17.936, 0.002); near(r.Sfv.err, 0.0371 + 0.13 * 0.7283, 0.001); near(r.RFmax.err, 0.9042 + 0.10 * 50.998, 0.005); near(r.DRF.err, 0.3031 + 0.11 * 6.5223, 0.002); assert.ok(r.F0.inputs.model.sd > 0 && /模型/.test(r.F0.note));
     assert.equal(F.fvFromSplits(SPLITS).F0.reason, '填體重、身高後顯示'); assert.equal(F.fvFromSplits(SPLITS, { massKg: 75, heightM: 180 }).reason, '填身高後顯示');
     assert.equal(F.fvFromSplits([{ m: 5, t: 1.4 }, ...SPLITS.slice(0, 2)], AN).ok, false); assert.equal(F.fvFromSplits([SPLITS[0], SPLITS[2]], AN).ok, false);
     const v = F.fvFromVideo(SPLITS, AN); for (const k of F.FV_KEYS) assert.ok(v[k].level === 'hidden' && v[k].value === null);
@@ -131,6 +131,11 @@ export const MUTANTS = [
   m(V, '時間位移沒有擬合', ['nd = delay ? d + q[2] : 0', 'nd = delay ? d : 0']),
   m(V, '沒有除以體重', ['p[k] / (perKg[k] ? massKg : 1)', 'p[k]']),
   m(V, '起點的誤差沒有傳遞', ['o[`t${i}`] + o.start', 'o[`t${i}`]']),
+  m(V, '模型誤差沒有加', ['r.err + model', 'r.err']),
+  m(V, '模型誤差改用平方和', ['r.err + model', 'Math.hypot(r.err, model)']),
+  m(V, '模型誤差隨分段數變小', ['const model = FV_MODEL_REL[k] * Math.abs(r.value)', 'const model = FV_MODEL_REL[k] * Math.abs(r.value) / Math.sqrt(s.length)']),
+  m(V, '模型誤差沒有取絕對值（S_fv、D_RF 是負的）', ['FV_MODEL_REL[k] * Math.abs(r.value)', 'FV_MODEL_REL[k] * r.value']),
+  ...['F0', 'V0', 'Pmax', 'Sfv', 'RFmax', 'DRF'].map(k => m(V, `${k} 沒有模型誤差`, [new RegExp(`${k}: 0\\.\\d+`).exec('F0: 0.11, V0: 0.05, Pmax: 0.09, Sfv: 0.13, RFmax: 0.10, DRF: 0.11')[0], `${k}: 0`])),
   m(V, '最後一個分段不用到 25 m', ['minLastM: 25', 'minLastM: 5']),
   m(V, '兩個分段就給', ['minSplits: 3', 'minSplits: 2'], ['delay ? 4 : 3', 'delay ? 4 : 2']),
   m(V, '身高填公分照樣算', ['heightM: [1, 2.5]', 'heightM: [1, 250]']),
