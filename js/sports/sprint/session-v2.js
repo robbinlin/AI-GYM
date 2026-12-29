@@ -10,7 +10,7 @@ import { levelFor, gateInfo, gateEst, fpsBand, MIN_PER_FOOT } from './gates.js';
 import { normalizePose } from './pose-source.js';
 import { buildCalib } from './calib.js';
 import { MODES, modeRefusal } from './modes.js';
-import { footSigma, keypointSigma } from './uncert.js';
+import { footSigma, keypointSigma, eventEdge, eventInputs } from './uncert.js';
 import { strideMetrics, strideSummary, startMetrics } from './stride.js';
 import { anglesAt, ANGLE_KEYS } from './angles.js';
 import { asymmetry } from './asym.js';
@@ -88,7 +88,8 @@ export function analyzeSprintV2(frames, opts = {}) {
   const ts = F.map(f => f.t);
   const fps = base?.quality.fpsEff ?? opts.fps ?? 1 / median(ts.slice(1).map((t, i) => t - ts[i]));
   const det = internal?.det ?? null;
-  const contacts = (internal?.contacts ?? []).map(c => ({ ...c, footSd: footSigma(c, det) }));
+  const contacts = (internal?.contacts ?? []).map(c => ({ ...c, footSd: footSigma(c, det), edge: eventEdge(c, det, fps) }));
+  const E = eventInputs(contacts, fps);
   pose.sigmaKpPx = contacts.length ? keypointSigma(contacts, det) : null;
   const lengthOk = calib.ok && !calib.noLength && !(base ? base.quality.cameraMoving : opts.cam?.known && opts.cam.moving);
   const useCalib = lengthOk ? calib : null;
@@ -117,8 +118,9 @@ export function analyzeSprintV2(frames, opts = {}) {
     const here = { scaleRel: lengthOk ? relAt(c.xPx, next?.xPx) : NaN };
     const m = Object.fromEntries(Object.entries(rawM[i]).map(([k, e]) => [k, gate(k, e, here)]));
     const angles = {};
-    for (const [point, t] of [['td', c.tTouch], ['mid', (c.tTouch + c.tOff) / 2], ['to', c.tOff]]) {
-      const a = anglesAt(F, det.tracks, t, { calib: useCalib, sigmaKpPx: pose.sigmaKpPx, width, track: c.track >= 0 ? c.track : null, dirSign, fps, point });
+    const sTd = Math.hypot(E.td[i].sd, E.bTD.sd), sTo = Math.hypot(E.to[i].sd, E.bTO.sd);
+    for (const [point, t, sigmaT] of [['td', c.tTouch, sTd], ['mid', (c.tTouch + c.tOff) / 2, Math.hypot(sTd, sTo) / 2], ['to', c.tOff, sTo]]) {
+      const a = anglesAt(F, det.tracks, t, { calib: useCalib, sigmaKpPx: pose.sigmaKpPx, width, track: c.track >= 0 ? c.track : null, dirSign, fps, point, sigmaT });
       angles[point] = Object.fromEntries(ANGLE_KEYS.map(k => [k, gate(ANGLE_GATE[k], a[k], { point })]));
     }
     return { index: i + 1, contactIndex: c.index ?? null, foot: foot(i), tTouch: c.tTouch, tOff: levelFor('contact', ctx) === 'hidden' ? null : c.tOff, m, angles, flags: [...c.notes] };
@@ -158,7 +160,7 @@ export function analyzeSprintV2(frames, opts = {}) {
   };
 
   const result = { v: 2, ok: true, refused: null, mode, base, pose, calib: publicCalib(calib), steps, asym, com, splits, fly, start, sanity: [], summary, quality: { algo: ALGO, ...(base?.quality || {}), fpsEff: fps, fpsBand: fpsBand(fps), scaleRel: fin(ctx.scaleRel) ? ctx.scaleRel : null, lengthOk } };
-  result.sanity = sanityCheck(result);
+  result.sanity = sanityCheck(result, { heightM: opts.heightM });
   for (const s of result.sanity) if (s.step != null) steps[s.step - 1]?.flags.push(s.id);
   return result;
 }

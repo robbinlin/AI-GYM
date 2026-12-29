@@ -152,7 +152,7 @@ test('sprint 審查 16：manifest 維持 planned（規格 9.3：沒有合用的�
   const api = createSport({ manifest: { ...manifest, status: 'planned' }, homeError: (m) => calls.push(m), registerView: (n) => views.push(n), storageKey: (k) => 'motionlab.sprint.' + k });
   assert.deepEqual(Object.keys(api).sort(), ['onLeave', 'renderHome', 'startDemo', 'startFromFile', 'state'].sort());
   api.renderHome(null); api.startDemo(); api.startFromFile(null); api.onLeave();
-  assert.deepEqual(calls, ['短跑起跑還在開發中。', '短跑起跑還在開發中。', '短跑起跑還在開發中。']);
+  assert.deepEqual(calls, ['短跑還在開發中。', '短跑還在開發中。', '短跑還在開發中。']);
   assert.deepEqual(views, []);
 });
 

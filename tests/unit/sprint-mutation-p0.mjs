@@ -19,7 +19,7 @@ export const okCtx = (key, o = {}) => ({ tier: 'full', fps: 240, mode: ['startCl
 const E = "import { est } from '../shared/estimate.js';\nconst e = (v, s) => est(v, s, { inputs: { v } });\n";
 const obj = (keys, v, s) => `Object.fromEntries(${JSON.stringify(keys)}.map(k => [k, e(${v}, ${s})]))`;
 export const FAKES = {
-  'uncert.js': 'export const UNCERT_DEFAULTS = {}; export const eventInputs = () => null, footSigma = () => 1.5, keypointSigma = () => 2;',
+  'uncert.js': 'export const UNCERT_DEFAULTS = {}; const i = (c) => c.map(() => ({ value: 0, sd: 0.01 })); export const eventInputs = (c) => ({ td: i(c), to: i(c), bTD: { value: 0, sd: 0.01 }, bTO: { value: 0, sd: 0.01 } }), eventEdge = () => null, footSigma = () => 1.5, keypointSigma = () => 2;',
   'stride.js': `${E}const K = ['contact','flight','stepTime','freq','length','stepSpeed','tdDist','duty','fcRatio'];
 export const strideMetrics = (c, o) => c.map((x, i) => ({ ...Object.fromEntries(K.map(k => [k, e(0.777, 0.01)])), tdDist: o.bodyX ? e(0, 0.05) : e(null, null) }));
 export const strideSummary = () => ${obj(['contact', 'flight', 'stepTime', 'freq', 'length', 'stepSpeed', 'meanSpeed', 'lastSpeed'], 0.777, 0.01)};
@@ -57,7 +57,7 @@ export function walk(v, fn, p = '', seen = new Set()) {
   seen.add(v);
   for (const k of Object.keys(v)) { fn(k, v[k], `${p}.${k}`); walk(v[k], fn, `${p}.${k}`, seen); }
 }
-const LEAK = ['internal', 'det', 'tracks', 'per', 'hraw', 'v1Ground', 'footSd', 'sdM', 'groundShift'];
+const LEAK = ['internal', 'det', 'tracks', 'per', 'hraw', 'v1Ground', 'footSd', 'edge', 'sdM', 'groundShift'];
 async function runFake(copy, o, a = {}, files = {}) {
   const c = copy.variant({ ...FAKES, 'calib.js': fakeCalib('markers', 0.02), ...files });
   const { analyzeSprintV2 } = await c.load('session-v2.js');
@@ -234,7 +234,7 @@ export const MUTANTS = [
   one(S, '找到觸地之後沒有重新校正', ['calib = calibrate({ ...v1.internal.det, contacts: v1.internal.contacts });', '']),
   one(S, '不給長度時 v1 那一份照給', ['ground = { warnings: c.warnings, ...ground, ok: false,', 'ground = { warnings: c.warnings, ...ground,']),
   one(S, '身高換算沒有證據時 v1 那一份照給', ["return h?.level === 'hidden' && !c.noLength ?", 'return false ?']),
-  one(S, '合理性檢查拿到還沒遮蔽的數字', ['result.sanity = sanityCheck(result);', 'result.sanity = sanityCheck({ ...result, steps: rawSteps });']),
+  one(S, '合理性檢查拿到還沒遮蔽的數字', ['result.sanity = sanityCheck(result, {', 'result.sanity = sanityCheck({ ...result, steps: rawSteps }, {']),
   one(S, '比例尺誤差只看這一步的起點', ['relAt(c.xPx, next?.xPx)', 'relAt(c.xPx)']),
   one('session.js', '給了 ground 照樣用標記重算', ['ground = opts.ground || buildGround(opts.markers, opts.width ?? 1280);', 'ground = opts.markers ? buildGround(opts.markers, opts.width ?? 1280) : opts.ground;']),
   one('session.js', 'internal 一律回傳', ['const internal = opts.keepDet ? {', 'const internal = true ? {']),

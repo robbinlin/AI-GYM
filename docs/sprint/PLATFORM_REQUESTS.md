@@ -1,5 +1,17 @@
 # 短跑起跑：對平台的請求
 
+## v2 請求的處理結果（整合者，2026-12-29）
+
+| 請求 | 結果 | 理由 |
+|---|---|---|
+| P1 #1：`session-v2.js` 把 `edge`、`sigmaT`、`heightM` 交給 P1 的函式 | **已套用** | 照差異原樣；P1 的測試改用真的檔案 |
+| P1 #2：`sprint-mutation-p0.mjs` 的假模組與一處改壞的字串 | **已套用** | 和 #1 配套 |
+| P2 #1：接受 23.976 fps | **不套用** | 這種幀率會漏掉 0.12 秒的觸地（P2 的實測），維持 v1 的拒絕 |
+| P2 #2：v1 由右往左跑時 `hip.v`、`vAtClear`、`touchAheadOfHipM` 反號 | **v1 不改** | v1 維持逐位相同而且不顯示；v2 用自己換算過方向的值，介面與 CSV 不讀這幾個 v1 欄位（`sprint-v2-contract.test.mjs` 的由右往左測試） |
+| P4：`sprint-review.test.mjs` 的運動名稱 | **已套用** | |
+| P4：`e2e_sprint.cjs` 的兩處讀法（去掉 `#` 列、讀 `.est-v`） | **接受** | 和 618018c 逐行比對過：判斷式（`check` 的條件）在 P4 的提交裡一個都沒有改，只有讀法與名稱 |
+| 共用 `edgeFit`、`pickPoints` 的 `hitPx`（可有可無） | 沒有處理 | 不擋整合 |
+
 平台測試與 `e2e_platform` 都從登記表讀，沒有擋住短跑起跑的請求。
 
 另外一個可有可無的請求（不擋上線）：`js/core/jump.js` 的 `edgeFit`（格與格之間的離地／落地時刻）沒有匯出，短跑照規格 7 自己寫了一份直線外推的簡化版（`js/sports/sprint/contacts.js`）。若平台把它搬到 `js/sports/shared/`，兩邊可以共用。

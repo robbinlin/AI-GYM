@@ -8,18 +8,7 @@ import { synthSprint } from '../../js/sports/sprint/synth.js';
 import { levelFor } from '../../js/sports/sprint/gates.js';
 import { SHAPES, clip, compare } from './sprint-mutation-p1.mjs';
 import { ests } from './sprint-mutation-p0.mjs';
-import { sprintCopy, SPRINT } from './sprint-mutation-util.mjs';
-import fs from 'node:fs';
-import path from 'node:path';
 
-/** 對 session-v2.js 的請求（docs/sprint/PLATFORM_REQUESTS.md 同一份）：[原來的, 改成]。套用之後這裡自動改用真的檔案。 */
-const SESSION_REQUEST = [
-  ["import { footSigma, keypointSigma } from './uncert.js';", "import { footSigma, keypointSigma, eventEdge, eventInputs } from './uncert.js';"],
-  ['({ ...c, footSd: footSigma(c, det) }));', '({ ...c, footSd: footSigma(c, det), edge: eventEdge(c, det, fps) }));\n  const E = eventInputs(contacts, fps);'],
-  ["    for (const [point, t] of [['td', c.tTouch], ['mid', (c.tTouch + c.tOff) / 2], ['to', c.tOff]]) {", "    const sTd = Math.hypot(E.td[i].sd, E.bTD.sd), sTo = Math.hypot(E.to[i].sd, E.bTO.sd);\n    for (const [point, t, sigmaT] of [['td', c.tTouch, sTd], ['mid', (c.tTouch + c.tOff) / 2, Math.hypot(sTd, sTo) / 2], ['to', c.tOff, sTo]]) {"],
-  ['dirSign, fps, point });', 'dirSign, fps, point, sigmaT });'],
-  ['result.sanity = sanityCheck(result);', 'result.sanity = sanityCheck(result, { heightM: opts.heightM });'],
-];
 const SEEDS8 = [3, 4, 5, 9, 12, 13, 14, 21];
 const cov = {}, HARD = ['real', 'landingCurv1'];     // 單獨看的兩種形狀多跑幾個種子（只算進自己那一格）
 /** 11.1 的網格：每一種形狀各開一次、全關（ideal）、全開（real）× 4 種幀率 × 起跑／途中 × 種子。 */
@@ -87,13 +76,8 @@ test('sprint T-GATE：幀率邊界兩側，真的模組算出來的時間類數�
   assert.equal(levelFor('contact', { tier: undefined, fps: 240, feetOk: true }), 'hidden', '上線分級不顯示');
 });
 
-test('sprint P1 對 session-v2 的請求（PLATFORM_REQUESTS）：把 edge 與 σ_t 接上之後，± 用這支影片自己的著地形狀', async () => {
-  let src = fs.readFileSync(path.join(SPRINT, 'session-v2.js'), 'utf8');
-  if (!src.includes('eventEdge')) for (const [a, b] of SESSION_REQUEST) { assert.ok(src.includes(a), `session-v2.js 改過了，請更新請求：${a}`); src = src.replace(a, () => b); }
-  const copy = sprintCopy({ 'session-v2.js': src });
-  try {
-    const { analyzeSprintV2: run } = await copy.load('session-v2.js'), go = (o) => { const d = synthSprint({ mode: 'fly', fps: 240, steps: 5, ...o }); return run(d.frames, { mode: 'pass', markers: d.markers, width: d.width, tier: 'full' }); };
-    const a = go({}).summary.contact, b = go({ swingScale: 0.4 }).summary.contact; assert.ok(a.inputs.bTD.sd > 0.010 && a.inputs.bTD.sd < 0.014 && b.inputs.bTD.sd > 0.02, `${a.inputs.bTD.sd} ${b.inputs.bTD.sd}`);
-    const r = go({}); assert.ok(r.ok && r.steps.every(s => !('edge' in s)) && r.steps[1].angles.td.trunk.show);
-  } finally { copy.dispose(); }
+test('sprint session-v2：把 edge 與 σ_t 交給 P1 的模組，± 用這支影片自己的著地形狀（edge 不外流）', () => {
+  const go = (o) => { const d = synthSprint({ mode: 'fly', fps: 240, steps: 5, ...o }); return analyzeSprintV2(d.frames, { mode: 'pass', markers: d.markers, width: d.width, tier: 'full' }); };
+  const a = go({}).summary.contact, b = go({ swingScale: 0.4 }).summary.contact; assert.ok(a.inputs.bTD.sd > 0.010 && a.inputs.bTD.sd < 0.014 && b.inputs.bTD.sd > 0.02, `${a.inputs.bTD.sd} ${b.inputs.bTD.sd}`);
+  const r = go({}); assert.ok(r.ok && r.steps.every(s => !('edge' in s)) && r.steps[1].angles.td.trunk.show);
 });
