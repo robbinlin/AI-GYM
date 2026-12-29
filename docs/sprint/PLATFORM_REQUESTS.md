@@ -119,3 +119,17 @@
 `session.js` 的 `vM` 是「公尺數的微分 × `dirSign`」，`dirSign` 是畫面上的方向；但公尺數照標記的距離走，標記沿跑的方向遞增時不需要再乘。`synthSprint({ mode: 'fly', dir: -1 })` 的 `hip.v` 是 −8.5 m/s，`start.vAtClear` 是 −2.3 m/s，`touchAheadOfHipM` 也反號。改法是用 `dirSign * Math.sign(toM(x + 1) - toM(x))` 當公尺座標的方向；會改變黃金快照裡 `dir` 那一組，所以要由整合者決定。
 
 **P1、P3 要注意同一件事**：`calib.toM` 的公尺數不是「畫面往右為正」。`tdDist` 與 `comSpeed` 要用 `dirSign × sign(toMeters(x + 1) − toMeters(x))` 當方向，不能只乘 `dirSign`。身高換算的公尺數固定沿跑的方向遞增。
+
+## P4：運動名稱改成「短跑」（要整合者套用）
+
+`SPEC_V2.md` 開頭的平台登記把名稱改成「短跑」，P4 改了 `manifest.js`。`platform-registry.test.mjs` 要求樁檔文字是「〈名稱〉還在開發中。」，所以 `sprint-main.js` 也跟著改；`tests/unit/sprint-review.test.mjs` 寫死了舊名稱，不在 P4 的檔案清單裡，沒有改。**套用之前這一個測試會失敗**：
+
+```diff
+--- a/tests/unit/sprint-review.test.mjs
++++ b/tests/unit/sprint-review.test.mjs
+@@ -155 +155 @@
+-  assert.deepEqual(calls, ['短跑起跑還在開發中。', '短跑起跑還在開發中。', '短跑起跑還在開發中。']);
++  assert.deepEqual(calls, ['短跑還在開發中。', '短跑還在開發中。', '短跑還在開發中。']);
+```
+
+可有可無：共用的 `pickPoints` 沒有「離得很近的兩個點」的選項（例如 `hitPx` 或「不要抓舊的點」）。短跑的放法 (b) 用分兩輪點的方式避開。
