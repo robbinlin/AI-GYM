@@ -1,0 +1,165 @@
+// 短跑 v2 的總入口：正規化姿勢 → 校正 → v1 分析（找觸地）→ 用觸地重新校正 → 逐步、角度、兩腳差、質心、分段、飛行區 → 閘門 → 合理性檢查。純函式。
+// 規格：docs/sprint/SPEC_V2.md 第 10 節（資料契約）。歸屬：P0；P1–P3 只換自己的模組，不改這個檔。
+//
+// 兩條規則：
+//   1. 模組回傳的是還沒遮蔽的 est；這裡是唯一遮蔽的地方（gateEst）。不顯示的數字在回傳的物件裡就沒有，不只是畫面不畫。
+//   2. v1 的偵測細節（internal、det）與 calib.v1Ground 只在這個函式裡用，不回傳。
+import { median } from '../../core/signal.js';
+import { analyzeSprint } from './session.js';
+import { levelFor, gateInfo, gateEst, fpsBand, MIN_PER_FOOT } from './gates.js';
+import { normalizePose } from './pose-source.js';
+import { buildCalib } from './calib.js';
+import { MODES, modeRefusal } from './modes.js';
+import { footSigma, keypointSigma } from './uncert.js';
+import { strideMetrics, strideSummary, startMetrics } from './stride.js';
+import { anglesAt, ANGLE_KEYS } from './angles.js';
+import { asymmetry } from './asym.js';
+import { comSeries, comSpeed } from './com.js';
+import { crossings, splits as splitTimes, flyZone } from './zones.js';
+import { sanityCheck } from './sanity.js';
+
+export const ALGO = 'sprint-2';
+const ANGLE_GATE = { trunk: 'angTrunk', thigh: 'angThigh', shank: 'angShank', knee: 'angKnee', hip: 'angHip' };
+const ASYM_GATE = { contact: 'asymTime', flight: 'asymTime', stepTime: 'asymTime', length: 'asymLength' };
+const START_GATE = { tFirstMove: 'startClear', tRearOff: 'startClear', tFrontOff: 'startClear', clearanceSec: 'startClear', vAtClear: 'comSpeed', trunkAtClear: 'angTrunk', firstStepM: 'length', lineToFirstM: 'length' };
+const fin = Number.isFinite;
+
+/** 模式代碼；v1 的 'fly' 讀成 'pass'。 */
+export function modeOf(m) {
+  const id = m == null ? 'start' : m === 'fly' ? 'pass' : m;
+  if (!Object.prototype.hasOwnProperty.call(MODES, id)) throw new Error(`沒有「${m}」這個模式`);
+  return id;
+}
+/** 線性內插；範圍外或旁邊沒有值 → NaN。 */
+const at = (ts, vs, tt) => {
+  if (!(tt >= ts[0] && tt <= ts[ts.length - 1])) return NaN;
+  let i = 0; while (i + 2 < ts.length && ts[i + 1] < tt) i++;
+  if (ts.length < 2) return vs[0];
+  return vs[i] + (vs[i + 1] - vs[i]) * (tt - ts[i]) / (ts[i + 1] - ts[i]);
+};
+/** 最長的一段連續有值的時間（秒）。 */
+const longestRun = (ts, vs) => { let best = 0, a = -1; for (let i = 0; i < ts.length; i++) { if (!fin(vs[i])) { a = -1; continue; } if (a < 0) a = i; best = Math.max(best, ts[i] - ts[a]); } return best; };
+
+/**
+ * frames：姿勢來源的影格。opts：v1 的 { mode, markers, heightM, fps, width, cam, edits, tier, params }，加上
+ *   { pose: { source, model }, preset, D: { value, sd } | null（鏡頭距離，公尺）, wide（用了超廣角） }；markers 的放法欄位見 calib.js。
+ */
+export function analyzeSprintV2(frames, opts = {}) {
+  const mode = modeOf(opts.mode);
+  const width = opts.width ?? 1280, markers = opts.markers?.length ? opts.markers : null;
+  const src = normalizePose(frames || [], opts.pose || {});
+  const F = src.frames;
+  const calibArgs = { markers, preset: opts.preset ?? null, heightM: opts.heightM, frames: F, width, D: opts.D ?? null, wide: !!opts.wide };
+  const gate0 = { source: src.meta.source, tier: opts.tier };
+
+  const calibrate = (det) => {
+    const c = buildCalib({ ...calibArgs, det });
+    // 身高換算還沒有通過真實影片的門檻：連 v1 那份結果也不給長度
+    const h = c.kind === 'height' ? gateInfo('heightScale', gate0) : null;
+    return h?.level === 'hidden' && !c.noLength ? { ...c, ok: false, noLength: { id: 'height_hidden', text: h.reason } } : c;
+  };
+  const runV1 = (c) => {
+    let ground = c.v1Ground || undefined;
+    if (c.noLength && (ground || markers?.length >= 2)) ground = { warnings: c.warnings, ...ground, ok: false, groundY: ground ? ground.groundY : c.groundY };
+    return analyzeSprint(F, {
+      mode: mode === 'start' ? 'start' : 'fly', markers, heightM: c.kind === 'height' ? undefined : opts.heightM, fps: opts.fps, width: opts.width, cam: opts.cam,
+      edits: opts.edits, tier: opts.tier, params: opts.params, ground, keepDet: true,
+    });
+  };
+
+  const pose = { ...src.meta, sigmaKpPx: null };
+  const refusedResult = (refused, calib, base) => ({ v: 2, ok: false, refused, mode, base, pose, calib: publicCalib(calib), steps: [], asym: null, com: null, splits: [], fly: null, start: null, sanity: [], summary: null, quality: { algo: ALGO, ...(base?.quality || {}) } });
+
+  let calib = calibrate(null);
+  let v1 = null;
+  if (src.meta.hasFeet) {
+    v1 = runV1(calib);
+    if (v1.ok) {
+      calib = calibrate({ ...v1.internal.det, contacts: v1.internal.contacts });
+      if (calib.v1Ground || calib.noLength) v1 = runV1(calib);
+    }
+  }
+  const { internal = null, det: _det, ...base0 } = v1 || {};
+  const base = v1 ? base0 : null;                       // 沒有腳點的姿勢來源：沒有 v1 的結果，也沒有步
+  if (base && !base.ok) return refusedResult(base.refused, calib, base);
+  const no = modeRefusal(mode, calib, F);
+  if (no) return refusedResult(no, calib, base);
+
+  const ts = F.map(f => f.t);
+  const fps = base?.quality.fpsEff ?? opts.fps ?? 1 / median(ts.slice(1).map((t, i) => t - ts[i]));
+  const det = internal?.det ?? null;
+  const contacts = (internal?.contacts ?? []).map(c => ({ ...c, footSd: footSigma(c, det) }));
+  pose.sigmaKpPx = contacts.length ? keypointSigma(contacts, det) : null;
+  const lengthOk = calib.ok && !calib.noLength && !(base ? base.quality.cameraMoving : opts.cam?.known && opts.cam.moving);
+  const useCalib = lengthOk ? calib : null;
+  const relAt = (...xs) => { const r = xs.filter(fin).map(x => calib.scaleRel(x)); return r.length ? Math.max(...r) : NaN; };   // 有一個 NaN 就是 NaN
+  const ctx = { ...gate0, fps, mode, feetOk: base?.quality.footsOk, scaleKind: lengthOk ? calib.kind : 'none', scaleRel: lengthOk ? relAt(...contacts.map(c => c.xPx)) : NaN };
+  const gate = (key, e, extra) => gateEst(key, { ...ctx, ...extra }, e);
+
+  // 質心
+  const px = comSeries(F, { fps });
+  const fx = px.x.filter(fin);
+  const dirSign = base?.dirSign ?? (Math.sign(fx[fx.length - 1] - fx[0]) || 1);
+  const stepSec = contacts.length > 1 ? median(contacts.slice(1).map((c, i) => c.tTouch - contacts[i].tTouch)) : null;
+  const sp = useCalib ? comSpeed(px, useCalib, { stepSec, fps, dirSign }) : null;
+  const full = { ...px, xM: sp?.xM ?? null, v: sp?.v ?? null, vErr: sp?.vErr ?? null, sdM: sp?.sdM ?? null };
+  const comCtx = { durSec: sp ? longestRun(px.t, sp.v) : 0 };
+  const comGate = gateInfo('comSpeed', { ...ctx, ...comCtx });
+  const comShown = comGate.level !== 'hidden' && !!sp;
+  const com = { ...px, xM: comShown ? sp.xM : null, v: comShown ? sp.v : null, vErr: comShown ? sp.vErr : null, level: comShown ? comGate.level : 'hidden', reason: comShown ? '' : comGate.reason || '這支影片量不到這一項' };
+
+  // 逐步：先拿未遮蔽的，算平均與兩腳差，最後才遮蔽
+  const strideArgs = { fps, calib: useCalib, bodyX: sp && px.source === 'com' ? (t) => at(px.t, sp.xM, t) : null, bodySd: sp?.sdM ?? null, dirSign, levelFor: () => 'estimate' };
+  const rawM = strideMetrics(contacts, strideArgs);
+  const foot = (i) => (i % 2 === 0 ? 'A' : 'B');
+  const steps = contacts.map((c, i) => {
+    const next = contacts[i + 1];
+    const here = { scaleRel: lengthOk ? relAt(c.xPx, next?.xPx) : NaN };
+    const m = Object.fromEntries(Object.entries(rawM[i]).map(([k, e]) => [k, gate(k, e, here)]));
+    const angles = {};
+    for (const [point, t] of [['td', c.tTouch], ['mid', (c.tTouch + c.tOff) / 2], ['to', c.tOff]]) {
+      const a = anglesAt(F, det.tracks, t, { calib: useCalib, sigmaKpPx: pose.sigmaKpPx, width, track: c.track >= 0 ? c.track : null, dirSign, fps, point });
+      angles[point] = Object.fromEntries(ANGLE_KEYS.map(k => [k, gate(ANGLE_GATE[k], a[k], { point })]));
+    }
+    return { index: i + 1, contactIndex: c.index ?? null, foot: foot(i), tTouch: c.tTouch, tOff: levelFor('contact', ctx) === 'hidden' ? null : c.tOff, m, angles, flags: [...c.notes] };
+  });
+
+  // 兩腳差（start 模式一律不給）
+  const rawSteps = rawM.map((m, i) => ({ foot: foot(i), m }));
+  const rawAsym = mode === 'start' ? null : asymmetry(rawSteps, { mode, minPerFoot: MIN_PER_FOOT, D: calib.D });
+  const asym = rawAsym && Object.fromEntries(Object.entries(rawAsym).map(([k, a]) => {
+    const n = (f) => rawSteps.filter(s => s.foot === f && fin(s.m[k]?.value)).length;
+    const e = gate(ASYM_GATE[k], a.est, { nPerFoot: Math.min(n('A'), n('B')) });
+    return [k, { est: e, verdict: e.show || a.verdict === 'few' ? a.verdict : null }];
+  }));
+
+  // 起跑、分段、飛行區
+  const st = mode === 'start' ? internal?.start ?? null : null;
+  const bodyV = sp ? (t) => { const value = at(px.t, sp.v, t); return fin(value) ? { value, sd: at(px.t, sp.vErr, t) } : null; } : null;
+  const start = st && Object.fromEntries(Object.entries(startMetrics(st, { fps, calib: useCalib, bodyV })).map(([k, e]) => [k, gate(START_GATE[k], e, { ...comCtx, point: 'to' })]));
+  const cross = useCalib && markers ? crossings(full, useCalib, markers) : [];
+  const splits = splitTimes(cross, { tStart: st?.tFirstMove ?? null, fps, calib: useCalib }).map(s => ({ m: s.m, fromStart: gate('splitStart', s.fromStart), segment: gate('splitSeg', s.segment) }));
+  const fz = mode === 'flyzone' && useCalib ? flyZone(cross, full, { fps, calib: useCalib }) : null;
+  let fly = null;
+  if (fz) {
+    const vEntry = gate('comSpeed', fz.vEntry, comCtx), vExit = gate('comSpeed', fz.vExit, comCtx);
+    fly = { lengthM: fz.lengthM, time: gate('flyTime', fz.time), speed: gate('flySpeed', fz.speed), vEntry, vExit, accelerating: vEntry.show && vExit.show ? fz.accelerating : null };
+  }
+
+  // 摘要
+  const nSteps = Math.max(0, contacts.length - 1);
+  const S = strideSummary(contacts, strideArgs);
+  const mean = (key, k = key, n = nSteps) => gate(key, S[k], { scope: 'mean', n });
+  const summary = {
+    nContacts: contacts.length, nSteps,
+    contact: mean('contact', 'contact', contacts.length), flight: mean('flight'), stepTime: mean('stepTime'), freq: mean('freq'), length: mean('length'), stepSpeed: mean('stepSpeed'), meanSpeed: mean('stepSpeed', 'meanSpeed'),
+    lastSpeed: gate('stepSpeed', S.lastSpeed),
+    lastSplit: [...splits].reverse().find(s => s.fromStart.show) ?? null,
+  };
+
+  const result = { v: 2, ok: true, refused: null, mode, base, pose, calib: publicCalib(calib), steps, asym, com, splits, fly, start, sanity: [], summary, quality: { algo: ALGO, ...(base?.quality || {}), fpsEff: fps, fpsBand: fpsBand(fps), scaleRel: fin(ctx.scaleRel) ? ctx.scaleRel : null, lengthOk } };
+  result.sanity = sanityCheck(result);
+  for (const s of result.sanity) if (s.step != null) steps[s.step - 1]?.flags.push(s.id);
+  return result;
+}
+function publicCalib({ v1Ground, ...c }) { return c; }

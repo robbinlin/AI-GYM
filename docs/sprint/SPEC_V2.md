@@ -359,36 +359,43 @@ analyzeSprintV2(frames, opts) → {
   base,                                    // v1 analyzeSprint 的結果（拿掉 det 等內部資料之後）
   pose:  { source, model, hasFeet, hasWorld, sigmaKpPx },
   calib: { kind, ok, toM(x, y), toMeters(x), groundY(x), span, scaleRel(x), parts: { marker, plane, persp, height },
-           yawDeg, D: { value, sd } | null, warnings: [], noLength: null | { id, text } },
-  steps: [{ index, foot: 'A' | 'B', tTouch, tOff,
+           yawDeg, D: { value, sd } | null, warnings: [], noLength: null | { id, text } },   // 用不到的函式與 span 是 null
+  steps: [{ index, contactIndex, foot: 'A' | 'B', tTouch, tOff,   // 每次觸地一項（比 v1 的 steps 多最後一次觸地）；contactIndex 給手動修正用；不給觸地時間時 tOff 是 null
             m: { contact, flight, stepTime, freq, length, stepSpeed, tdDist, duty, fcRatio },   // 每個都是 est() 的結果
             angles: { td: { trunk, thigh, shank, knee, hip }, mid: {…}, to: {…} }, flags: [] }],
   asym:  { contact, flight, stepTime, length } | null,   // 每項 { est, verdict: 'A' | 'B' | 'none' | 'few' }
-  com:   { t, x, y, xM, v, vErr, source: 'com' | 'hip', filledPct },
+  com:   { t, x, y, xM, v, vErr, source: 'com' | 'hip', filledPct, level, reason },   // comSpeed 隱藏時 xM、v、vErr 是 null
   splits: [{ m, fromStart, segment }],     // est
   fly:   null | { lengthM, time, speed, vEntry, vExit, accelerating },
-  start: null | { …v1 的欄位包成 est },
+  start: null | { tFirstMove, tRearOff, tFrontOff, clearanceSec, vAtClear, trunkAtClear, firstStepM, lineToFirstM },   // est
   sanity: [{ id, metric, step, text }],
-  summary: { … }, quality: { … },
+  summary: { nContacts, nSteps, contact, flight, stepTime, freq, length, stepSpeed,   // 平均，est
+             meanSpeed（畫面內平均速度）, lastSpeed（最後一步的速度）, lastSplit: splits 的一項 | null },
+  quality: { algo: 'sprint-2', …v1 的 quality, fpsEff, fpsBand: 0–3, scaleRel, lengthOk },
 }
 ```
 
-各模組的介面（檔名即歸屬，12 節）：
+- 拒絕時（`ok: false`）鍵都一樣：`steps`、`splits`、`sanity` 是空陣列，`asym`、`com`、`fly`、`start`、`summary` 是 `null`；`refused: { id, text, suggest? }`。
+- 模組回傳**還沒遮蔽**的 `est`；`session-v2.js` 是唯一遮蔽的地方（`gates.js` 的 `gateEst`）。`show` 是 `false` 的 `est` 沒有 `value`、`err`、`rel`、`inputs`，只有 `level` 與 `reason`。
+- `opts`：v1 的選項（`tier`、`edits`、`cam`…），加上 `pose: { source, model }`、`preset`、`D: { value, sd }`、`wide`。
+- 標記：`{ x, y, m, place: 'a'（預設）| 'b' | 'c' }`；(b) 另有遠端 `xFar, yFar` 與 `laneWidthM`；(c) 另有 `side: 'near' | 'far'` 與 `offsetM`。
+
+各模組的介面（檔名即歸屬，12 節；參數與回傳值的細節寫在每個檔案開頭）：
 
 | 檔案 | 主要匯出 |
 |---|---|
-| `uncert.js`（P1） | `UNCERT_DEFAULTS`、`eventInputs(contacts, fps)`、`footSigma(contact, det)` |
-| `stride.js`（P1） | `strideMetrics(contacts, { fps, calib, bodyX(t), bodySd, dirSign, levelFor }) → steps[].m` |
-| `angles.js`（P1） | `anglesAt(frames, tracks, t, { calib, sigmaKpPx, width }) → { trunk, thigh, shank, knee, hip }` |
-| `asym.js`（P1） | `asymmetry(steps, { mode, minPerFoot }) → asym` |
+| `uncert.js`（P1） | `UNCERT_DEFAULTS`、`eventInputs(contacts, fps)`、`footSigma(contact, det)`（像素）、`keypointSigma(contacts, det)`（像素，`σ_kp`） |
+| `stride.js`（P1） | `strideMetrics(contacts, { fps, calib, bodyX(t), bodySd, dirSign, levelFor }) → steps[].m`、`strideSummary(contacts, 同上) → summary 的八個 est`、`startMetrics(start, { fps, calib, bodyV(t) }) → start` |
+| `angles.js`（P1） | `anglesAt(frames, tracks, t, { calib, sigmaKpPx, width, track, dirSign, fps, point }) → { trunk, thigh, shank, knee, hip }` |
+| `asym.js`（P1） | `asymmetry(steps, { mode, minPerFoot, D }) → asym` |
 | `sanity.js`（P1） | `SANITY_RANGES`、`sanityCheck(result) → sanity[]` |
 | `pose-source.js`（P2） | `normalizePose(frames, meta)` |
 | `calib.js`、`presets.js`（P2） | `buildCalib({ markers, preset, heightM, frames, det, width, D, wide }) → calib`、`TRACK_PRESETS`、`fitGroundLine(points)` |
 | `modes.js`（P2） | `MODES`、`modeRefusal(mode, calib, frames)` |
-| `com.js`（P3） | `SEGMENTS`、`comSeries(frames, { fps }) → com`（像素）、`comSpeed(com, calib, { stepSec })` |
-| `zones.js`（P3） | `crossings(com, calib, markers)`、`splits(...)`、`flyZone(...)` |
+| `com.js`（P3） | `SEGMENTS`、`comSeries(frames, { fps }) → com`（像素）、`comSpeed(com, calib, { stepSec, fps, dirSign }) → { xM, v, vErr, sdM }` |
+| `zones.js`（P3） | `crossings(com, calib, markers) → [{ m, t, sdX, v }]`、`splits(cross, { tStart, fps, calib })`、`flyZone(cross, com, { fps, calib })` |
 | `fv.js`（P3） | `fitMonoExp(ts, xs, { delay })`、`fvProfile(fit, { massKg, heightM, tempC, pressTorr })`、`fvFromSplits(splits, anthro)` |
-| `gates.js`（P0 建、之後只有整合者改） | `GATES`、`GATES_VALIDATED`、`levelFor(key, ctx)` |
+| `gates.js`（P0 建、之後只有整合者改） | `GATES`、`GATES_VALIDATED`、`levelFor(key, ctx)`、`gateInfo(key, ctx)`、`gateEst(key, ctx, est)`、`hiddenEst(reason)` |
 
 v1 的 `session.js` 只由 P0 加兩個**新增的**選項：`opts.ground`（給了就不呼叫 `buildGround`）、`opts.keepDet`（回傳偵測細節給 v2 入口用；v2 入口回傳前要拿掉）。不給這兩個選項時輸出逐位不變。
 
@@ -620,3 +627,19 @@ P0 先做（約半天），P1–P4 之後平行；每個檔案只屬於一個包
 **To verify.** de Leva table values; Samozino aerodynamic constants; Morin 2019 time shift; Drillis & Contini ratio (K = 0.77); Alexander 1989; Flanagan & Comyns 2008; World Athletics hurdle/relay distances; peak human sprint speed; BlazePose/RTMPose arXiv ids; Robinson 1987 formula and Hunter 2004 toe-based touchdown distance. Twenty-eight citations were confirmed in PubMed.
 
 **Open-question defaults.** Optional mass/height (device only); no video F–V; height calibration unlisted until validated; feet named odd/even; CoM for speed and splits; 10 m fly zone; one wide plausibility range; no sex input.
+
+---
+
+## 實作紀錄
+
+### P0（契約、樁檔、黃金快照）
+
+- **黃金快照**：在改 `session.js`、`synth.js` 之前，從 `git archive d477b75` 解開的資料夾產生。`sprint-golden.test.mjs` 的寫入模式會把來源的六個 v1 檔和 `d477b75` 的 git blob 比對，不同就拒絕寫入；`golden.json` 記著這六個 blob。內容是 8 個種子 × 4 種幀率 × `start`／`fly`，加上 `demoSprint` 的 4 種幀率與 14 個其他分支（偏轉、對調、漏步、手動修正…），每一組存影格、真值、4 種分析（含 CSV、摘要文字、紀錄）的雜湊與幾個看得懂的數字。
+- **第 10 節補了原本沒寫的部分**：`keypointSigma`、`strideSummary`、`startMetrics` 三個函式（`σ_kp`、摘要、起跑欄位原本沒有歸屬，都給 P1）；`anglesAt` 要知道是哪一隻腳與跑的方向；`summary`、`quality`、`com.level` 的欄位；標記的放法欄位；拒絕時的形狀。`steps` 是每次觸地一項，最後一項沒有騰空、步的時間、步長。
+- **`calib.v1Ground`**：`buildCalib` 要餵給 v1 的地面（`opts.ground`），`session-v2.js` 用完就拿掉。放法 (a) 給 `null` 時 v1 自己算，逐位相同。`opts.ground` 是 `ok: false` 但有 `groundY` 時，v1 只拿它找觸地、不給長度（4.6 的 `none` 要用）。
+- **5.2 第 4 條的「`maxRel` 設成無限大」做不到**：共用的 `est` 不接受 `Infinity`（會退回 30 %），值剛好是 0 時相對誤差也是無限大。`gateEst` 自己用絕對上限決定 `show`；各包不要自己設 `maxRel`。
+- **身高換算另有一個閘門鍵 `heightScale`**（11.4 的 H 項）：上線分級是 `hidden`，這時連 `base`（v1 的結果）也不給長度。
+- **幀率**：閘門容許 0.5 fps，所以 23.976 算 24；但 v1 的 `analyzeSprint` 是 < 24 就拒絕，而且先跑，所以 23.976 fps 目前仍然被拒絕。照「v1 不改」保留，要不要放寬由整合者決定。
+- **沒有腳點的姿勢來源**：`base` 是 `null`、沒有步，只算質心；軀幹角目前掛在每一步上，所以也沒有。
+- **樁檔**：檔頭有【樁檔】記號的檔案，契約測試會檢查它的指標全部是 `hidden`；換成真的時把那個記號拿掉。樁檔的 `scaleRel` 是 `NaN`，閘門因此擋下 v2 的所有長度。
+- **改壞清單**：P0 自己的清單是 `sprint-mutation-p0.mjs`（`gates.js` 的每一個鍵、`session-v2.js` 的遮蔽、`session.js` 的兩個選項）；遮蔽用假的模組檢查，不受 P1–P3 進度影響。P1–P3 的清單還是空的時候，合計數量的測試標成 `todo`。

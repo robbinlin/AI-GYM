@@ -16,7 +16,8 @@ const smooth = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
  *      camDist（鏡頭到標記線，公尺）, camX（鏡頭正對的位置）, yawDeg（鏡頭左右偏轉）, runnerZ（跑者偏離標記線，往鏡頭為正）,
  *      markers: [公尺…], noiseFrac（關節點雜訊 ÷ 身高像素）, swapFrac（左右標籤對調的影格比例）, seed, dir,
  *      liftContact（把第幾次觸地的腳抬高＝漏一步）, panAt（鏡頭在這個時刻開始平移）, panPx, towardCam（朝鏡頭跑：yaw 很大）, dropFrac, width, height, slow }
- * 回傳 { frames, markers: [{ x, y, m }], cam, truth: { contacts, start, splits, hipX(t), H }, width, height, fps }
+ * 回傳 { frames, markers: [{ x, y, m }], cam, truth: { contacts, start, splits, hipX(t), H }, width, height, fps, dir,
+ *        project(X, Y, Z)（同一支鏡頭的針孔投影：世界公尺 → [畫面 x, y]，沒有雜訊與平移） }
  */
 export function synthSprint(o = {}) {
   const mode = o.mode ?? 'start', fps = o.fps ?? 240, dir = o.dir ?? 1;
@@ -169,7 +170,7 @@ export function synthSprint(o = {}) {
     start: mode === 'start' ? { tFirstMove: t0, tRearOff, tFrontOff, clearanceSec: tFrontOff - t0, firstStepM: Math.abs(contacts[0].toe - blockFront.toe), vAtClear: hipV(tFrontOff) } : null,
     splits, hipX, hipV,
   };
-  return { frames, markers, cam, truth, width: W, height: Hh, fps, dir };
+  return { frames, markers, cam, truth, width: W, height: Hh, fps, dir, project: proj };
 }
 
 /** 示範資料：起跑，240 fps，6 步，3 個標記（0、2.5、5 m）。 */

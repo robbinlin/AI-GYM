@@ -54,6 +54,9 @@ const lerpT = (ts, vs, tt) => { const n = ts.length; if (!n || !Number.isFinite(
  * frames：pose-pass 影格（t 已是真實秒數）。
  * opts：{ mode: 'start'|'fly', markers: [{ x, y, m }] | null, heightM, fps（有效幀率；不給就從影格量）, width, cam（summarizeCamera 的結果）,
  *         edits: { [contactIndex]: { dTouch, dOff }（格）, remove: [index], add: [{ tTouch, tOff, xPx }] }, tier: 'full' | undefined }
+ * 只給 v2 入口（session-v2.js）用的兩個選項，不給時輸出逐位不變：
+ *   ground：和 buildGround 回傳值同形狀的物件，給了就不呼叫 buildGround。ok: false 但有 groundY 時，地面線仍用來找觸地，不給任何長度。
+ *   keepDet：多回傳 internal：{ det, contacts（修正過、還沒拿掉離地時刻）, start }；呼叫端回傳給介面前要拿掉。
  */
 export function analyzeSprint(frames, opts = {}) {
   const P = { ...SESSION_DEFAULTS, ...(opts.params || {}) };
@@ -90,16 +93,16 @@ export function analyzeSprint(frames, opts = {}) {
   if (camMoving) problems.push({ id: 'camera', text: '鏡頭有移動，請固定後重拍：這次不給步長、速度、分段與著地位置；觸地改成只用腳的高度判斷，時間的信心為低。' });
   // 地面
   let ground = null;
-  if (opts.markers?.length >= 2) {
-    ground = buildGround(opts.markers, opts.width ?? 1280);
-    for (const w of ground.warnings) problems.push({ id: 'ground_' + w.id, text: w.text, level: w.level });
+  if (opts.ground || opts.markers?.length >= 2) {
+    ground = opts.ground || buildGround(opts.markers, opts.width ?? 1280);
+    for (const w of ground.warnings || []) problems.push({ id: 'ground_' + w.id, text: w.text, level: w.level });
   } else problems.push({ id: 'no_markers', text: '沒有地面標記：只有時間類的數字，沒有步長、速度、分段與著地位置。' });
   const groundOk = !!ground?.ok && !camMoving;
   // 跑的方向
   const valid = hipRaw.filter(Number.isFinite);
   const dirSign = Math.sign(valid[valid.length - 1] - valid[0]) || 1;
   // 觸地
-  const det = detectContacts(frames, { fps: fpsEff, H, groundY: ground?.ok ? ground.groundY : null, cameraMoving: camMoving });
+  const det = detectContacts(frames, { fps: fpsEff, H, groundY: ground?.ok || opts.ground ? ground.groundY ?? null : null, cameraMoving: camMoving });
   quality.swaps = det.swaps;
   // 腳的可見度
   const footVis = frames.filter(f => f.lm && Math.max(f.lm[LM.ltoe][3], f.lm[LM.rtoe][3]) >= P.footVisMin).length / Math.max(1, iv.length);
@@ -184,6 +187,7 @@ export function analyzeSprint(frames, opts = {}) {
   };
   const built = buildSteps(contacts, { fpsEff, ground: groundOk ? ground : null, cameraMoving: camMoving, lengthConf, timeConf, angleAt, hipXM: hipM ? (tt) => lerpT(t, hipM, tt) : null, dirSign });
   let steps = built.steps;
+  const internal = opts.keepDet ? { det, contacts: contacts.map(c => ({ ...c, notes: [...c.notes] })), start } : null;
   // 不給的數字在結果裡就拿掉（不只是畫面不畫）：離地時刻、原始的觸地／騰空時間、低幀率時單步的時間（審查第 1 項）
   const giveContact = show.contactTimes && footsOk && !!tier.contact;
   if (!giveContact) {
@@ -230,6 +234,7 @@ export function analyzeSprint(frames, opts = {}) {
     summary, edited,
     quality: { ...quality, timeConf, lengthConf, footsOk, tier, cameraMoving: camMoving, groundOk, giveContact },
     det: opts.tier === 'full' ? det : null,
+    ...(internal ? { internal } : {}),
   };
 }
 

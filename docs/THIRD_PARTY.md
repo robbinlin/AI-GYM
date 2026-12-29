@@ -13,6 +13,12 @@
 | VballNetFastV1（`VballNetFastV1_seq9_grayscale_233_h288_w512.onnx`） | 上游提交 c3864156a4dfbd5af3f00f427ab0fc4bfe7af5b5 | MIT（上游的 LICENSE 明文涵蓋 `models/` 裡的 ONNX 權重） | Copyright (c) 2025 Alexander Sigatchov | https://github.com/asigatchov/fast-volleyball-tracking-inference （下載自 https://raw.githubusercontent.com/asigatchov/fast-volleyball-tracking-inference/c3864156a4dfbd5af3f00f427ab0fc4bfe7af5b5/models/） | 排球的學習式球偵測（可選；載不到時只用傳統方法） | `vendor/models/vballnet/VballNetFastV1_seq9_grayscale_233_h288_w512.onnx`、授權全文 `vendor/models/vballnet/LICENSE` |
 | three.js | r160（0.160.0） | MIT | Copyright 2010-2023 Three.js Authors | https://www.npmjs.com/package/three（下載自 https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js） | 3D 檢視 | `vendor/three/three.module.min.js` |
 
+## 參考的開源專案（沒有隨網站發布它的程式碼）
+
+| 專案 | 授權 | 版權 | 來源 | 參考了什麼 |
+|---|---|---|---|---|
+| SprintLab | MIT | Copyright (c) 2025 Hadid | https://github.com/mvch1ne/sprintlab | 短跑 v2 的功能範圍與數個做法：橫線標記取它和腳的路徑的交點、體型梯度、位移積分的一致性檢查。程式依 `docs/sprint/SPEC_V2.md` 重新推導、自己寫，沒有移植任何一段 |
+
 ## 測試資料的出處（不隨網站發布）
 
 `tests/fixtures/volleyball/` 裡的排球實拍測試資料是**衍生資料**：只有從影片算出來的偵測結果（座標、半徑、分數、顏色直方圖）與人工標註，沒有任何影片或影格。
