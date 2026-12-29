@@ -140,7 +140,8 @@ export function createCalibView(ctx) {
     E.info.hidden = false; E.info.textContent = '';
     E.info.append(h('p', { class: 'fine' }, s.mode === 'flyzone' ? '飛行區計時一定要有區兩端的標記。' : '沒有標記時沒有步長、速度與分段，只有時間類的數字。'), h('button', { type: 'button', class: 'btn ghost', id: 'sprint-skip', onclick: () => { skipped = true; ac.abort(); } }, skipText(s)));
     const ask1 = async (frame, labels, hint, init) => { E.hint.textContent = `${hint}按住可以放大、拖曳微調。`; return pickPoints(E.host, frame, { labels, min: labels.length, max: labels.length, hint: '點下面說的那一點', doneLabel: '完成標記', signal: ac.signal, initial: init }); };
-    const name = (p, i, end) => `第 ${i + 1} ${p.place === 'b' ? '條線' : '個'}（${p.m} m）${p.place === 'b' ? end : ''}`;
+    // 共用的點選元件會在前面加序號，名稱不能用數字開頭（「1 0 m」會看成 10 m）
+    const name = (p, i, end) => (p.place === 'b' ? `線（${p.m} m）${end}` : `標記（${p.m} m）`);
     try {
       // 線的近端與遠端在手機畫面上常常只差幾個像素，會被當成拖曳同一個點：分兩輪點，第一輪近端（與其他標記）、第二輪遠端
       const near = await ask1(canvas, s.markers.map((p, i) => name(p, i, '近端')), lines ? `${lines === s.markers.length ? '' : '標記點貼地的那一點；'}橫跨跑道的線先點靠鏡頭的那一端，等一下再點遠的那一端。` : '依序點每個標記貼地的那一點。', initial?.near);

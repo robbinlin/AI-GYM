@@ -120,3 +120,9 @@ test('sprint UI：公式的輸入換成看得懂的名稱、位數夠；很多�
   const b = readableInputs(E(1, 0.1, { inputs: { td0: S(1, 0.002), td1: S(2, 0.002), td2: S(3, 0.002), x4: S(1, 0.01), x5: S(2, 0.01) } }));
   assert.deepEqual(Object.values(b.inputs).map(x => x.label), ['第 5 次著地位置', '第 6 次著地位置']); assert.equal(b.note, '另外用到 3 個著地時刻（各 ± 0.002 秒）');
 });
+test('sprint UI：力—速度的 RFmax、DRF 是百分比，單位要跟著寫（fv.js 回傳 %、%·s/m）', () => {
+  const src = fs.readFileSync(new URL('../../js/app/sprint-fv-ui.js', import.meta.url), 'utf8');
+  assert.match(src, /\['RFmax', '[^']+', '%', 1\]/); assert.match(src, /\['DRF', '[^']+', '%·s\/m', 1\]/);
+  const r = fvCompute({ massKg: '75', heightCm: '180', splits: [{ m: '10', t: '2.03' }, { m: '20', t: '3.17' }, { m: '30', t: '4.25' }] }, { tier: 'full' });
+  assert.ok(r.ests.RFmax.value > 30 && r.ests.RFmax.value < 70 && r.ests.DRF.value < -3 && r.ests.DRF.value > -12);
+});

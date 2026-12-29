@@ -5,7 +5,7 @@ import { fvFromSplits } from '../sports/sprint/fv.js';
 import { NOTES } from '../sports/sprint/export.js';
 import { estNode } from './sprint-result.js';
 
-const ROWS = [['F0', '速度為 0 時的水平力（F0）', 'N/kg', 2], ['V0', '力為 0 時的速度（V0）', 'm/s', 2], ['Pmax', '水平功率的峰值（Pmax）', 'W/kg', 1], ['Sfv', '力—速度的斜率（Sfv）', 'N·s/m/kg', 3], ['RFmax', '水平分力比例的最大值（RFmax）', '', 2], ['DRF', '水平分力比例隨速度的變化（DRF）', 's/m', 3]];
+const ROWS = [['F0', '速度為 0 時的水平力（F0）', 'N/kg', 2], ['V0', '力為 0 時的速度（V0）', 'm/s', 2], ['Pmax', '水平功率的峰值（Pmax）', 'W/kg', 1], ['Sfv', '力—速度的斜率（Sfv）', 'N·s/m/kg', 3], ['RFmax', '水平分力比例的最大值（RFmax）', '%', 1], ['DRF', '水平分力比例隨速度的變化（DRF）', '%·s/m', 1]];
 /** 輸入（文字）→ 結果（純函式）。回傳 { hidden } 或 { reason } 或 { ests }。 */
 export function fvCompute(inp, ctx) {
   const g = gateInfo('fvSplits', ctx);
